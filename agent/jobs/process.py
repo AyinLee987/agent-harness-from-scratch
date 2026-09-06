@@ -152,10 +152,12 @@ class IsolatedToolExecution:
         context = multiprocessing.get_context("spawn")
         self.connection, child_connection = context.Pipe(duplex=False)
         self.cancel_event = context.Event()
-        start_event = context.Event()
+        # spawn returns before the child rebuilds its POSIX semaphores. Keep
+        # the gate alive so parent finalizers cannot unlink it during startup.
+        self._start_event = context.Event()
         self.process = context.Process(
             target=_run_tool,
-            args=(payload, job_id, self.cancel_event, child_connection, start_event,
+            args=(payload, job_id, self.cancel_event, child_connection, self._start_event,
                   max_result_bytes, preserve_exceptions),
             name=f"job-{job_id}",
         )
@@ -164,7 +166,7 @@ class IsolatedToolExecution:
             self.process.start()
             if os.name == "nt":
                 self._windows_job = _WindowsJob(self.process.pid)
-            start_event.set()
+            self._start_event.set()
         except BaseException:
             self.close()
             raise

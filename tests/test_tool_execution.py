@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import gc
 import multiprocessing
 import os
 import threading
@@ -10,9 +11,11 @@ import time
 from pathlib import Path
 
 import pytest
+import cloudpickle
 
 from agent import FatalToolError, RecoverableToolError, ToolRegistry, tool
 from agent.jobs.models import SuspendRun
+from agent.jobs.process import IsolatedToolExecution
 from agent.jobs.runner import JobCancelled
 from agent.state.context import ExecutionContext
 from agent.tool_execution import (
@@ -99,6 +102,25 @@ def _assert_reaped(ctx: ExecutionContext) -> None:
     assert events[-1]["reaped"]
     assert not _alive(events[-1]["pid"])
     assert events[-1]["pid"] not in {child.pid for child in multiprocessing.active_children()}
+
+
+def test_spawn_startup_survives_parent_garbage_collection(tmp_path: Path) -> None:
+    path = tmp_path / "spawn-result.txt"
+    invocation = IsolatedToolExecution(
+        cloudpickle.dumps((_write_file, {"path": str(path), "value": "done"})),
+        "startup-gc", 1024,
+    )
+    pid = invocation.process.pid
+    try:
+        gc.collect()
+        assert invocation.connection.poll(10), "child did not finish startup"
+        assert invocation.connection.recv() == ("ready", "")
+        assert invocation.connection.poll(10), "child did not return a result"
+        assert invocation.connection.recv() == ("result", "done")
+        assert path.read_text(encoding="utf-8") == "done"
+    finally:
+        invocation.close()
+    assert not _alive(pid)
 
 
 def test_default_execution_retains_parent_memory_effects() -> None:

@@ -1363,3 +1363,26 @@ contract that needed stating rather than behaviour that needed changing, and
 - **验证证据**：第三轮 37 条轨迹的 497 个 Span 生命周期完整，审计没有结构诊断；但本用例存在上述 1225 token 差额。因此“完整轨迹”只能描述事件生命周期，不能代替 usage 对账。顶层报告已保留全部 API 用量，不将原生漏计值当作真实账单。最终定向补测的真实 `CONTEXT-04` 中，账本 spent、运行时、LLM Span 和 API 均为 5378，且没有未知用量；5 条补测轨迹全部完整，共 82 个 Span，无诊断异常。
 - **限制**：补全已知用量不会恢复被截断的答案或改变任务失败结果；对真正未知的网络失败仍需保守处理，不能用已有响应估计掩盖缺失的计费证据。
 - **状态**：已实现，失败 usage 有固定响应的强回归，最终全量回归通过；新真实补测的账本与 API 对账一致。新补测没有发生 `length`，因此长度异常的修复证据来自离线整合测试，不能写成已经真实复现验证。此前原生相关专项 71 项、评估相关专项 77 项、适配器整合连同供应商专项 12 项有重叠，不相加；历史结果不回填伪造的成功 Span。
+
+---
+
+## 43. Linux spawn 启动门闩提前回收，使隔离工具无法启动
+
+- **发现**：CI run `34017962410` 的 Python 3.11 有 31 项失败，其中 30 项涉及隔离工具启动；子进程在 `SemLock._rebuild` 抛出 `FileNotFoundError`，父进程收到 EOF。干净的 WSL Ubuntu / Python 3.12 checkout 复现了同一错误。
+- **根因**：`IsolatedToolExecution.__init__` 只用局部变量持有启动 `Event`。`Process.start()` 返回时，spawn 子进程可能还没有反序列化同步对象；构造函数返回后父进程回收 Event 并 unlink POSIX 信号量，子进程随后无法重建。此前 Windows 本地全量通过没有覆盖该 Linux 生命周期问题。
+- **修复**：隔离执行实例持有 `_start_event` 强引用，覆盖整个调用生命周期；保留原有进程隔离、超时、取消及后代进程清理。
+- **回归测试**：`tests/test_tool_execution.py::test_spawn_startup_survives_parent_garbage_collection` 在构造完成后主动 GC，核验真实子进程 ready/result、外部写入与最终回收；原有隔离执行和后台任务测试覆盖调用链。CI 增加 Windows 3.12，与 Linux 3.10/3.11/3.12 分别运行，关闭矩阵 fail-fast，保留每组实际结果。
+
+## 44. uv 路径测试把 Windows 可执行文件名当作跨平台约定
+
+- **发现**：同一 CI 的 `test_uv_tool_command_uses_native_binary_beside_python` 失败；干净 Linux checkout 可复现。
+- **根因**：测试创建 `uv.exe`，生产代码在 Linux 按正确的平台规则查找 `uv`，因此没有找到测试夹具中的二进制。
+- **修复**：测试按 `os.name` 创建对应平台的 Python 与 uv 文件名；生产查找逻辑不变。
+- **回归测试**：原测试在 Linux 与 Windows CI 中执行，仍禁用 PATH 查找，验证命中 Python 同目录的原生 uv。
+
+## 45. Python 3.10 测试直接引用 3.11 才提供的 ExceptionGroup
+
+- **发现**：排查 CI 兼容性时检查到 `test_nested_connection_errors_include_the_real_cause` 直接引用内建 `ExceptionGroup`；原 3.10 job 已被 fail-fast 取消，不能将这一项声称为该次日志中的失败。
+- **根因**：项目支持 Python 3.10，但该测试遗漏异常组的版本边界。
+- **修复**：3.10 从 `exceptiongroup` 回移包导入，并在 requirements 中声明带版本条件的测试依赖；3.11+ 使用内建类型。
+- **回归测试**：原嵌套错误测试继续验证真正的异常组被展开为底层 FileNotFoundError，由 Linux Python 3.10 CI 覆盖回移分支。

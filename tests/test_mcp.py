@@ -13,6 +13,9 @@ from types import SimpleNamespace
 import pytest
 from mcp import types
 
+if sys.version_info < (3, 11):
+    from exceptiongroup import ExceptionGroup
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from agent import MockLLM, RecoverableToolError, ToolRegistry, tool
@@ -241,8 +244,8 @@ def test_a_call_that_never_gets_a_slot_says_so_rather_than_claiming_a_timeout():
 
 
 def test_uv_tool_command_uses_native_binary_beside_python(tmp_path):
-    python = tmp_path / "python.exe"
-    uv = tmp_path / "uv.exe"
+    python = tmp_path / ("python.exe" if os.name == "nt" else "python")
+    uv = tmp_path / ("uv.exe" if os.name == "nt" else "uv")
     python.touch()
     uv.touch()
 
