@@ -95,7 +95,7 @@ class Step:
         recorded = list(data.get("tool_calls") or [])
         action = data.get("action")
         observation = data.get("observation")
-        if not recorded and action:
+        if "tool_calls" not in data and action:
             recorded = [
                 {
                     "id": "",
@@ -138,6 +138,8 @@ class ExecutionContext:
     max_steps: int = 10
     max_tokens: int = 100_000
     tokens_used: int = 0
+    # Runtime-only handle; checkpoints persist consumed counts, not locks.
+    token_budget: Any = field(default=None, repr=False)
 
     # -- message helpers --------------------------------------------------
     def add_message(self, role: str, content: Any, **extra: Any) -> Dict[str, Any]:

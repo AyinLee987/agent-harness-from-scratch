@@ -28,6 +28,9 @@ worker:
   max_steps: 100
 
 run_budget:
+  # Shared allowance for the Leader, Workers, and their context summaries.
+  # null uses leader.max_tokens; an explicit value must be a positive integer.
+  max_total_tokens: null
   # Ceiling on how many Workers one Leader run may dispatch in total.
   max_subagents: 6
   # How many Workers may run at once (ThreadPoolExecutor size).
@@ -143,6 +146,12 @@ jobs:
   # slow site behind a rate limiter.
   long_running: []
   # Jobs allowed to execute at once.
+  # Process mode stops timed-out invocations and their child processes.
+  # Cooperative mode shares Python objects, but requires bounded I/O.
+  execution_mode: process
+  max_queued_jobs: 64
+  startup_timeout_seconds: 10.0
+  max_result_bytes: 1000000
   max_parallel_jobs: 4
   # Hard ceiling on any one job, whatever it reports.
   max_duration_seconds: 3600.0

@@ -1,0 +1,4 @@
+# Preserve the bytes that are verified against upstream SHA256 fingerprints.
+tokenizer.json -text
+encoding_dsv4.py -text
+LICENSE -text

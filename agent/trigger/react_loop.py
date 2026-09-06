@@ -11,26 +11,34 @@ retry-once-then-fail handling of malformed tool calls.
 
 from __future__ import annotations
 
-import asyncio
+import copy
 import json
 import logging
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Dict, Iterator, List, Optional, Sequence, Tuple
 
+from ..async_utils import run_in_thread
 from ..compression import ContextCompressor
 from ..context import ContextProvider
-from ..errors import FatalToolError
+from ..errors import FatalToolError, RecoverableToolError
 from ..jobs.models import SuspendRun
-from ..llm import BaseLLM, LLMResponse, ToolCall, Usage, estimate_tokens
+from ..jobs.runner import JobCancelled
+from ..llm import BaseLLM, LLMResponse, ToolCall, Usage, estimate_tokens, parse_tool_arguments
 from ..memory import MemoryManager, RunCompletedEvent
+from ..memory.integrity import ContextIntegrityError
+from ..progress import ObservationProgress
 from ..observability import bind_log_context, get_logger, log_event, run_log_file
 from ..retry import TransientLLMError
 from ..safety import ToolOutputGuard
 from ..state.context import ExecutionContext, Step
 from ..state.memory import LongTermMemory, ShortTermMemory
 from ..tools import ToolRegistry
+from ..tool_execution import ProcessToolExecution, ToolExecution, TOOL_CANCELLATION_EVENT_KEY
+from ..tool_outputs import OUTPUT_SCHEMA, READ_OUTPUT_TOOL, bounded_observation, fit_tool_context, read_output
+from ..token_budget import BudgetExceeded, TokenBudget, budget_scope, budgeted_chat, reserve_model_call
 from .dispatch import ToolDispatcher, is_failure_observation
 from .events import (
     ERROR,
@@ -70,6 +78,10 @@ DEFAULT_SYSTEM_PROMPT = (
 # _act_node / _think_node below.
 REFLECT_AFTER_FAILURE_STATE_KEY = "__reflect_after_failure__"
 
+# The batch and cursor belong in the checkpoint, not the driver's transient
+# state: SuspendRun ends that driver while the tool step is still unfinished.
+PENDING_TOOLS_STATE_KEY = "__pending_tools__"
+
 FORCED_REFLECTION_PROMPT = (
     "Your last tool call failed. Before doing anything else, briefly explain "
     "(1) why you think it failed and (2) what you will try differently -- a "
@@ -106,6 +118,7 @@ class AgentResult:
     trajectory: List[Dict[str, Any]]
     checkpoint: Optional[Dict[str, Any]] = None
     pending_job_ids: List[str] = field(default_factory=list)
+    token_budget: Dict[str, Any] = field(default_factory=dict)
 
     @property
     def suspended(self) -> bool:
@@ -142,6 +155,13 @@ class ReActLoop:
         memory_subject_id: str = "anonymous",
         context_providers: Optional[Sequence[ContextProvider]] = None,
         tool_selector: Optional[ToolSelector] = None,
+        token_budget: Optional[TokenBudget] = None,
+        output_reserve_tokens: int = 256,
+        tool_execution: Optional[ToolExecution] = None,
+        tool_timeout_seconds: Optional[float] = None,
+        process_safe_tools: Sequence[str] = (),
+        progress_policy: Optional[ObservationProgress] = None,
+        max_tool_output_chars: int = 8192,
     ) -> None:
         self.llm = llm
         self.tools = tools
@@ -165,10 +185,25 @@ class ReActLoop:
         # before tool routing existed, and still the right one for a
         # handful of tools. See agent/trigger/tool_router.py.
         self.tool_selector = tool_selector
+        if isinstance(output_reserve_tokens, bool) or not isinstance(output_reserve_tokens, int) or output_reserve_tokens < 1:
+            raise ValueError("output_reserve_tokens must be a positive integer")
+        if isinstance(max_tool_output_chars, bool) or not isinstance(max_tool_output_chars, int) or max_tool_output_chars < 256:
+            raise ValueError("max_tool_output_chars must be an integer of at least 256")
+        if tool_execution is not None and tool_timeout_seconds is not None:
+            raise ValueError("Choose tool_execution or tool_timeout_seconds")
+        if READ_OUTPUT_TOOL in tools:
+            raise ValueError(f"{READ_OUTPUT_TOOL} is reserved for retained observations")
+        self.token_budget = token_budget
+        self.output_reserve_tokens = output_reserve_tokens
+        self.progress_policy = progress_policy
+        self.max_tool_output_chars = max_tool_output_chars
+        if tool_timeout_seconds is not None:
+            tool_execution = ProcessToolExecution(tool_timeout_seconds, process_safe_tools)
         self._dispatcher = ToolDispatcher(
             tools,
             max_retries=max_tool_retries,
             source_failure_hint_threshold=source_failure_hint_threshold,
+            execution=tool_execution,
         )
         self._graph = self._build_graph()
 
@@ -317,7 +352,7 @@ class ReActLoop:
         # Context providers retrieve (RAG) and summarize (session history);
         # _assemble writes durable memory, which can embed. Both are provider
         # I/O, and neither belongs on the event loop.
-        ctx = await asyncio.to_thread(self._prepare_context, task, resume_from)
+        ctx = await run_in_thread(self._prepare_context, task, resume_from)
         started = time.perf_counter()
         with bind_log_context(run_id=ctx.run_id, agent_name=self.agent_name), run_log_file(
             ctx.run_id
@@ -342,7 +377,7 @@ class ReActLoop:
                 finally:
                     traversal.close()
 
-                result = await asyncio.to_thread(self._assemble, task, state, ctx)
+                result = await run_in_thread(self._assemble, task, state, ctx)
                 payload = self._completion_payload(result)
                 payload["result"] = result
                 yield RunEvent(RUN_COMPLETED, payload)
@@ -435,12 +470,31 @@ class ReActLoop:
         """Satisfy one effect by blocking on it."""
 
         if isinstance(effect, ManageContext):
-            return self._manage_context(ctx)
+            with self._model_budget(ctx):
+                return self._manage_context(ctx)
         if isinstance(effect, CallModel):
-            return self.llm.chat(effect.messages, tools=effect.tools)
+            with self._model_budget(ctx):
+                return budgeted_chat(self.llm, _wire_messages(effect.messages), tools=effect.tools)
         if isinstance(effect, CallTool):
+            if effect.name == READ_OUTPUT_TOOL:
+                try:
+                    return read_output(ctx, effect.arguments)
+                except (RecoverableToolError, AttributeError) as exc:
+                    return f"ERROR: {exc}"
+            if self.progress_policy is not None:
+                cached = self.progress_policy.cached(ctx, effect.name, effect.arguments)
+                if cached is not None:
+                    return cached
             return self._dispatcher.dispatch(ctx, effect.name, effect.arguments)
         raise TypeError(f"A node yielded something that is not an effect: {effect!r}")
+
+    @contextmanager
+    def _model_budget(self, ctx: ExecutionContext) -> Iterator[None]:
+        with budget_scope(self.token_budget), budget_scope(ctx.token_budget):
+            try:
+                yield
+            finally:
+                ctx.tokens_used = ctx.token_budget.snapshot()["spent_tokens"]
 
     def _manage_context(
         self, ctx: ExecutionContext
@@ -470,13 +524,13 @@ class ReActLoop:
         """
 
         if isinstance(effect, ManageContext):
-            produced.append(await asyncio.to_thread(self._manage_context, ctx))
+            produced.append(await run_in_thread(self._perform, effect, ctx))
             return
 
         if isinstance(effect, CallTool):
             produced.append(
-                await asyncio.to_thread(
-                    self._dispatcher.dispatch, ctx, effect.name, effect.arguments
+                await run_in_thread(
+                    self._perform, effect, ctx
                 )
             )
             return
@@ -489,63 +543,151 @@ class ReActLoop:
             # would block the loop while pretending to stream. Be honest and
             # put the blocking call in a thread.
             produced.append(
-                await asyncio.to_thread(self.llm.chat, effect.messages, effect.tools)
+                await run_in_thread(self._perform, effect, ctx)
             )
             return
 
+        messages = _wire_messages(effect.messages)
+        bounded_stream = getattr(self.llm, "astream_with_budget", None)
+        with self._model_budget(ctx):
+            pending_call = reserve_model_call(self.llm, messages, effect.tools,
+                allow_output_shrink=callable(bounded_stream))
         content = ""
         tool_calls: List[ToolCall] = []
-        async for chunk in self.llm.astream(effect.messages, tools=effect.tools):
-            if chunk.get("type") == "text":
-                content += chunk["data"]
-                yield RunEvent(TEXT, {"step": effect.step_index, "token": chunk["data"]})
-            elif chunk.get("type") == "tool_call":
-                data = chunk["data"]
-                tool_calls.append(
-                    ToolCall(
-                        id=data.get("id", ""),
-                        name=data.get("name", ""),
-                        arguments=data.get("arguments"),
-                    )
-                )
-        produced.append(
-            LLMResponse(
-                content=content,
-                tool_calls=tool_calls,
-                # Streaming responses carry no usage block from any provider
-                # this repo talks to. Estimating both halves keeps the token
-                # budget working; `estimated` keeps it from being reported as
-                # measured. See BUGS.md #22 symptom 3, where the streaming
-                # path counted only the output text and a ~1000-token prompt
-                # was recorded as 5.
-                usage=Usage(
-                    prompt_tokens=_prompt_tokens(effect.messages, effect.tools),
-                    completion_tokens=estimate_tokens(content),
-                    estimated=True,
-                ),
+        stream = (bounded_stream(messages, tools=effect.tools, max_output_tokens=pending_call.output_tokens)
+                  if bounded_stream is not None else self.llm.astream(messages, tools=effect.tools))
+        measured_usage = None
+        try:
+            while True:
+                try:
+                    # Keep the request's accounting context inside anext;
+                    # caller code consuming a UI event may start another run.
+                    with pending_call.iteration_scope():
+                        chunk = await anext(stream)
+                except StopAsyncIteration:
+                    break
+                if chunk.get("type") == "text":
+                    content += chunk["data"]
+                    yield RunEvent(TEXT, {"step": effect.step_index, "token": chunk["data"]})
+                elif chunk.get("type") == "usage":
+                    measured_usage = Usage(**chunk["data"])
+                elif chunk.get("type") == "tool_call":
+                    data = chunk["data"]
+                    tool_calls.append(ToolCall(
+                        id=data.get("id", ""), name=data.get("name", ""), arguments=data.get("arguments"),
+                    ))
+            usage = measured_usage or Usage(
+                prompt_tokens=pending_call.prompt_tokens,
+                completion_tokens=estimate_tokens(content + json.dumps([vars(call) for call in tool_calls])),
+                estimated=True,
             )
-        )
+            pending_call.settle(usage)
+            produced.append(LLMResponse(content=content, tool_calls=tool_calls, usage=usage))
+        except BaseException:
+            if pending_call.active:
+                pending_call.mark_unknown()
+            raise
+        finally:
+            await stream.aclose()
+            ctx.tokens_used = ctx.token_budget.snapshot()["spent_tokens"]
 
     # -- run scaffolding ----------------------------------------------------
     def _prepare_context(
         self, task: str, resume_from: Optional[Dict[str, Any]]
     ) -> ExecutionContext:
         if resume_from is not None:
-            return ExecutionContext.restore(resume_from)
+            ctx = ExecutionContext.restore(copy.deepcopy(resume_from))
+            self._restore_pending_tools(ctx)
+            ctx.token_budget = TokenBudget(max(1, ctx.max_tokens), output_reserve_tokens=self.output_reserve_tokens,
+                                           initial_tokens=ctx.tokens_used)
+            return ctx
         ctx = ExecutionContext(max_steps=self.max_steps, max_tokens=self.max_tokens)
+        ctx.token_budget = TokenBudget(max(1, ctx.max_tokens), output_reserve_tokens=self.output_reserve_tokens)
         ctx.add_message("system", self.system_prompt)
-        for provider in self.context_providers:
-            for message in provider.prepare(task):
-                role = str(message.get("role", "system"))
-                content = str(message.get("content", ""))
-                if content:
-                    ctx.add_message(role, content)
-        ctx.add_message("user", task)
+        try:
+            with self._model_budget(ctx):
+                for provider in self.context_providers:
+                    prepared = list(provider.prepare(task))
+                    validate = getattr(provider, "validate_prepared", None)
+                    if validate is not None:
+                        validate(task, prepared)
+                    for message in prepared:
+                        role = str(message.get("role", "system"))
+                        content = str(message.get("content", ""))
+                        if content:
+                            ctx.add_message(role, content, **({"_protected_context": True} if message.get("_protected_context") else {}))
+        except (ContextIntegrityError, BudgetExceeded) as exc:
+            ctx.state["__preparation_error__"] = {
+                "reason": "context_integrity" if isinstance(exc, ContextIntegrityError) else "budget",
+                "message": str(exc),
+            }
+        ctx.add_message("user", task, _protected_context=True)
         return ctx
+
+    @staticmethod
+    def _restore_pending_tools(ctx: ExecutionContext) -> None:
+        """Recover the unfinished batch in checkpoints written before cursors.
+
+        The old loop already wrote the assistant's entire batch and each
+        completed observation. Only its trailing unanswered calls need to
+        run again; a recorded result must never be replayed for its effect.
+        """
+        if PENDING_TOOLS_STATE_KEY in ctx.state:
+            return
+        index = len(ctx.messages) - 1
+        while index >= 0 and ctx.messages[index].get("role") == "tool":
+            index -= 1
+        if index < 0:
+            return
+        message = ctx.messages[index]
+        if message.get("role") != "assistant" or not message.get("tool_calls"):
+            return
+        calls = [
+            {
+                "id": item["id"],
+                "name": item["function"]["name"],
+                "arguments": parse_tool_arguments(item["function"]["arguments"]),
+            }
+            for item in message["tool_calls"]
+        ]
+        observations = {
+            item["tool_call_id"]: item.get("content")
+            for item in ctx.messages[index + 1 :]
+        }
+        cursor = 0
+        while cursor < len(calls) and calls[cursor]["id"] in observations:
+            cursor += 1
+        if cursor == len(calls):
+            return
+        if any(call["id"] in observations for call in calls[cursor:]):
+            raise ValueError("Checkpoint tool observations are not a completed prefix.")
+        step = ctx.current_step
+        if step is None:
+            raise ValueError("Checkpoint has unfinished tool calls without a step.")
+        # Old suspended steps sometimes contain only an action placeholder,
+        # which Step.from_dict upgrades into a result with no observation.
+        # Rebuild from actual tool replies so that placeholder is not counted.
+        step.tool_calls = []
+        step.action = None
+        step.observation = None
+        for call in calls[:cursor]:
+            observation = observations[call["id"]]
+            step.record_tool_call(
+                **call, observation=observation,
+                ok=not is_failure_observation(observation),
+            )
+        ctx.state[PENDING_TOOLS_STATE_KEY] = {
+            "node": "act",
+            "step_index": step.index,
+            "tool_calls": calls,
+            "next_call": cursor,
+            "assistant_recorded": True,
+        }
 
     def _initial_state(
         self, ctx: ExecutionContext, cancellation_event: Optional[threading.Event]
     ) -> Dict[str, Any]:
+        ctx.state[TOOL_CANCELLATION_EVENT_KEY] = cancellation_event
         return {
             "ctx": ctx,
             "loop": self,
@@ -573,6 +715,7 @@ class ReActLoop:
             trajectory=ctx.trajectory(),
             checkpoint=ctx.checkpoint() if suspended else None,
             pending_job_ids=list(state.get("__pending_job_ids__", [])),
+            token_budget=ctx.token_budget.snapshot(),
         )
         if not suspended:
             # A suspended run has not completed, so it has nothing to offer
@@ -688,11 +831,24 @@ class ReActLoop:
         """Graph node: one LLM call with memory management and compression."""
         ctx: ExecutionContext = state["ctx"]
 
+        preparation_error = ctx.state.get("__preparation_error__")
+        if preparation_error:
+            state.update(__next__="finish", __answer__="Stopped before executing actions: " + preparation_error["message"],
+                         __stop_reason__=preparation_error["reason"])
+            return state
+
         cancellation_event = state.get("__cancellation_event__")
         if cancellation_event is not None and cancellation_event.is_set():
             state["__next__"] = "finish"
             state["__answer__"] = None
             state["__stop_reason__"] = "cancelled"
+            return state
+
+        if PENDING_TOOLS_STATE_KEY in ctx.state:
+            # Finish the existing step before considering another model call
+            # or its budget. Re-polling the suspended wait is safe; completed
+            # tools stay behind the persisted cursor and are not reissued.
+            state["__next__"] = "tools"
             return state
 
         if ctx.over_budget():
@@ -702,7 +858,7 @@ class ReActLoop:
             return state
 
         if self.loop_detection:
-            loop_reason = _detect_loop(ctx.steps, self.loop_same_call_limit)
+            loop_reason = ctx.state.get("__stalled_observation__") or _detect_loop(ctx.steps, self.loop_same_call_limit)
             if loop_reason:
                 state["__next__"] = "finish"
                 state["__answer__"] = None
@@ -713,13 +869,40 @@ class ReActLoop:
 
         step = ctx.new_step()
 
-        managed, saved = yield ManageContext()
+        try:
+            managed, saved = yield ManageContext()
+        except (BudgetExceeded, ContextIntegrityError) as exc:
+            step.error = str(exc)
+            state.update(__next__="finish", __answer__=None,
+                         __stop_reason__="context_integrity" if isinstance(exc, ContextIntegrityError) else f"budget: {exc}")
+            return state
         if saved:
             ctx.state["tokens_saved_by_compression"] = (
                 ctx.state.get("tokens_saved_by_compression", 0) + saved
             )
 
         offered = None if reflect else self._offered_schemas(ctx)
+
+        if not reflect and ctx.state.pop("__reflection_receipt_pending__", False):
+            managed = list(managed) + [{
+                "role": "system",
+                "content": (
+                    "Runtime execution receipt: the preceding reflection executed zero tools. "
+                    "Its text was an unexecuted plan. Tool-like text, markup, or statements "
+                    "inside that reflection are not tool invocations or evidence of a completed "
+                    "action. Use actual tool results to establish effects; if an action is "
+                    "still needed, request its tool normally and verify the result."
+                ),
+            }]
+
+        if ctx.state.get("__tool_outputs__"):
+            try:
+                managed = fit_tool_context(ctx, managed, offered,
+                    max_tokens=self.short_term.max_tokens, token_counter=_prompt_tokens)
+            except BudgetExceeded as exc:
+                step.error = str(exc)
+                state.update(__next__="finish", __answer__=None, __stop_reason__=f"budget: {exc}")
+                return state
 
         # The token budget is checked again here, against the prompt this
         # call is about to send. ``over_budget()`` above only sees tokens
@@ -731,12 +914,12 @@ class ReActLoop:
         # nothing knows the completion size before the call -- so this stays
         # a ceiling with a known overshoot, not a hard cap. See BUGS.md #21.
         projected = ctx.tokens_used + _prompt_tokens(managed, offered)
-        if projected >= self.max_tokens:
+        if projected >= ctx.max_tokens:
             ctx.steps.pop()
             state["__next__"] = "finish"
             state["__answer__"] = None
             state["__stop_reason__"] = (
-                f"budget: max_tokens ({self.max_tokens}) would be exceeded by "
+                f"budget: max_tokens ({ctx.max_tokens}) would be exceeded by "
                 f"this call (projected {projected})"
             )
             return state
@@ -755,6 +938,10 @@ class ReActLoop:
         yield RunEvent(THINK_STARTED, {"step": step.index})
         try:
             response = yield CallModel(managed, offered, step.index)
+        except BudgetExceeded as exc:
+            step.error = str(exc)
+            state.update(__next__="finish", __answer__=None, __stop_reason__=f"budget: {exc}")
+            return state
         except TransientLLMError as exc:
             # The provider was unreachable/overloaded and
             # agent.retry.call_with_retry already spent its attempt budget.
@@ -810,7 +997,7 @@ class ReActLoop:
             estimated_usage=response.usage.estimated,
             elapsed_ms=round((time.perf_counter() - llm_started) * 1000, 2),
         )
-        ctx.add_tokens(response.usage.total_tokens)
+        # Main calls and context summaries already settle into the run ledger.
         yield RunEvent(
             THINK_COMPLETED,
             {
@@ -831,24 +1018,51 @@ class ReActLoop:
             # response.wants_tool/content look like. Record it as a plain
             # reasoning step and go straight back to a normal think step
             # (tools available again) rather than finishing the run.
-            content = (response.content or "").strip() or "(no reasoning provided)"
+            content = response.content or ""
+            if not content.strip():
+                content = "(no reasoning provided)"
             step.thought = content
             step.observation = "reflection"
-            ctx.add_message("assistant", content)
+            ctx.messages = [message for message in ctx.messages if not message.get("_reflection_prompt")]
+            preview = "Unexecuted reflection plan (no tools were executed):\n" + content
+            if len(preview) > 1024:
+                suffix = "\n[Truncated; full reflection remains in the execution trace.]"
+                preview = preview[:1024 - len(suffix)] + suffix
+            ctx.add_message("assistant", preview)
+            ctx.state["__reflection_receipt_pending__"] = True
             yield RunEvent(REFLECTION, {"step": step.index, "text": content})
             state["__next__"] = "think"
             return state
 
         if response.wants_tool:
             step.thought = response.content or "(calling tool)"
-            state["__pending__"] = {
-                "tool_calls": response.tool_calls,
-                "step": step,
+            ctx.state[PENDING_TOOLS_STATE_KEY] = {
+                "node": "act",
+                "step_index": step.index,
+                "tool_calls": [
+                    {"id": tc.id, "name": tc.name, "arguments": tc.arguments}
+                    for tc in response.tool_calls
+                ],
+                "next_call": 0,
+                "assistant_recorded": False,
             }
             state["__next__"] = "tools"
         else:
             answer = (response.content or "").strip()
             step.thought = answer
+            pagination_feedback = (
+                self.progress_policy.completion_feedback(ctx)
+                if self.progress_policy is not None else None
+            )
+            if pagination_feedback is not None:
+                step.observation = pagination_feedback
+                ctx.add_message("assistant", answer)
+                ctx.add_message("user", pagination_feedback)
+                ctx.state["__pagination_completion_rejections__"] = (
+                    ctx.state.get("__pagination_completion_rejections__", 0) + 1
+                )
+                state["__next__"] = "think"
+                return state
             step.observation = "final_answer"
             ctx.add_message("assistant", answer)
             state["__answer__"] = answer
@@ -860,33 +1074,39 @@ class ReActLoop:
         """Graph node: dispatch tool calls and record observations."""
         ctx: ExecutionContext = state["ctx"]
 
-        pending = state.pop("__pending__", None)
+        pending = ctx.state.get(PENDING_TOOLS_STATE_KEY)
         if pending is None:
             state["__next__"] = "think"
             return state
 
-        tool_calls: List[ToolCall] = pending["tool_calls"]
-        step: Step = pending["step"]
+        tool_calls = [ToolCall(**call) for call in pending["tool_calls"]]
+        step = ctx.steps[pending["step_index"]]
 
-        ctx.add_message(
-            "assistant",
-            step.thought,
-            tool_calls=[
-                {
-                    "id": tc.id,
-                    "type": "function",
-                    "function": {
-                        "name": tc.name,
-                        "arguments": json.dumps(tc.arguments),
-                    },
-                }
-                for tc in tool_calls
-            ],
-        )
+        if not pending["assistant_recorded"]:
+            thought_preview = step.thought
+            if len(thought_preview) > 1024:
+                thought_preview = thought_preview[:1024] + "\n[Intermediate reasoning shortened; the full text remains in the execution trace.]"
+            ctx.add_message(
+                "assistant",
+                thought_preview,
+                tool_calls=[
+                    {
+                        "id": tc.id,
+                        "type": "function",
+                        "function": {
+                            "name": tc.name,
+                            "arguments": json.dumps(tc.arguments),
+                        },
+                    }
+                    for tc in tool_calls
+                ],
+            )
+            pending["assistant_recorded"] = True
 
         cancellation_event = state.get("__cancellation_event__")
-        failed: List[str] = []
-        for tc in tool_calls:
+        failed = [call["name"] for call in step.tool_calls if not call["ok"]]
+        for call_index in range(pending["next_call"], len(tool_calls)):
+            tc = tool_calls[call_index]
             # Checked here as well as at the top of _think_node: a run
             # cancelled while a long tool call is in flight would otherwise
             # go on to dispatch every *remaining* call in the same step
@@ -907,6 +1127,9 @@ class ReActLoop:
             )
             try:
                 observation = yield CallTool(tc.name, tc.arguments)
+            except JobCancelled:
+                state.update(__next__="finish", __answer__=None, __stop_reason__="cancelled")
+                return state
             except SuspendRun as signal:
                 # Not a failure: the run is waiting on work that is
                 # deliberately not on this call stack. Record what has been
@@ -942,7 +1165,7 @@ class ReActLoop:
                 step.error = message
                 step.observation = None
                 state["__answer__"] = f"Fatal tool error: {message}"
-                state["__stop_reason__"] = "fatal_tool_error"
+                state["__stop_reason__"] = "tool_timeout" if ctx.state.get("__tool_timed_out__") else "fatal_tool_error"
                 state["__next__"] = "finish"
                 yield RunEvent(
                     ERROR,
@@ -960,7 +1183,12 @@ class ReActLoop:
                     ctx.state["injection_flags"] = (
                         ctx.state.get("injection_flags", 0) + len(scan.matches)
                     )
-            ok = not is_failure_observation(observation)
+            if self.progress_policy is not None:
+                self.progress_policy.observe(ctx, tc.name, tc.arguments, observation)
+            raw_observation = observation
+            observation = bounded_observation(ctx, observation,
+                max_chars=min(self.max_tool_output_chars, max(256, self.short_term.max_tokens * 2)))
+            ok = not (is_failure_observation(raw_observation) or is_failure_observation(observation))
             if not ok:
                 failed.append(tc.name)
             # Recorded per call, not per step: a turn that issues several
@@ -970,26 +1198,28 @@ class ReActLoop:
                 id=tc.id,
                 name=tc.name,
                 arguments=tc.arguments,
-                observation=observation,
+                observation=raw_observation,
                 ok=ok,
             )
             ctx.add_message("tool", observation, tool_call_id=tc.id, name=tc.name)
+            pending["next_call"] = call_index + 1
             yield RunEvent(
                 TOOL_COMPLETED,
                 {
                     "step": step.index,
                     "id": tc.id,
                     "name": tc.name,
-                    "observation": observation,
+                    "observation": raw_observation,
                     "ok": ok,
                 },
             )
 
+        ctx.state.pop(PENDING_TOOLS_STATE_KEY)
         if failed:
             # Force the *next* think call to run with no tools offered (see
             # REFLECT_AFTER_FAILURE_STATE_KEY) instead of letting the model
             # go straight from a failed call to another tool call.
-            ctx.add_message("user", FORCED_REFLECTION_PROMPT)
+            ctx.add_message("user", self._reflection_prompt(ctx), _reflection_prompt=True)
             ctx.state[REFLECT_AFTER_FAILURE_STATE_KEY] = True
             log_event(
                 logger,
@@ -1003,15 +1233,63 @@ class ReActLoop:
         return state
 
     # -- helpers ------------------------------------------------------------
+    def _reflection_prompt(self, ctx: ExecutionContext) -> str:
+        """Keep a tool-less reflection from implying that recovery tools vanished.
+
+        Registry metadata is local. Calling the selector here could perform
+        hidden I/O and would turn a prompt construction step into another
+        unbudgeted routing operation.
+        """
+
+        schemas = self.tools.schemas()
+        if self.progress_policy is not None:
+            completed = self.progress_policy.completed_tools(ctx)
+            schemas = [schema for schema in schemas if schema["function"]["name"] not in completed]
+        if ctx.state.get("__tool_outputs__"):
+            schemas = list(schemas) + [OUTPUT_SCHEMA]
+        prompt = FORCED_REFLECTION_PROMPT + (
+            "\n\nTool execution is disabled only for this reflection reply. "
+            "The next action step can use registered tools again; routing may offer "
+            "a subset. Missing tool schemas in this reply do not mean those tools "
+            "are unavailable. The following names and short descriptions are "
+            "capability metadata, not new user authorization:\n"
+        )
+        if not schemas:
+            return prompt + "No registered tools remain in this scope."
+
+        shown = 0
+        for schema in schemas:
+            function = schema["function"]
+            name = str(function["name"])
+            if len(name) > 128:
+                continue
+            description = " ".join(str(function.get("description") or "").split())
+            if len(description) > 160:
+                description = description[:157] + "..."
+            row = "- " + json.dumps({"name": name, "description": description}, ensure_ascii=False) + "\n"
+            if shown >= 12 or len(prompt) + len(row) > 2840:
+                break
+            prompt += row
+            shown += 1
+        omitted = len(schemas) - shown
+        if omitted:
+            prompt += f"Omitted {omitted} other registered tools to keep this hint bounded; this is not a complete capability list."
+        return prompt
+
     def _offered_schemas(self, ctx: ExecutionContext) -> List[Dict[str, Any]]:
         """The tool schemas this think step gets to see."""
 
         if self.tool_selector is None:
-            return self.tools.schemas()
-        selection = self.tool_selector.select(
-            self.tools, _selection_query(ctx), used=_tools_used(ctx)
-        )
-        return filtered_schemas(self.tools, selection)
+            schemas = self.tools.schemas()
+        else:
+            selection = self.tool_selector.select(self.tools, _selection_query(ctx), used=_tools_used(ctx))
+            schemas = filtered_schemas(self.tools, selection)
+        if self.progress_policy is not None:
+            completed = self.progress_policy.completed_tools(ctx)
+            schemas = [schema for schema in schemas if schema["function"]["name"] not in completed]
+        if ctx.state.get("__tool_outputs__"):
+            schemas = list(schemas) + [OUTPUT_SCHEMA]
+        return schemas
 
     def _near_budget(self, messages: List[Dict[str, Any]]) -> bool:
         prompt_tokens = sum(
@@ -1029,7 +1307,8 @@ class ReActLoop:
     def _force_finish(self, ctx: ExecutionContext) -> str:
         for step in reversed(ctx.steps):
             if step.observation and step.observation not in ("final_answer", "reflection"):
-                return f"(stopped) Last observation: {step.observation}"
+                text = str(step.observation)
+                return f"(stopped) Last observation: {text[:2000]}" + ("\n[Truncated; inspect the execution trace for details.]" if len(text) > 2000 else "")
         return "(stopped) No answer was produced within the configured budget."
 
 
@@ -1051,7 +1330,12 @@ def _streams(llm: BaseLLM) -> bool:
     of both. Providers that genuinely stream override the method.
     """
 
-    return type(llm).astream is not BaseLLM.astream
+    return getattr(type(llm), "astream", None) not in (None, BaseLLM.astream)
+
+
+def _wire_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Keep trusted local context metadata out of provider wire messages."""
+    return [{key: value for key, value in message.items() if not key.startswith("_")} for message in messages]
 
 
 def _prompt_tokens(

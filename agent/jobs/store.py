@@ -16,7 +16,7 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
-from typing import Dict, List, Optional, Protocol
+from typing import Dict, List, Optional, Protocol, Tuple
 
 from .models import TERMINAL_JOB_STATUSES, Job, JobStatus
 
@@ -24,13 +24,19 @@ from .models import TERMINAL_JOB_STATUSES, Job, JobStatus
 class JobStore(Protocol):
     def put(self, job: Job) -> None: ...
 
+    def get_or_create(self, job: Job, *, ttl_seconds: float) -> Tuple[Job, bool]: ...
+
     def put_if_not_terminal(self, job: Job) -> bool: ...
+
+    def request_cancel(self, job_id: str, *, at: float) -> bool: ...
 
     def heartbeat(self, job_id: str, *, at: float, progress: str = "") -> bool: ...
 
     def get(self, job_id: str) -> Optional[Job]: ...
 
-    def find_reusable(self, fingerprint: str, *, ttl_seconds: float) -> Optional[Job]: ...
+    def find_reusable(
+        self, fingerprint: str, *, ttl_seconds: float, run_id: str = ""
+    ) -> Optional[Job]: ...
 
     def list_unfinished(self) -> List[Job]: ...
 
@@ -48,6 +54,18 @@ class InMemoryJobStore:
         with self._lock:
             self._jobs[job.job_id] = copy.deepcopy(job)
 
+    def get_or_create(self, job: Job, *, ttl_seconds: float) -> Tuple[Job, bool]:
+        """Claim submission once, with the lookup and insert under one lock."""
+
+        with self._lock:
+            existing = self.find_reusable(
+                job.fingerprint, ttl_seconds=ttl_seconds, run_id=job.run_id
+            )
+            if existing is not None:
+                return existing, False
+            self._jobs[job.job_id] = copy.deepcopy(job)
+            return copy.deepcopy(job), True
+
     def put_if_not_terminal(self, job: Job) -> bool:
         """Write ``job`` only if the stored row is not already terminal.
 
@@ -64,7 +82,21 @@ class InMemoryJobStore:
             current = self._jobs.get(job.job_id)
             if current is not None and current.terminal:
                 return False
-            self._jobs[job.job_id] = copy.deepcopy(job)
+            updated = copy.deepcopy(job)
+            if current is not None and current.cancel_requested_at is not None:
+                updated.cancel_requested_at = current.cancel_requested_at
+            self._jobs[job.job_id] = updated
+            return True
+
+    def request_cancel(self, job_id: str, *, at: float) -> bool:
+        """Record intent without claiming that an owned process has stopped."""
+
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None or job.terminal:
+                return False
+            if job.cancel_requested_at is None:
+                job.cancel_requested_at = at
             return True
 
     def heartbeat(self, job_id: str, *, at: float, progress: str = "") -> bool:
@@ -88,18 +120,22 @@ class InMemoryJobStore:
             job = self._jobs.get(job_id)
             return copy.deepcopy(job) if job is not None else None
 
-    def find_reusable(self, fingerprint: str, *, ttl_seconds: float) -> Optional[Job]:
+    def find_reusable(
+        self, fingerprint: str, *, ttl_seconds: float, run_id: str = ""
+    ) -> Optional[Job]:
         cutoff = time.time() - ttl_seconds
         with self._lock:
             candidates = [
                 job
                 for job in self._jobs.values()
-                if job.fingerprint == fingerprint and job.created_at >= cutoff
-                and job.status is not JobStatus.FAILED
+                if job.fingerprint == fingerprint and job.run_id == run_id
+                and (not job.terminal or (
+                    job.status is JobStatus.SUCCEEDED and job.created_at >= cutoff
+                ))
             ]
-        if not candidates:
-            return None
-        return copy.deepcopy(max(candidates, key=lambda job: job.created_at))
+            if not candidates:
+                return None
+            return copy.deepcopy(max(candidates, key=lambda job: job.created_at))
 
     def list_unfinished(self) -> List[Job]:
         with self._lock:
@@ -148,6 +184,36 @@ class SQLiteJobStore:
             )
             self._conn.commit()
 
+    def get_or_create(self, job: Job, *, ttl_seconds: float) -> Tuple[Job, bool]:
+        """Serialize submissions across connections, not just this instance.
+
+        BEGIN IMMEDIATE reserves the writer before the lookup. A process
+        lock alone cannot stop a second server using the same database.
+        """
+
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                existing = self.find_reusable(
+                    job.fingerprint, ttl_seconds=ttl_seconds, run_id=job.run_id
+                )
+                if existing is not None:
+                    self._conn.commit()
+                    return existing, False
+                self._conn.execute(
+                    "INSERT INTO jobs VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        job.job_id, job.fingerprint, job.run_id, job.tool_name,
+                        job.status.value, job.created_at,
+                        json.dumps(job.to_record(), ensure_ascii=False),
+                    ),
+                )
+                self._conn.commit()
+                return copy.deepcopy(job), True
+            except BaseException:
+                self._conn.rollback()
+                raise
+
     def put(self, job: Job) -> None:
         payload = json.dumps(job.to_record(), ensure_ascii=False)
         with self._lock:
@@ -170,78 +236,83 @@ class SQLiteJobStore:
             self._conn.commit()
 
     def put_if_not_terminal(self, job: Job) -> bool:
-        """Write ``job`` only if the stored row is not already terminal.
+        """Atomically preserve terminal verdicts and cancellation requests."""
 
-        One statement, so the check and the write cannot interleave --
-        see :meth:`InMemoryJobStore.put_if_not_terminal` and BUGS.md #12.
-        """
-
-        payload = json.dumps(job.to_record(), ensure_ascii=False)
-        terminal = [status.value for status in TERMINAL_JOB_STATUSES]
-        placeholders = ", ".join("?" for _ in terminal)
         with self._lock:
-            cursor = self._conn.execute(
-                f"UPDATE jobs SET fingerprint=?, run_id=?, tool_name=?, status=?, "
-                f"created_at=?, job_json=? "
-                f"WHERE job_id=? AND status NOT IN ({placeholders})",
-                (
-                    job.fingerprint,
-                    job.run_id,
-                    job.tool_name,
-                    job.status.value,
-                    job.created_at,
-                    payload,
-                    job.job_id,
-                    *terminal,
-                ),
-            )
-            if cursor.rowcount == 0:
-                # Either the row is terminal, or it does not exist yet.
-                exists = self._conn.execute(
-                    "SELECT 1 FROM jobs WHERE job_id = ?", (job.job_id,)
-                ).fetchone()
-                if exists:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                current = self.get(job.job_id)
+                if current is not None and current.terminal:
                     self._conn.commit()
                     return False
+                updated = copy.deepcopy(job)
+                if current is not None and current.cancel_requested_at is not None:
+                    updated.cancel_requested_at = current.cancel_requested_at
                 self._conn.execute(
-                    "INSERT INTO jobs VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO jobs VALUES (?, ?, ?, ?, ?, ?, ?) "
+                    "ON CONFLICT(job_id) DO UPDATE SET "
+                    "fingerprint=excluded.fingerprint, run_id=excluded.run_id, "
+                    "tool_name=excluded.tool_name, status=excluded.status, "
+                    "created_at=excluded.created_at, job_json=excluded.job_json",
                     (
-                        job.job_id,
-                        job.fingerprint,
-                        job.run_id,
-                        job.tool_name,
-                        job.status.value,
-                        job.created_at,
-                        payload,
+                        updated.job_id, updated.fingerprint, updated.run_id,
+                        updated.tool_name, updated.status.value, updated.created_at,
+                        json.dumps(updated.to_record(), ensure_ascii=False),
                     ),
                 )
-            self._conn.commit()
-            return True
+                self._conn.commit()
+                return True
+            except BaseException:
+                self._conn.rollback()
+                raise
+
+    def request_cancel(self, job_id: str, *, at: float) -> bool:
+        """Persist cancellation for the owning runner to observe and finalize."""
+
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._conn.execute(
+                    "SELECT job_json FROM jobs WHERE job_id = ?", (job_id,)
+                ).fetchone()
+                job = Job.from_record(json.loads(row["job_json"])) if row else None
+                if job is None or job.terminal:
+                    self._conn.commit()
+                    return False
+                if job.cancel_requested_at is None:
+                    job.cancel_requested_at = at
+                self._conn.execute(
+                    "UPDATE jobs SET job_json = ? WHERE job_id = ?",
+                    (json.dumps(job.to_record(), ensure_ascii=False), job_id),
+                )
+                self._conn.commit()
+                return True
+            except BaseException:
+                self._conn.rollback()
+                raise
 
     def heartbeat(self, job_id: str, *, at: float, progress: str = "") -> bool:
-        """Update only progress fields, and only while the job is running."""
+        """Update progress without losing another connection's cancellation."""
 
-        terminal = [status.value for status in TERMINAL_JOB_STATUSES]
-        placeholders = ", ".join("?" for _ in terminal)
         with self._lock:
-            row = self._conn.execute(
-                f"SELECT job_json FROM jobs WHERE job_id = ? "
-                f"AND status NOT IN ({placeholders})",
-                (job_id, *terminal),
-            ).fetchone()
-            if row is None:
-                return False
-            job = Job.from_record(json.loads(row["job_json"]))
-            job.heartbeat_at = at
-            if progress:
-                job.progress = progress[:500]
-            self._conn.execute(
-                f"UPDATE jobs SET job_json=? WHERE job_id=? "
-                f"AND status NOT IN ({placeholders})",
-                (json.dumps(job.to_record(), ensure_ascii=False), job_id, *terminal),
-            )
-            self._conn.commit()
-            return True
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                job = self.get(job_id)
+                if job is None or job.terminal:
+                    self._conn.commit()
+                    return False
+                job.heartbeat_at = at
+                if progress:
+                    job.progress = progress[:500]
+                self._conn.execute(
+                    "UPDATE jobs SET job_json = ? WHERE job_id = ?",
+                    (json.dumps(job.to_record(), ensure_ascii=False), job_id),
+                )
+                self._conn.commit()
+                return True
+            except BaseException:
+                self._conn.rollback()
+                raise
 
     def get(self, job_id: str) -> Optional[Job]:
         with self._lock:
@@ -250,13 +321,19 @@ class SQLiteJobStore:
             ).fetchone()
         return Job.from_record(json.loads(row["job_json"])) if row else None
 
-    def find_reusable(self, fingerprint: str, *, ttl_seconds: float) -> Optional[Job]:
+    def find_reusable(
+        self, fingerprint: str, *, ttl_seconds: float, run_id: str = ""
+    ) -> Optional[Job]:
         cutoff = time.time() - ttl_seconds
         with self._lock:
             row = self._conn.execute(
-                "SELECT job_json FROM jobs WHERE fingerprint = ? AND created_at >= ? "
-                "AND status != ? ORDER BY created_at DESC LIMIT 1",
-                (fingerprint, cutoff, JobStatus.FAILED.value),
+                "SELECT job_json FROM jobs WHERE fingerprint = ? AND run_id = ? "
+                "AND (status IN (?, ?) OR (status = ? AND created_at >= ?)) "
+                "ORDER BY created_at DESC LIMIT 1",
+                (
+                    fingerprint, run_id, JobStatus.PENDING.value, JobStatus.RUNNING.value,
+                    JobStatus.SUCCEEDED.value, cutoff,
+                ),
             ).fetchone()
         return Job.from_record(json.loads(row["job_json"])) if row else None
 

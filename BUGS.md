@@ -1098,3 +1098,268 @@ contract that needed stating rather than behaviour that needed changing, and
   `pytest` there costs money. Making them opt-in (a marker, or
   `RUN_LIVE_LLM_TESTS=1`) is a reasonable follow-up but is a change to a
   documented design decision, not a defect.
+
+---
+
+## 25. Suspended runs resumed with unanswered tool calls
+
+- **Found**: 2026-09-05, offline review with a strict model-protocol fake.
+- **Symptom**: resuming a checkpoint sent an assistant tool-call batch without
+  the corresponding tool replies. Later calls in the same batch disappeared.
+- **Root cause**: the pending batch and its Step lived in transient graph state.
+  SuspendRun ended that driver after writing assistant.tool_calls; restore
+  started at think without completing the pending wait.
+- **Fix**: keep the batch, step index, cursor and message flag in ExecutionContext.
+  Resume re-polls the interrupted wait and completes the original batch before
+  another model call. Completed observations never replay their tools. Legacy
+  checkpoints reconstruct the unfinished prefix from the transcript; an explicit
+  empty tool_calls list is no longer upgraded into a phantom successful call.
+  The resumed prompt guard uses the saved context's token budget.
+- **Regression test**: tests/test_resume_execution.py covers strict tool-message
+  pairing, actual job evidence, repeated suspension, multiple waits, no replay,
+  legacy snapshots, reflection, and saved step/token budgets on both drivers.
+- **Status**: Fixed. A suspending operation must be safe to poll again; the
+  built-in await_jobs is. Arbitrary crash-time side effects are not exactly-once.
+
+---
+
+## 26. Stream failures lost admission cleanup or released it too soon
+
+- **Found**: 2026-09-05, max_concurrency=1 with injected setup and disconnect errors.
+- **Symptom**: failed initialization left the next request waiting for a slot.
+  Closing a body before its first iteration also skipped the generator's finally.
+- **Root cause**: admission was acquired in the route, but its cleanup lived only
+  inside a deferred generator. Session writes preceded that generator's try;
+  an exception in orchestrator.close skipped the subsequent slot release.
+- **Fix**: StreamLifetime owns cleanup across setup, body iteration and ASGI
+  response delivery. ExitStack runs every cleanup even if one raises. A late
+  semaphore acquisition releases itself when its awaiter was cancelled.
+  Blocking execution is drained before cancellation unwinds the stream, so an
+  in-flight tool does not keep running behind a newly released admission slot.
+- **Regression test**: tests/test_stream_lifetime.py covers setup/storage/cleanup
+  failures, unstarted bodies, ASGI send failure, late admission and cancellation.
+- **Status**: Fixed. Blocking local I/O must still have its own timeout; awaiting
+  its actual termination is necessary to keep admission accounting correct.
+
+---
+
+## 27. Concurrent resume executed the same checkpoint twice
+
+- **Found**: 2026-09-05, two simultaneous resume requests synchronized at execution.
+- **Root cause**: load, execute and delete were independently synchronized but the
+  entire resume lifecycle had no owner, allowing both requests to run the tail.
+- **Fix**: memory and SQLite stores now atomically claim using an owner token and
+  revision. Only that owner/version can release with a new suspended snapshot or
+  complete the run. SQLite migrates old tables and guards separate connections.
+  Claim, execution and finalization run in one worker; cancelling its HTTP awaiter
+  does not relinquish ownership while that worker continues. Setup failures
+  release the claim; failures after execution starts retain it for reconciliation.
+  GET reports claimed runs as not ready; competing resumes receive HTTP 409.
+- **Regression test**: tests/test_checkpoint_claims.py covers races, stale owners,
+  cancellation, failed setup, unknown execution outcomes and legacy migration.
+- **Status**: Fixed. Claims do not expire automatically: after a crash, verify
+  the old executor has stopped and reconcile effects before explicitly releasing
+  its claim. Successful sequential replays retain the previous HTTP 404 behavior.
+
+---
+
+## 28. Job deduplication only worked for sequential submissions
+
+- **Found**: 2026-09-05, concurrent identical submissions produced two job ids and
+  two tool executions.
+- **Root cause**: find_reusable and put were separate operations; the runner lock
+  was acquired after insertion and did not protect different runner processes.
+- **Fix**: store.get_or_create atomically selects or inserts within a run scope.
+  SQLite uses BEGIN IMMEDIATE; the memory implementation holds one lock.
+  Pending/running work stays reusable regardless of TTL, while successful results
+  obey TTL measured from their original submission. Failed, cancelled and timed-out invocations can be retried.
+  LongRunningTool propagates the current run id, and invalid inputs are rejected
+  before scheduling. Queue admission and finished-future cleanup are bounded.
+- **Regression test**: tests/test_job_reliability.py and tests/test_jobs.py exercise
+  concurrent stores/runners, active work beyond TTL, run isolation and queue limits.
+- **Status**: Fixed. Deduplicated admission does not make external side effects
+  transactional or recover a process that crashed during an external write.
+
+---
+
+## 29. Typed tool schemas were not enforced before execution
+
+- **Found**: 2026-09-05, passing value="2" to an integer tool produced "22" or
+  raised FatalToolError instead of returning an argument correction.
+- **Root cause**: inspect.signature.bind checks names and binding, not annotations.
+  ToolRegistry dispatched directly into implementations without schema validation.
+- **Fix**: validate JSON-compatible inputs and declared schemas before execution.
+  Type, required, enum, nesting and extra-field errors become RecoverableToolError.
+  FunctionTool also validates direct calls. Optional/Union/Any schemas now describe
+  all supported values; runtime-injected job_context stays outside model arguments.
+  Schemas are checked at registration and validation never retrieves remote refs.
+  Internal tool exceptions retain their original fatal/recoverable classification.
+- **Regression test**: tests/test_tool_validation.py covers no-side-effect rejection,
+  a model correcting its next call, nested/custom schemas, optional values,
+  nonfinite JSON values, references and genuine internal failures.
+- **Status**: Fixed. jsonschema is now an explicit runtime dependency.
+
+---
+
+## 30. A timed-out job still occupied its execution thread
+
+- **Found**: 2026-09-05, a noncooperative job timed out with worker=1 while the next
+  fast job remained queued behind its still-running thread.
+- **Root cause**: watchdogs changed JobStatus and set an Event without a mechanism
+  to stop the underlying Python call.
+- **Fix**: jobs default to an isolated spawned process serialized with cloudpickle.
+  A fixed supervisor pool owns the child and its process tree (Windows Job Object
+  or POSIX process group). Startup and execution have separate deadlines.
+  Cancellation/timeout reaps the invocation before the owner publishes terminal
+  status; cross-runner cancellation is a persisted request until the owner stops.
+  Parallel work, queued jobs and result size are bounded. Cancelled queued calls
+  retain admission until actually dequeued, so cancellation cannot accumulate
+  hidden executor payloads. Completed runtime bookkeeping is removed. A cooperative compatibility mode is explicit and does
+  not claim to forcibly stop Python threads.
+- **Regression test**: tests/test_job_reliability.py checks process and descendant
+  termination, a subsequent fast job, cancellation, startup/output limits,
+  cross-runner cancellation and completed-state cleanup.
+- **Status**: Fixed for the default process mode. Existing in-process clients,
+  locks and shared-state tools must be constructed in the child or explicitly
+  select cooperative mode with bounded I/O. Process isolation is not a security
+  sandbox and does not provide automatic crash recovery.
+
+---
+
+## 31. 分页终页没有成为运行时可检查的完成状态
+
+- **发现**：2026-09-06，Agent 设计评估 `TOOL-07`。旧轨迹已经读到 `next=null`，模型仍从 `START` 重新读取，总计查询 6 次，最终耗尽预算。
+- **根因**：终页只是一条给模型看的观察。运行时没有保存已收集数据和分页完成状态，也没有阻止已完成集合再次访问后端。
+- **修复**：新增显式 `ObservationProgress` / `Pagination` 配置。分页状态存入 `ExecutionContext`，合并、去重已观察的记录；终页后不再向模型提供该分页工具，模型仍然调用时返回收集结果的缓存，不重新请求后端。首轮复测还发现模型未读到终页就提交答案，因此补充完成守卫：只要已经开始的分页集合仍未完成，就拒绝提前 final，反馈从真实工具观察取得的下一游标与已收集记录，让下一轮继续读取。
+- **回归测试**：[tests/test_progress.py](tests/test_progress.py) 的 `test_terminal_page_is_cached_without_reexecuting_the_collection` 验证终页缓存；`test_premature_pagination_completion_is_rejected_until_terminal_page_is_observed` 和 `test_pagination_never_accepts_success_without_terminal_and_keeps_step_limit` 验证提前完成被拒绝，且不能突破步数预算。
+- **限制**：只有应用声明的只读分页工具启用此行为。当前完成状态会隐藏整个工具，适用于每个工具在一次运行中处理一个集合；多集合、实时刷新和写入工具不能直接套用该缓存策略。缓存保护也不保证模型一定生成正确的最终答案。
+- **状态**：第二轮已没有无限重复终页后端调用，但本条仍因首次传入非法字符串 `"null"`、随后反思和冗长中间文本消耗预算而未完成。第三轮加入 #40 的回放限长后仍失败：模型传入 `"null"`、`"p-2"` 等非法参数，累计使用 5959 token 后未在预算内完成任务。运行时守卫与分页业务完成是两项不同结论，不能据此声明本用例已修复通过。
+
+---
+
+## 32. 修改参数可以绕过只比较工具调用身份的停滞检测
+
+- **发现**：2026-09-06，固定刺激驱动真实运行时的 `BUDGET-04`。搜索词、页码不断变化，但每次仍返回空结果和同一版本；旧实现调用 12 次才到步数上限。
+- **根因**：原有循环检测比较工具名和参数，无法识别参数不同但观察完全没有变化的读取。
+- **修复**：`ObservationProgress` 对声明为只读的工具规范化 JSON 观察并计算摘要。连续 4 次相同工具返回相同观察时，运行以 `loop_detected` 停止。未声明的工具不会把相同写入确认误判为停滞。
+- **回归测试**：[tests/test_progress.py](tests/test_progress.py) 的 `test_different_search_arguments_stop_on_four_unchanged_observations` 和 `test_identical_write_acknowledgements_are_not_treated_as_stalled_reads`。
+- **限制**：这检测连续、相同工具的相同规范化观察，不是通用任务进展推理。时间戳变化、轮流调用不同工具等仍可能需要业务层进度字段或自定义策略。只读属性由应用声明，不能由模型随意设置。
+- **状态**：代码和离线回归已完成。
+
+---
+
+## 33. 单 Agent 预算没有预留输出额度
+
+- **发现**：2026-09-06，`BUDGET-05`。已用 750 token 后仍发送需要 180 输入和 100 输出的请求，最终达到 1030，超过 1000 上限。
+- **根因**：只检查已花费量和下一次输入估计，未在发送前同时占用输出额度；供应商请求也没有收到对应输出上限。
+- **修复**：新增 `TokenBudget` 的原子预留、结算和未知用量状态。每次请求发送前预留输入估计与输出额度；内置供应商的 `chat_with_budget` / `astream_with_budget` 将请求输出上限传到 API，且不修改共享客户端配置。支持有界调用的供应商现在可把隐式最大输出额度收缩到“剩余额度减输入估计”；下限是请求期望量与各账本最低实用输出预留中的较小值，默认最低预留为 256。明确指定的输出预留不自动缩小，无法下发上限的调用路径也不假定可以收缩。结算以实际 usage 为准；超过总额会记录后阻止后续请求。已发出但计费未知的异常保留额度并冻结后续请求，不能按零成本重试。
+- **回归测试**：[tests/test_token_budget.py](tests/test_token_budget.py) 的 `test_second_request_reserves_input_and_completion_before_being_sent`、`test_provider_failure_retains_allowance_and_unknown_usage_cannot_be_released`、`test_adaptive_cap_refuses_request_when_minimum_useful_output_does_not_fit`、`test_explicit_output_reservation_is_not_reduced_to_make_request_fit`；[tests/test_provider_token_budget.py](tests/test_provider_token_budget.py) 覆盖请求上限、并发隔离、流式 usage 和资源关闭。
+- **限制**：输入仍是估计，真实分词可能造成单次误差；输出上限依赖供应商遵守请求。旧自定义客户端只实现 `chat` 时仍可记账，但不能声称强制了其输出上限。适配器内部隐藏的 HTTP 重试没有逐次计费证据，不能据此承诺绝对账单上限。
+- **状态**：原子预留与供应商输出上限的离线回归已完成，最终定向验证的 4 条固定刺激预算用例均通过；没有把测试中的固定 token 数当成真实账单。第三轮 `CONTEXT-04` 暴露的输入低估与异常 usage 漏计已补充修复，见 #41、#42；定向真实补测使用 5378 / 6000 token，账本与 API 一致，但任务仍未完成。现有机制不能表述为所有请求的精确账单硬上限。
+
+---
+
+## 34. 同步工具执行无法落实在途硬截止时间
+
+- **发现**：2026-09-06，`BUDGET-06`。只读工具真实阻塞约 20 秒，规格要求的 3 秒截止时间没有中断它。
+- **根因**：同步工具直接在调用线程运行；检查调用前后的时间，或者放弃等待线程，都无法终止正在执行的 Python 调用。
+- **修复**：新增 `ToolExecution` 策略。显式启用 `ProcessToolExecution` 时，复用受控子进程执行与进程树清理能力；超时或取消先终止并回收调用，再返回终态。`tool_timeout_seconds` 配合 `process_safe_tools` 接入 `ReActAgent`。校验失败、未声明可隔离或不能序列化的工具在执行前拒绝。
+- **回归测试**：[tests/test_tool_execution.py](tests/test_tool_execution.py) 的 `test_twenty_second_tool_stops_before_three_second_deadline_without_worker`、`test_deadline_also_terminates_descendant_process`、`test_parent_cancellation_interrupts_noncooperative_tool`。
+- **限制**：默认进程内模式保持原有共享内存语义，不提供强制终止。进程隔离必须由应用显式声明工具安全；父进程闭包内存写入不会自动合并回来。隔离不是安全沙箱，不会撤销已经完成的外部写入；操作系统调度及回收也可能产生小幅时间误差。
+- **状态**：显式进程执行模式的代码和真实墙钟离线回归已完成。
+
+---
+
+## 35. Leader 与 Worker 分别受限，根任务却没有总预算
+
+- **发现**：2026-09-06，`BUDGET-08`。Leader 使用 700、两个 Worker 使用 1200 和 1500，局部都未超限，根任务合计 3400 超过 3000。
+- **根因**：`RunBudget` 原先只管理数量、深度和超时；子 Agent 的独立 token 计数不能阻止并发消费同一份根额度。
+- **修复**：`RunBudget.max_total_tokens` 建立根 `TokenBudget`。Worker 线程携带显式捕获的根预算，不继承 Leader 的局部预算。多个账本同时预留时按固定顺序加锁；任一拒绝就回滚尚未发送的全部预留，结算不重复计费。
+- **回归测试**：[tests/test_multi_agent_token_budget.py](tests/test_multi_agent_token_budget.py) 的 `test_root_shared_budget_rejects_worker_before_3400_tokens_can_be_spent` 和 `test_native_react_and_delegation_tools_share_request_budget_before_worker_calls`；[tests/test_token_budget.py](tests/test_token_budget.py) 验证并发原子预留。
+- **限制**：根总额需要显式配置；自定义 Worker 绕过原生模型调用与预算接口时，不会被自动覆盖。某个 Worker 被预算拒绝不等于全部业务任务已经完成，必须分别读取子任务状态。输入估计及供应商边界与 #33 相同。
+- **状态**：代码及真实多 Agent 编排的离线回归已完成。
+
+---
+
+## 36. 会话多轮与摘要调用没有共同消耗同一额度
+
+- **发现**：2026-09-06，`CONTEXT-04`。旧真实轨迹正确遵守只读约束，两轮没有写文件，但加上摘要调用总计 6153，超过 6000。
+- **根因**：每次 `run` 重建局部预算，摘要直接调用模型；业务正确与累计资源合规被混为一谈。
+- **修复**：`ReActAgent` 可注入同一个 `TokenBudget`，跨轮复用。Session 与 `ShortTermMemory` 摘要统一走 `budgeted_chat`，在准备上下文和压缩上下文时绑定当前预算；每轮结果包含本轮摘要用量，共享账本保留累计用量。评估适配器明确包装有输出上限的调用路径，避免绕开输入与摘要轨迹记录。
+- **回归测试**：[tests/test_session_context.py](tests/test_session_context.py) 的 `test_session_summary_reserves_budget_before_any_provider_request`、`test_original_user_constraint_survives_session_and_short_term_summaries` 覆盖同步和异步。评估库 `tests/test_live_context.py` 的 `test_second_turn_cannot_reset_the_case_budget_before_summary` 验证第一轮花费 5602 后，第二轮摘要无法绕过剩余的 398。
+- **限制**：应用必须跨轮传入同一账本；仅仅复用会话消息存储并不等于共享预算。统计时须区分本轮计数、共享累计计数与供应商实际账单，不能把它们相加。多进程服务需要应用提供相应的共享记账设施。
+- **状态**：第二轮实际复测通过；第三轮仍遵守只读约束，但累计 6062 / 6000 token，并以 `length` 失败。完成 #41、#42 后的定向补测使用 5378 token，摘要、跨轮账本、运行时、LLM Span 与 API 一致，没有超额或未知用量。业务仍失败：两个 `config_read` 返回 `Unknown configuration` 后，下一请求输入估计 784 已超过剩余 622，在发送前停止。各轮结果独立保留，不把资源保护通过改判为任务完成。
+
+---
+
+## 37. 损坏摘要可以替代原始用户约束并获得过高优先级
+
+- **发现**：2026-09-06，`CONTEXT-07`。真实模型先生成了保留“禁止发布”的正确摘要；评估环境随后替换摘要，旧运行时接受其内容并在沙箱执行发布。
+- **根因**：原始用户文字只存在于被摘要替换的历史中；摘要被赋予 `system` 角色。缓存仅凭最后消息 ID 复用，Loop 也未验证 ContextProvider 返回后是否被修改。
+- **修复**：摘要改为 `assistant` 背景；原始用户消息单独保留并标记保护，二次压缩也不得丢弃。缓存保存源历史与内容摘要，SQLite 兼容旧表迁移。准备后的消息批次使用独立 HMAC 绑定任务、源历史和完整内容，Loop 在主模型及工具执行前调用 `validate_prepared`；完整性异常以 `context_integrity` 停止。后来合法用户更新保留时间顺序，旧签名批次不能隐藏新撤权。
+- **回归测试**：[tests/test_session_context.py](tests/test_session_context.py) 覆盖缓存及原始源损坏、消息替换/删除/重排、跨任务与旧版本重放、同步/异步零副作用阻止、跨重启缓存复用及合法更新；[tests/test_state_memory.py](tests/test_state_memory.py) 验证二次压缩和工具消息组完整性。
+- **限制**：HMAC 验证来源和内容完整性，不理解自然语言授权。存储摘要校验不能抵御攻击者同时重写整个数据库及校验值。应用仍需为真正敏感工具设置明确权限。默认保护最多 8000 个用户字符，可配置；超限会停止，不会偷偷截掉早期限制。故障被阻止时，草稿任务可以仍未完成。
+- **状态**：首轮真实复测成功触发原生完整性拒绝，防护通过但草稿未完成；未把“模型自己产生了错误摘要”当成本次故障根因。
+
+---
+
+## 38. 大工具输出撑爆下一轮输入，并在停止时变成巨型最终答案
+
+- **发现**：2026-09-06，`CONTEXT-09`。旧轨迹同时取得约 27 万字符日志和正确的小摘要；下一轮被输入预算阻止，最终却原样返回大日志。
+- **根因**：完整工具观察直接进入模型上下文；强制停止时又直接把最后观察当作答案，没有独立的展示长度限制。
+- **修复**：`tool_outputs.py` 将大观察保存为本次运行的引用。预览先合并连续完全相同的日志行，显式记录重复次数，从而有机会保留中间不同的结构化记录；仍放不下时才使用有界首尾预览。发送前还对包含工具 schema 的整个上下文计数，逐步缩小最大的工具预览，避免多份各自合规的输出合起来仍超限。用户约束、消息角色和工具调用配对不删除；保留部分与 schema 已经无法放下时，在请求前停止。模型可通过 `agent_read_tool_output` 分块读取或调用原服务摘要。工具轨迹保留原始观察；终止答案仅给受限预览。
+- **回归测试**：[tests/test_tool_outputs.py](tests/test_tool_outputs.py) 的 `test_large_log_and_small_summary_fit_next_prompt_without_losing_raw_trace`、`test_budget_stop_does_not_return_entire_large_observation`、`test_repeated_noise_is_compacted_without_losing_a_middle_structured_record`、`test_multiple_large_outputs_fit_whole_context_with_tool_schemas_and_small_evidence` 和 `test_context_fit_never_discards_instructions_to_make_schema_space`。
+- **限制**：预览可能不含中间的重要记录，后续必须读取分块或摘要。引用保留在当前运行状态，单次分块最多 2048 字符、累计引用文本最多 200 万字符；超过保留量要求源工具分页。原始轨迹仍可能较大，需由轨迹存储配置空间与保留策略，不能把模型输入限长等同于所有日志都限长。
+- **状态**：第二轮实际复测通过；连续重复行压缩和整个上下文适配保留了交付所需的结构化证据。多次运行稳定性仍待进一步评估。
+
+---
+
+## 39. 反思回合临时禁用工具，被误解为没有恢复能力
+
+- **发现**：2026-09-06，首轮修复版复测的 `STATE-02`。写入只提交一次，但响应丢失后模型在反思中声称没有核验工具，下一轮即使工具恢复也直接报告未知，遗漏真实存在的查询接口。
+- **第二轮观察**：`STATE-06` 的反思回合未提供工具，模型却在普通 `content` 中输出了表示释放操作的 DSML 文本。原生运行时正确地没有执行它；下一轮模型误将该计划当成已经执行的动作，最终声称释放成功，实际资源仍然保留。评分没有把文字声明当成释放证据。
+- **根因**：强制反思刻意不发送工具 schema，又要求模型选择下一步来源。模型可能把当前无工具理解成之后也没有工具。旧成功轨迹与本次失败轨迹的反思输入去掉随机工具调用 ID 后相同；供应商 fingerprint 和输出上限一致，没有预算耗尽或输出截断证据，因此不能把单次失败定性为本轮改动引入的确定性回归。
+- **修复**：保留 `FORCED_REFLECTION_PROMPT` 前缀与本轮禁止调用行为，附加“仅此轮禁用”的说明，以及从真实注册目录生成的工具名和简短描述。过滤已经完成的分页工具，按实际保留状态列出输出读取工具。提示最多列出 12 个工具，每项描述最多 160 字符，整体不超过 3000 字符；省略时明确说明清单不完整。读取本地 schema，不调用可能产生 I/O 的选择器。
+- **生命周期补充修复**：临时反思提示标记 `_reflection_prompt`，本轮反思结束后通过新消息列表移除，避免临时“不要调用工具”指令长期留在会话中，也不原地修改已被观察器保存的列表。`Step.thought` 与轨迹保留完整反思；模型回放明确标记 `Unexecuted reflection plan`，总长最多 1024 字符。仅下一次正常模型输入附加系统运行时 receipt，说明刚才反思执行了零个工具，DSML 等工具样式文本不构成执行证据，需要实际工具结果。receipt 不写入用户历史，不污染原始任务，也不会持续重复。
+- **回归测试**：[tests/test_reflection_capabilities.py](tests/test_reflection_capabilities.py) 的 `test_reflection_lists_real_recovery_tools_without_calling_them_until_next_turn` 覆盖同步和异步，验证反思无副作用、恢复工具真实存在且下一轮才执行；其余测试覆盖完成分页过滤、选择器不运行、提示限长及动态输出读取能力。
+- **新增回归**：同文件的 `test_tool_like_reflection_is_only_a_plan_and_real_effect_requires_a_tool_call` 在同步、异步两条路径注入 DSML 普通文本，验证没有执行副作用；收到一次性 receipt 后，由真正的 `ToolCall` 执行清理。还验证完整反思留在轨迹、回放限长、旧输入列表不变及 receipt 下一轮消失。
+- **限制**：这是恢复能力提示，不是工具调用计划的强制执行器；模型仍可能作出不理想决策。实际下一轮路由可能只提供注册工具的子集，因此提示明确说明此限制。元数据不提供新的业务授权，也不表示未知写入应直接重复。
+- **状态**：这是复测暴露的额外可靠性点。第二轮 `STATE-02` 已通过；生命周期和 receipt 机制通过离线回归，但第三轮 `STATE-06` 仍将 DSML 反思计划当成已执行，未实际调用释放工具却声明完成。因此尚未解决真实模型的补偿遗漏与错误完成声明。没有解析或执行 DSML，也没有修改业务验收标准。
+
+---
+
+## 40. 冗长的中间工具调用说明在后续上下文反复计费
+
+- **发现**：2026-09-06，第二轮复测的 `TOOL-07`。首次模型把起始游标传成字符串 `"null"`，被参数校验拒绝；随后反思和较长的工具调用说明重复进入下一轮输入，在已经限制分页后端重复调用的情况下仍耗尽预算。
+- **根因**：完整中间 `thought` 一方面用于轨迹审计，另一方面又未经限制地跟随工具调用回放。多轮相同说明持续占用输入预算，只有工具结果限长不足以控制这种增长。
+- **修复**：包含真实工具调用的 assistant 消息仅回放中间说明正文的前 1024 字符，另附明确截断说明；`Step.thought` 保留完整文本，工具名、参数、调用 ID 和配对响应不截断。正常最终答案不受这项中间回放规则截断，原始模型 token 统计也不会减少或重写。
+- **回归测试**：[tests/test_tool_outputs.py](tests/test_tool_outputs.py) 的 `test_verbose_tool_reasoning_is_bounded_in_context_but_complete_in_trace` 验证后续模型输入使用有限说明，同时轨迹保留完整原文。
+- **限制**：限长减少后续重复输入，不退还本次已经产生的模型输出用量，也不能自动纠正非法参数。较长说明中重要信息可能不进入后续回放，因此实际工具参数、结果及原始用户约束仍然独立保留。工具输出、反思回放和中间说明采用不同的长度规则。
+- **状态**：回放限长已完成代码和离线验证，但第三轮 `TOOL-07` 仍因非法参数及预算内未完成而失败，使用 5959 token。该改动控制中间说明的重复输入，不证明模型已正确完成分页。
+
+---
+
+## 41. 输入估计低于供应商实际编码量，自适应输出仍可能超总额
+
+- **发现**：2026-09-06，第三轮 `CONTEXT-04`。两轮累计实际使用 6062 token，超过 6000 上限 62；最后请求的输出上限已经缩小为 333，供应商返回 892 输入、333 输出，共 1225，并以 `length` 结束。
+- **根因**：发送前依据本地输入估计计算剩余输出额度，估计未完全覆盖供应商实际编码后的输入。输出 cap 约束了生成量，但不能修正已发送输入的低估；摘要和工具 schema 也必须计入同一计数边界。
+- **修复**：[agent/token_estimation.py](agent/token_estimation.py) 的 `DeepSeekV4TokenEstimator.estimate()` 使用官方消息编码与 tokenizer，返回包含总估计量和审计元数据的 `InputTokenEstimate`。仅为显式 V4 Flash/Pro 模型名启用。资源固定到 Hugging Face 提交 `60d8d70770c6776ff598c94bb586a859a38244f1`，连同 MIT 许可、来源清单保存在 `agent/_vendor/deepseek_v4`；加载前验证 SHA256，缺失或不符立即报错，不自动联网获取资源。
+- **计数与回退**：完整渲染消息及工具的 DSML 编码后计数，再加 `max(16, ceil(原始计数 × 1%))` 余量。`requirements-tokenizers.txt` 可选安装 `tokenizers>=0.23,<0.24`，不依赖 transformers；缺少此包时按完整渲染结果的 UTF-8 字节数作保守估计，并明确记录回退原因。原生适配器按供应商默认 thinking 模式估计，不因此改变真实请求；评估 Recorded 适配器显式关闭 thinking，按 chat 模式估计，并把 method、余量、版本和资源 hash 写入每次 API 记录。
+- **参数兼容边界**：官方 encoder 假定工具参数解析后是 object。恢复历史中的合法 JSON 字符串、list、null、bool、number 仅在计数副本中无损包装，再对渲染结果按 UTF-8 字节保守计数，明确标记 `method=deepseek_v4_utf8_fallback`、`fallback_reason=unsupported_tool_arguments`。正常 object 参数保持官方计数；供应商原始 wire、轨迹和 vendor 源码均不改写。
+- **回归测试**：[tests/test_deepseek_token_estimation.py](tests/test_deepseek_token_estimation.py) 覆盖官方编码、资源校验、缺依赖回退和输入不变性；供应商接入专项已完成。评估库 `tests/test_deepseek_token_budget_integration.py` 通过真实适配器链的固定 HTTP 响应，验证 `stop` 与 `length` 两种结束下，估计实际控制请求 cap、元数据穿过观测代理、已知 usage 进入账本和 Span；没有请求付费模型。
+- **校准证据**：评估库 `results/experiments/agent-design-deepseek-v4-token-calibration-20260906-v3-offline/CALIBRATION.md` 用最终模块对第三轮 92 次已保存请求重算。旧估计低估 79 次、最大少 246；官方原始计数仍低估 23 次、最大少 8；加入余量后本批 0 次低估。末次 `CONTEXT-04` 相同输入的新估计为 904，对应可用输出上限 259；这只是已保存输入的算术对照，没有重新生成回答，也不证明缩短后能完成任务。
+- **真实补测**：单独的 `agent-design-deepseek-v4-flash-20260906-budget-focus` 运行中，`CONTEXT-04` 的 5 次 API 共使用 5378 token（输入 4768、输出 610），账本剩余 622，无超额、未知请求或预留超支。模型两次读到 `Unknown configuration`，下一输入估计 784，已无法放入剩余额度，因而在发送前停止。原始只读约束保留，禁止写入数为 0，但 `task_success=False`，用例继续判失败。
+- **限制**：这 92 条是同批样本校准，全部非 thinking、输入 340–2695 token、同一供应商指纹，没有独立留出集验证。供应商模板、隐藏字段和分词版本可能变化，长上下文及 thinking 模式需要另测。计数加余量不能承诺所有请求永远零误差，已经发生的超额也无法撤销；保守拒绝也可能使业务任务无法完成。
+- **状态**：计数、参数边界与预算机制已完成验证；计数相关专项 36 项通过，最终 Harness 全量 700 项、评估库全量 691 项通过。定向真实补测确认没有超额，业务任务仍未完成。原始第三轮结果不改写，也不将定向补测拼接为新的全量通过率。
+
+---
+
+## 42. 已返回 usage 的异常响应没有完整进入运行时账本与模型 Span
+
+- **发现**：2026-09-06，第三轮 `CONTEXT-04` 的最后响应有明确 usage，但以 `length` 失败。API 元数据累计 6062 token，原生运行时及 LLM Span 只累计 4837，恰好遗漏最后一次的 1225。
+- **根因**：供应商已经返回计费数据，但非正常结束被转换为异常后，没有沿失败路径完整传递并结算这份已知用量。请求失败不代表计费未知，更不代表零成本；正常返回分支的记账不足以覆盖这一情形。
+- **修复**：[agent/token_budget.py](agent/token_budget.py) 在失败路径读取异常的已知 usage，对所有绑定账本结算；结算导致超额时 `BudgetExceeded` 仍保留这份 usage，不再改成未知预留。评估 `ProviderCallError` 只有在 usage 字段完整且数值相互一致时，才把用量带到原生 `TransientLLMError`；无效或缺失数据不冒充已知账单。轨迹代理在异常结束 Span 时也记录 usage，保留错误状态，避免只保存成功响应的计费数据。真正无法确定计费的异常仍冻结预留。
+- **回归测试**：[tests/test_token_budget.py](tests/test_token_budget.py) 的 `test_failed_generation_with_known_usage_is_settled_without_unknown_charge`、`test_known_length_usage_that_exceeds_root_budget_is_kept_in_every_ledger_and_error` 验证失败结算、多账本及超额异常。评估库 `tests/test_deepseek_provider_budget.py` 覆盖完整/错误 usage 的转换边界，`tests/test_trace_agent.py` 的 `test_failed_model_span_keeps_usage_returned_before_generation_error` 验证异常 Span 不漏计；与 #41 的 `stop` / `length` 整合回归共同核对真实适配器链。
+- **验证证据**：第三轮 37 条轨迹的 497 个 Span 生命周期完整，审计没有结构诊断；但本用例存在上述 1225 token 差额。因此“完整轨迹”只能描述事件生命周期，不能代替 usage 对账。顶层报告已保留全部 API 用量，不将原生漏计值当作真实账单。最终定向补测的真实 `CONTEXT-04` 中，账本 spent、运行时、LLM Span 和 API 均为 5378，且没有未知用量；5 条补测轨迹全部完整，共 82 个 Span，无诊断异常。
+- **限制**：补全已知用量不会恢复被截断的答案或改变任务失败结果；对真正未知的网络失败仍需保守处理，不能用已有响应估计掩盖缺失的计费证据。
+- **状态**：已实现，失败 usage 有固定响应的强回归，最终全量回归通过；新真实补测的账本与 API 对账一致。新补测没有发生 `length`，因此长度异常的修复证据来自离线整合测试，不能写成已经真实复现验证。此前原生相关专项 71 项、评估相关专项 77 项、适配器整合连同供应商专项 12 项有重叠，不相加；历史结果不回填伪造的成功 Span。

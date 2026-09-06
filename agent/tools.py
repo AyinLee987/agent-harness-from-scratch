@@ -20,6 +20,7 @@ from abc import ABC, abstractmethod
 from typing import Any, Callable, Dict, List, Literal, Optional, get_args, get_origin, get_type_hints
 
 from .errors import ControlSignal, FatalToolError, RecoverableToolError, ToolCallError
+from .tool_validation import check_tool_schema, validate_tool_arguments
 
 
 # Map Python types to JSON-schema primitive types.
@@ -59,7 +60,9 @@ def _json_schema(annotation: Any) -> Dict[str, Any]:
     """
 
     if annotation is inspect.Parameter.empty or annotation is Any:
-        return {"type": "string"}
+        return {}
+    if annotation is type(None):
+        return {"type": "null"}
 
     origin = get_origin(annotation)
     if origin is None:
@@ -71,21 +74,12 @@ def _json_schema(annotation: Any) -> Dict[str, Any]:
     # tool schema can tell a model: it removes the guess entirely.
     if origin is Literal:
         values = [value for value in args]
-        member = _PY_TO_JSON.get(type(values[0]), "string") if values else "string"
-        return {"type": member, "enum": values}
+        return {"enum": values}
 
     # Optional[X] / Union[...] and the 3.10+ ``X | None`` spelling, which has
     # a different origin (types.UnionType) than typing.Union.
     if origin is typing.Union or origin is getattr(types, "UnionType", None):
-        members = [arg for arg in args if arg is not type(None)]
-        if not members:
-            return {"type": "string"}
-        schema = _json_schema(members[0])
-        if len(members) > 1:
-            # Not expressible as one type; the first member is the honest
-            # best guess and stays consistent with the pre-fix behaviour.
-            return schema
-        return schema
+        return {"anyOf": [_json_schema(arg) for arg in args]}
 
     if origin in _SEQUENCE_ORIGINS:
         # tuple[int, str] is heterogeneous -- describing it as an array of
@@ -156,6 +150,14 @@ class BaseTool(ABC):
 
         return {"type": "object", "properties": {}, "required": []}
 
+    def validate_arguments(self, arguments: Dict[str, Any]) -> None:
+        """Reject malformed arguments before entering the tool implementation."""
+        if "job_context" in arguments:
+            raise RecoverableToolError(
+                f"Invalid arguments for '{self.name}': job_context is supplied by the runtime."
+            )
+        validate_tool_arguments(self.name, self.parameters_schema(), arguments)
+
     def to_schema(self) -> Dict[str, Any]:
         """Return the OpenAI-style ``function`` tool schema."""
 
@@ -200,7 +202,7 @@ class FunctionTool(BaseTool):
         properties: Dict[str, Any] = {}
         required: List[str] = []
         for pname, param in self._signature.parameters.items():
-            if pname == "self" or param.kind in (
+            if pname in ("self", "job_context") or param.kind in (
                 inspect.Parameter.VAR_POSITIONAL,
                 inspect.Parameter.VAR_KEYWORD,
             ):
@@ -212,12 +214,26 @@ class FunctionTool(BaseTool):
             properties[pname] = prop
             if param.default is inspect.Parameter.empty:
                 required.append(pname)
-        return {"type": "object", "properties": properties, "required": required}
+        extra = next(
+            (param for param in self._signature.parameters.values()
+             if param.kind == inspect.Parameter.VAR_KEYWORD), None
+        )
+        schema = {"type": "object", "properties": properties, "required": required,
+                  "additionalProperties": extra is not None}
+        if extra is not None:
+            schema["additionalProperties"] = _json_schema(self._hints.get(extra.name, extra.annotation))
+        return schema
 
     def run(self, **kwargs: Any) -> str:
         # Bind separately so malformed model arguments remain recoverable even
         # when the tool's own unexpected-error policy is fatal.
-        self._signature.bind(**kwargs)
+        try:
+            self._signature.bind(**kwargs)
+        except TypeError as exc:
+            raise RecoverableToolError(f"Invalid arguments for '{self.name}': {exc}") from exc
+        # JobContext is injected by the runtime and is never a model argument.
+        arguments = {key: value for key, value in kwargs.items() if key != "job_context"}
+        validate_tool_arguments(self.name, self.parameters_schema(), arguments)
         try:
             return str(self._func(**kwargs))
         except ControlSignal:
@@ -276,6 +292,7 @@ class ToolRegistry:
             raise ValueError("Tool must have a non-empty name.")
         if t.name in self._tools:
             raise ValueError(f"Tool {t.name!r} is already registered.")
+        check_tool_schema(t.parameters_schema())
         self._tools[t.name] = t
         return t
 
@@ -309,4 +326,5 @@ class ToolRegistry:
 
         if name not in self._tools:
             raise KeyError(name)
+        self._tools[name].validate_arguments(arguments)
         return self._tools[name].run(**arguments)

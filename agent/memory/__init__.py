@@ -13,6 +13,7 @@ from .errors import (
     MemoryProtectedError,
 )
 from .index import InMemoryVectorIndex, MemoryVectorIndex, VectorHit
+from .integrity import ContextIntegrityError
 from .manager import MemoryManager
 from .models import (
     MemoryCandidate,
@@ -41,6 +42,7 @@ from .repository import (
 from .session import InMemorySessionStore, SessionMemoryStore, SQLiteSessionStore
 
 __all__ = [
+    "ContextIntegrityError",
     "DefaultMemoryPolicy",
     "EmbeddingProvider",
     "ExplicitRequestMemoryExtractor",

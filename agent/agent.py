@@ -29,6 +29,9 @@ from .memory import MemoryManager
 from .safety import ToolOutputGuard
 from .state.memory import LongTermMemory, ShortTermMemory
 from .tools import ToolRegistry
+from .token_budget import TokenBudget
+from .tool_execution import ToolExecution
+from .progress import ObservationProgress
 from .trigger.events import RunEvent
 from .trigger.react_loop import DEFAULT_SYSTEM_PROMPT, AgentResult, ReActLoop
 from .trigger.tool_router import ToolSelector
@@ -63,6 +66,13 @@ class ReActAgent:
         memory_subject_id: str = "anonymous",
         context_providers: Optional[Sequence[ContextProvider]] = None,
         tool_selector: Optional[ToolSelector] = None,
+        token_budget: Optional[TokenBudget] = None,
+        output_reserve_tokens: int = 256,
+        tool_execution: Optional[ToolExecution] = None,
+        tool_timeout_seconds: Optional[float] = None,
+        process_safe_tools: Sequence[str] = (),
+        progress_policy: Optional[ObservationProgress] = None,
+        max_tool_output_chars: int = 8192,
     ) -> None:
         self._loop = ReActLoop(
             llm=llm,
@@ -85,6 +95,13 @@ class ReActAgent:
             memory_subject_id=memory_subject_id,
             context_providers=context_providers,
             tool_selector=tool_selector,
+            token_budget=token_budget,
+            output_reserve_tokens=output_reserve_tokens,
+            tool_execution=tool_execution,
+            tool_timeout_seconds=tool_timeout_seconds,
+            process_safe_tools=process_safe_tools,
+            progress_policy=progress_policy,
+            max_tool_output_chars=max_tool_output_chars,
         )
 
     def run(
@@ -158,6 +175,10 @@ _DELEGATED = (
     "memory_subject_id",
     "context_providers",
     "tool_selector",
+    "token_budget",
+    "output_reserve_tokens",
+    "progress_policy",
+    "max_tool_output_chars",
 )
 
 

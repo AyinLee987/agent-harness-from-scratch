@@ -220,7 +220,7 @@ def test_a_failed_tool_call_forces_a_tool_less_reflection_turn_before_the_next_a
     # the transcript that turn saw.
     assert llm.reflection_call_messages is not None
     assert any(
-        m.get("role") == "user" and m.get("content") == FORCED_REFLECTION_PROMPT
+        m.get("role") == "user" and str(m.get("content") or "").startswith(FORCED_REFLECTION_PROMPT)
         for m in llm.reflection_call_messages
     )
 

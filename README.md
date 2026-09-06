@@ -798,35 +798,39 @@ Four pieces, each solving a specific failure:
 half-hour window in which a deploy or a crash silently loses work already
 paid for. On startup the runner reports how many jobs a previous process
 left unfinished — it deliberately does *not* adopt them, since their
-threads died with that process, and claiming they're still running would be
+executors belonged to that process, and claiming they're still running would be
 a lie.
 
-**Idempotency.** A `(tool, arguments)` fingerprint — the same mechanism
-`MultiAgentOrchestrator` uses against duplicate delegation — makes
-re-submission inside `dedupe_ttl_seconds` return the existing job. A
-retrying model cannot start the same half-hour twice. Failed jobs are
-excluded from reuse: that's the one case where a retry genuinely does want
-the work redone.
+**Idempotency.** Atomic store get-or-create uses the run id and a
+`(tool, arguments)` fingerprint. Pending/running work remains reusable even
+after the completed-result TTL; completed results expire by TTL. Failed,
+cancelled and timed-out invocations may be retried. Separate SQLite
+connections serialize admission, rather than relying on a runner-local lock.
 
-**Heartbeat ≠ duration.** "Running for 40 minutes" and "hasn't moved in 40
-minutes" are different conditions, and only the second is a reason to give
-up. A tool that accepts a `job_context` argument gets
-`heartbeat()`/`cancelled` and is watched for stalls; one that doesn't is
-bounded by `max_duration_seconds` alone, rather than being killed for doing
-exactly what it was written to do.
+**Bounded execution.** Jobs default to spawned processes. The parent reaps
+a timed-out or cancelled invocation and its descendants before publishing
+its terminal state. Startup, execution, parallelism, queue size and result
+size have explicit limits. A tool accepting `job_context` can heartbeat
+and cooperate with cancellation, but the default mode can also terminate
+a tool that never checks that context.
 
-**Cancellation that actually arrives.** `JobContext.cancelled` reaches
-*inside* the tool. Compare `MultiAgentOrchestrator`, which sets an Event
-the ReAct loop only checks between steps — a Worker blocked inside a tool
-there cannot be stopped at all. (The loop's own cancellation check now also
-runs before each tool call in a step, not just at the step boundary.)
+Process mode uses `cloudpickle`; tools must construct live clients inside
+the child instead of capturing locks or connections. Parent memory changes
+are not shared. The explicit `jobs.execution_mode: cooperative` option
+retains in-process behavior for bounded stateful tools, without promising
+hard thread termination. See [migration notes](docs/reliability-fixes.md)
+for configuration and the `__main__` guard required by spawned scripts.
 
 Suspension is a `ControlSignal`, **not** a third tool-failure tier: nothing
 went wrong, the run simply has nothing to do until a job lands. `ExecutionContext.checkpoint()`
 serializes the transcript, trajectory, scratch state and consumed budget;
 `CheckpointStore` persists it; `run(resume_from=...)` picks it back up
 without re-running the context providers (which would inject a second copy
-of the same retrieved evidence).
+of the same retrieved evidence). The pending tool batch and cursor are saved
+with it, so completed calls are not replayed. A store-side owner/revision claim
+prevents concurrent resumes; competing requests receive HTTP 409. Unknown
+execution outcomes retain their claim for explicit reconciliation, rather
+than allowing a blind retry of possible side effects.
 
 Off by default (`jobs.enabled`), and `jobs.long_running` is empty — "long"
 is a property of the deployment, not the tool. The same `fetch` is
@@ -858,7 +862,7 @@ agent/
     dispatch.py      Tool execution with retry logic
   jobs/              🆕 Long-running tools: handles, durable jobs, suspend/resume
     models.py        Job, JobStatus, SuspendRun control signal
-    runner.py        JobRunner: threads, heartbeat, cooperative cancel, idempotency
+    runner.py        JobRunner: isolated processes, deadlines, atomic idempotency
     store.py         JobStore: in-memory + SQLite
     tools.py         LongRunningTool wrapper + job_status / await_jobs / cancel_job
   state/             ← State Layer (what)

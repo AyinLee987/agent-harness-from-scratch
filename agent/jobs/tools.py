@@ -13,8 +13,9 @@ import json
 from typing import Any, Dict, List, Optional, Sequence
 
 from ..errors import RecoverableToolError
+from ..observability import current_log_context
 from ..tools import BaseTool, FunctionTool
-from .models import TERMINAL_JOB_STATUSES, Job, JobStatus, SuspendRun
+from .models import TERMINAL_JOB_STATUSES, Job, SuspendRun
 from .runner import JobRunner
 
 
@@ -48,7 +49,9 @@ class LongRunningTool(BaseTool):
         return self._inner.parameters_schema()
 
     def run(self, **kwargs: Any) -> str:
-        job = self._runner.submit(self._inner, kwargs)
+        job = self._runner.submit(
+            self._inner, kwargs, run_id=str(current_log_context().get("run_id") or "")
+        )
         return json.dumps(
             {
                 "job_id": job.job_id,

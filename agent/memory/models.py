@@ -181,3 +181,5 @@ class SummarySnapshot:
     summary: str
     through_message_id: Optional[str] = None
     updated_at: datetime = field(default_factory=utc_now)
+    source_digest: Optional[str] = None
+    integrity_digest: Optional[str] = None

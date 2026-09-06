@@ -58,6 +58,7 @@ from .local_tools import (
     create_local_tools,
 )
 from .memory import (
+    ContextIntegrityError,
     DefaultMemoryPolicy,
     EmbeddingProvider,
     ExplicitRequestMemoryExtractor,
@@ -126,6 +127,9 @@ from .rag import (
     create_rag_search_tool, format_evidence_context,
 )
 from .safety import ScanResult, ToolOutputGuard
+from .progress import ObservationProgress, Pagination
+from .token_budget import BudgetExceeded, TokenBudget, budget_scope
+from .tool_execution import InProcessToolExecution, ProcessToolExecution, ToolExecution
 from .state import (
     BaseVectorStore,
     CheckpointStore,
@@ -180,6 +184,15 @@ from .trigger.gateway import (
 __version__ = "0.2.0"
 
 __all__ = [
+    "BudgetExceeded",
+    "ContextIntegrityError",
+    "InProcessToolExecution",
+    "ObservationProgress",
+    "Pagination",
+    "ProcessToolExecution",
+    "TokenBudget",
+    "ToolExecution",
+    "budget_scope",
     # Agent
     "ReActAgent",
     "AgentResult",

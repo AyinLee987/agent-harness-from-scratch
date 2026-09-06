@@ -102,10 +102,19 @@ class SQLiteSessionStore:
                     conversation_id TEXT PRIMARY KEY,
                     summary TEXT NOT NULL,
                     through_message_id TEXT,
+                    source_digest TEXT,
+                    integrity_digest TEXT,
                     updated_at TEXT NOT NULL
                 )
                 """
             )
+            columns = {
+                row["name"]
+                for row in self._conn.execute("PRAGMA table_info(session_summaries)")
+            }
+            for name in ("source_digest", "integrity_digest"):
+                if name not in columns:
+                    self._conn.execute(f"ALTER TABLE session_summaries ADD COLUMN {name} TEXT")
             self._conn.commit()
 
     def load_messages(self, conversation_id: str) -> List[Dict[str, Any]]:
@@ -132,7 +141,8 @@ class SQLiteSessionStore:
     def load_summary(self, conversation_id: str) -> Optional[SummarySnapshot]:
         with self._lock:
             row = self._conn.execute(
-                "SELECT summary, through_message_id, updated_at FROM session_summaries "
+                "SELECT summary, through_message_id, updated_at, source_digest, "
+                "integrity_digest FROM session_summaries "
                 "WHERE conversation_id = ?",
                 (conversation_id,),
             ).fetchone()
@@ -143,6 +153,8 @@ class SQLiteSessionStore:
             summary=row["summary"],
             through_message_id=row["through_message_id"],
             updated_at=datetime.fromisoformat(row["updated_at"]),
+            source_digest=row["source_digest"],
+            integrity_digest=row["integrity_digest"],
         )
 
     def save_summary(self, snapshot: SummarySnapshot) -> None:
@@ -150,11 +162,14 @@ class SQLiteSessionStore:
             self._conn.execute(
                 """
                 INSERT INTO session_summaries
-                    (conversation_id, summary, through_message_id, updated_at)
-                VALUES (?, ?, ?, ?)
+                    (conversation_id, summary, through_message_id, updated_at,
+                     source_digest, integrity_digest)
+                VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(conversation_id) DO UPDATE SET
                     summary=excluded.summary,
                     through_message_id=excluded.through_message_id,
+                    source_digest=excluded.source_digest,
+                    integrity_digest=excluded.integrity_digest,
                     updated_at=excluded.updated_at
                 """,
                 (
@@ -162,6 +177,8 @@ class SQLiteSessionStore:
                     snapshot.summary,
                     snapshot.through_message_id,
                     snapshot.updated_at.isoformat(),
+                    snapshot.source_digest,
+                    snapshot.integrity_digest,
                 ),
             )
             self._conn.commit()

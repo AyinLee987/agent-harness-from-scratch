@@ -52,6 +52,7 @@ class RunBudget:
     max_depth: int = 1
     max_repeated_task: int = 1
     subagent_timeout_seconds: float = 120.0
+    max_total_tokens: Optional[int] = None
 
     def __post_init__(self) -> None:
         if self.max_subagents < 1:
@@ -64,6 +65,12 @@ class RunBudget:
             raise ValueError("max_repeated_task must be at least 1.")
         if self.subagent_timeout_seconds <= 0:
             raise ValueError("subagent_timeout_seconds must be positive.")
+        if self.max_total_tokens is not None and (
+            isinstance(self.max_total_tokens, bool)
+            or not isinstance(self.max_total_tokens, int)
+            or self.max_total_tokens < 1
+        ):
+            raise ValueError("max_total_tokens must be a positive integer or None.")
 
 
 @dataclass(frozen=True)
@@ -183,4 +190,5 @@ class MultiAgentRunResult:
     #: tools are independently useful today but do not yet compose.
     checkpoint: Optional[Dict[str, Any]] = None
     pending_job_ids: List[str] = field(default_factory=list)
+    token_budget: Optional[Dict[str, Any]] = None
 

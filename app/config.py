@@ -50,6 +50,15 @@ class RunBudgetConfig:
     max_depth: int = 1
     max_repeated_task: int = 1
     subagent_timeout_seconds: float = 120.0
+    max_total_tokens: Optional[int] = None
+
+    def __post_init__(self) -> None:
+        if self.max_total_tokens is not None and (
+            isinstance(self.max_total_tokens, bool)
+            or not isinstance(self.max_total_tokens, int)
+            or self.max_total_tokens < 1
+        ):
+            raise ValueError("run_budget.max_total_tokens must be a positive integer or null.")
 
 
 @dataclass(frozen=True)
@@ -164,6 +173,10 @@ class JobsConfig:
     max_duration_seconds: float = 3600.0
     stall_timeout_seconds: float = 300.0
     dedupe_ttl_seconds: float = 900.0
+    execution_mode: str = "process"
+    max_queued_jobs: int = 64
+    startup_timeout_seconds: float = 10.0
+    max_result_bytes: int = 1000000
     #: How long ``await_jobs`` waits inline before suspending the run.
     #: Short on purpose: holding a request open is the thing this whole
     #: mechanism exists to avoid, so waiting is a convenience for jobs that

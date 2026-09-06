@@ -19,6 +19,7 @@ from ..errors import (
 )
 from ..observability import get_logger, log_event
 from ..state.context import ExecutionContext
+from ..tool_execution import InProcessToolExecution, ToolExecution
 from ..tools import ToolRegistry
 
 logger = get_logger(__name__)
@@ -75,10 +76,12 @@ class ToolDispatcher:
         registry: ToolRegistry,
         max_retries: int = 1,
         source_failure_hint_threshold: int = 2,
+        execution: Optional[ToolExecution] = None,
     ) -> None:
         self.registry = registry
         self.max_retries = max_retries
         self.source_failure_hint_threshold = source_failure_hint_threshold
+        self.execution = execution if execution is not None else InProcessToolExecution()
 
     def dispatch(
         self, ctx: ExecutionContext, name: str, arguments: dict[str, Any]
@@ -155,7 +158,7 @@ class ToolDispatcher:
         # Dispatch.
         streak_key = _source_streak_key(name, arguments)
         try:
-            result = self.registry.dispatch(name, arguments)
+            result = self.execution.execute(self.registry, ctx, name, arguments)
         except ControlSignal:
             # Not a failure -- the tool is telling the loop to do something
             # else (today: suspend and wait on jobs). Classifying it as an

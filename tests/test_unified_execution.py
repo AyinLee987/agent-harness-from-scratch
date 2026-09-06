@@ -138,6 +138,33 @@ class _StreamingLLM(MockLLM):
             yield {"type": "text", "data": token}
 
 
+def test_stream_cannot_shrink_a_reservation_using_only_sync_capability():
+    class SyncCapOnly(_StreamingLLM):
+        max_output_tokens = 1024
+        started = False
+
+        def estimate_input_tokens(self, messages, tools=None):
+            return 100
+
+        def chat_with_budget(self, messages, tools=None, *, max_output_tokens):
+            raise AssertionError("sync method must not be selected for a real stream")
+
+        async def astream(self, messages, tools=None):
+            self.started = True
+            yield {"type": "text", "data": "unbounded response"}
+
+    model = SyncCapOnly()
+    agent = ReActAgent(model, ToolRegistry([]), max_tokens=800)
+
+    async def run():
+        return [event async for event in agent.aiter_run("hello")]
+
+    events = asyncio.run(run())
+    result = next(event.data["result"] for event in events if event.kind == RUN_COMPLETED)
+    assert not model.started and not result.success
+    assert result.stop_reason.startswith("budget:") and result.tokens == 0
+
+
 def _run_async(llm, task: str):
     agent = ReActAgent(llm=llm, tools=ToolRegistry([echo]), max_steps=4)
     result = {}

@@ -1,22 +1,8 @@
-"""Executes long-running tools off the agent's call stack.
+"""Keep slow tools outside the agent stack and bound their resource lifetime.
 
-Guardrails here follow AGENTS.md §8 -- every unbounded resource this
-introduces gets an explicit, testable limit in the same place:
-
-* ``max_parallel_jobs`` caps how many run at once;
-* ``max_duration_seconds`` is a hard ceiling on any one job;
-* ``stall_timeout_seconds`` gives up on a job that has stopped reporting
-  progress, which is a *different* condition from one that is simply slow
-  -- a legitimately 40-minute job must not be killed for taking 40 minutes;
-* ``dedupe_ttl_seconds`` makes re-submission idempotent, so a retrying
-  model cannot start the same half-hour of work twice.
-
-Cancellation is cooperative and reaches the tool itself through
-:class:`JobContext`. That is the part the multi-agent orchestrator gets
-wrong today: it sets a ``threading.Event`` the ReAct loop only checks
-between steps, so a task blocked inside a tool cannot actually be stopped.
-A tool that accepts a ``job_context`` argument can check
-:attr:`JobContext.cancelled` at its own checkpoints and stop for real.
+Process mode bounds startup, execution, parallelism and queue admission.
+Cooperative mode is an explicit compatibility option for stateful tools;
+its deadlines cannot forcibly stop Python threads.
 """
 
 from __future__ import annotations
@@ -25,17 +11,20 @@ import hashlib
 import inspect
 import json
 import logging
+import math
 import threading
 import time
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence
+
+import cloudpickle
 
 from ..errors import ControlSignal, RecoverableToolError
 from ..observability import get_logger, log_event
 from ..tools import BaseTool
-from .models import TERMINAL_JOB_STATUSES, Job, JobStatus
+from .models import Job, JobStatus
 from .store import InMemoryJobStore, JobStore
 
 logger = get_logger(__name__)
@@ -43,20 +32,37 @@ logger = get_logger(__name__)
 
 @dataclass(frozen=True)
 class JobBudget:
-    """Limits shared by every job one runner executes."""
+    """Limits shared by every job one runner executes.
+
+    max_duration_seconds measures tool execution after worker readiness.
+    Spawn/import/deserialization time has its own startup_timeout_seconds.
+    Process shutdown adds at most the termination grace and reap timeout.
+    """
 
     max_parallel_jobs: int = 4
     max_duration_seconds: float = 3600.0
     stall_timeout_seconds: float = 300.0
     dedupe_ttl_seconds: float = 900.0
+    max_queued_jobs: int = 64
+    startup_timeout_seconds: float = 10.0
+    max_result_bytes: int = 1_000_000
 
     def __post_init__(self) -> None:
+        for name in ("max_duration_seconds", "stall_timeout_seconds",
+                     "dedupe_ttl_seconds", "startup_timeout_seconds"):
+            value = getattr(self, name)
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be finite and positive.")
+        for name in ("max_parallel_jobs", "max_queued_jobs", "max_result_bytes"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError(f"{name} must be an integer.")
+        if self.max_result_bytes < 1:
+            raise ValueError("max_result_bytes must be positive.")
+        if self.max_queued_jobs < 0:
+            raise ValueError("max_queued_jobs cannot be negative.")
         if self.max_parallel_jobs < 1:
             raise ValueError("max_parallel_jobs must be at least 1.")
-        if self.max_duration_seconds <= 0:
-            raise ValueError("max_duration_seconds must be positive.")
-        if self.stall_timeout_seconds <= 0:
-            raise ValueError("stall_timeout_seconds must be positive.")
 
 
 class JobContext:
@@ -64,9 +70,8 @@ class JobContext:
 
     A tool opts in simply by accepting a ``job_context`` keyword argument;
     :class:`JobRunner` inspects the signature and only passes one to tools
-    that ask. A tool that ignores it still works -- it just cannot be
-    cancelled mid-call, and is governed by ``max_duration_seconds`` alone
-    rather than by stall detection.
+    that ask. Process mode also terminates tools that ignore the signal;
+    cooperative mode requires tool code to honor it and bound its own I/O.
     """
 
     def __init__(self, job_id: str, cancel_event: threading.Event, on_heartbeat) -> None:
@@ -130,31 +135,35 @@ def fingerprint(tool_name: str, arguments: Dict[str, Any]) -> str:
 
 
 class JobRunner:
-    """Owns the threads, the store, and the lifecycle of long-running tools.
+    """Run isolated tools with a bounded queue and store-owned idempotency.
 
-    Args:
-        store: Where jobs are recorded. Defaults to in-memory; production
-            should pass a :class:`~agent.jobs.SQLiteJobStore` so a restart
-            does not lose track of work already in flight.
-        budget: Limits shared by every job.
+    The default process mode can stop noncooperative tools and their child
+    processes. Tools capturing in-process clients or locks must explicitly
+    opt into execution_mode="cooperative"; that mode cannot promise a hard
+    deadline and must use bounded I/O and JobContext cancellation themselves.
     """
 
     def __init__(
         self,
         store: Optional[JobStore] = None,
         budget: Optional[JobBudget] = None,
+        *,
+        execution_mode: str = "process",
     ) -> None:
+        if execution_mode not in {"process", "cooperative"}:
+            raise ValueError("execution_mode must be 'process' or 'cooperative'.")
         self.store = store or InMemoryJobStore()
         self.budget = budget or JobBudget()
+        self.execution_mode = execution_mode
         self._executor = ThreadPoolExecutor(
             max_workers=self.budget.max_parallel_jobs, thread_name_prefix="job"
         )
         self._condition = threading.Condition(threading.RLock())
         self._cancel_events: Dict[str, threading.Event] = {}
         self._futures: Dict[str, Future] = {}
+        self._stop_requests: Dict[str, JobStatus] = {}
         self._closed = False
 
-    # -- submission ---------------------------------------------------------
     def submit(
         self,
         tool: BaseTool,
@@ -162,69 +171,76 @@ class JobRunner:
         *,
         run_id: str = "",
     ) -> Job:
-        """Start ``tool`` in the background and return its handle immediately.
+        """Atomically reuse or enqueue work within its originating run.
 
-        Re-submitting work whose fingerprint matches a job started inside
-        ``dedupe_ttl_seconds`` returns *that* job instead of starting a
-        second one. Failed jobs are excluded from reuse: a retry after a
-        failure is the one case where the model genuinely does want the
-        work done again.
+        Pending/running jobs remain reusable regardless of TTL. Successful
+        results use a TTL measured from their original submission. Failed, cancelled and timed-out jobs may be submitted again.
+        No explicit run id means the standalone caller's empty scope.
         """
 
-        if self._closed:
-            raise RecoverableToolError("Job runner is closed.")
-
         key = fingerprint(tool.name, arguments)
-        existing = self.store.find_reusable(key, ttl_seconds=self.budget.dedupe_ttl_seconds)
-        if existing is not None:
-            log_event(
-                logger,
-                logging.INFO,
-                "job.submit.deduplicated",
-                job_id=existing.job_id,
-                tool_name=tool.name,
-                status=existing.status.value,
-            )
-            return existing
-
-        job = Job(
-            job_id=uuid.uuid4().hex[:12],
-            tool_name=tool.name,
-            fingerprint=key,
-            run_id=run_id,
-            arguments=dict(arguments),
-        )
-        self.store.put(job)
         with self._condition:
-            self._cancel_events[job.job_id] = threading.Event()
-            self._futures[job.job_id] = self._executor.submit(
-                self._execute, job.job_id, tool, dict(arguments)
+            if self._closed:
+                raise RecoverableToolError("Job runner is closed.")
+            existing = self.store.find_reusable(
+                key, ttl_seconds=self.budget.dedupe_ttl_seconds, run_id=run_id
             )
+            if existing is not None:
+                return existing
+            if len(self._futures) >= (
+                self.budget.max_parallel_jobs + self.budget.max_queued_jobs
+            ):
+                raise RecoverableToolError("Job queue is full. Wait for an existing job.")
+            tool.validate_arguments(arguments)
+            payload = None
+            if self.execution_mode == "process":
+                try:
+                    payload = cloudpickle.dumps((tool, dict(arguments)))
+                except Exception as exc:
+                    raise RecoverableToolError(
+                        "This tool cannot run in an isolated process. Construct its "
+                        "clients inside the tool, or explicitly configure a "
+                        "cooperative runner for tools with bounded I/O."
+                    ) from exc
+            proposed = Job(
+                job_id=uuid.uuid4().hex[:12],
+                tool_name=tool.name,
+                fingerprint=key,
+                run_id=run_id,
+                arguments=dict(arguments),
+            )
+            job, created = self.store.get_or_create(
+                proposed, ttl_seconds=self.budget.dedupe_ttl_seconds
+            )
+            if not created:
+                return job
+            self._cancel_events[job.job_id] = threading.Event()
+            try:
+                future = self._executor.submit(
+                    self._execute, job.job_id, tool, dict(arguments), payload
+                )
+                self._futures[job.job_id] = future
+                future.add_done_callback(
+                    lambda completed, job_id=job.job_id: self._forget(job_id)
+                )
+            except BaseException:
+                self._cancel_events.pop(job.job_id, None)
+                self._finish(job.job_id, JobStatus.FAILED, error="Job scheduling failed.")
+                raise
         log_event(
-            logger,
-            logging.INFO,
-            "job.submit.accepted",
-            job_id=job.job_id,
-            tool_name=tool.name,
+            logger, logging.INFO, "job.submit.accepted",
+            job_id=job.job_id, tool_name=tool.name,
             argument_keys=sorted(arguments.keys()),
         )
         return job
 
-    # -- inspection ---------------------------------------------------------
     def get(self, job_id: str) -> Optional[Job]:
         return self.store.get(job_id)
 
     def await_jobs(
         self, job_ids: Sequence[str], timeout_seconds: float
     ) -> List[Job]:
-        """Block until every job is terminal, or ``timeout_seconds`` passes.
-
-        Returns whatever state the jobs are in when it gives up -- the
-        caller decides whether an unfinished job means "keep waiting",
-        "suspend the run", or "report what we have". Deliberately not an
-        error: on a long-running job path, not being done yet is the
-        expected case, not a failure.
-        """
+        """Wait for terminal results, returning current state at the deadline."""
 
         if timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be positive.")
@@ -233,52 +249,63 @@ class JobRunner:
         while True:
             jobs = [self.store.get(item) for item in ids]
             found = [job for job in jobs if job is not None]
-            if all(job.status in TERMINAL_JOB_STATUSES for job in found) and len(
-                found
-            ) == len(ids):
+            if all(job.terminal for job in found) and len(found) == len(ids):
                 return found
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return found
             with self._condition:
-                self._condition.wait(timeout=min(remaining, 0.5))
+                self._condition.wait(timeout=min(remaining, 0.1))
 
     def cancel(self, job_id: str) -> Optional[Job]:
-        """Signal cancellation and mark the job cancelled.
+        """Cancel queued work, or stop and reap an owned isolated invocation.
 
-        The tool stops at its next :attr:`JobContext.cancelled` check, so a
-        tool that never checks keeps running until ``max_duration_seconds``.
-        Reporting the job as cancelled immediately is still the honest
-        answer to the *caller*: nothing will consume its result.
+        Cooperative mode only requests cancellation; it cannot force Python
+        code in another thread to stop. For another runner's job, persist
+        cancellation intent; only its owner can report execution has stopped.
+        An orphan stays requested until an explicit recovery policy handles it.
         """
 
         job = self.store.get(job_id)
         if job is None or job.terminal:
             return job
+        self.store.request_cancel(job_id, at=time.time())
         with self._condition:
             event = self._cancel_events.get(job_id)
+            future = self._futures.get(job_id)
             if event is not None:
+                self._stop_requests[job_id] = JobStatus.CANCELLED
                 event.set()
-        job.status = JobStatus.CANCELLED
-        job.finished_at = time.time()
-        job.error = "cancelled"
-        if not self.store.put_if_not_terminal(job):
-            # Something else reached a terminal state first (the tool
-            # returned, or the duration watchdog fired). That verdict wins;
-            # report what is actually stored rather than the one we built.
-            return self.store.get(job_id)
+            # Future.cancel() leaves its WorkItem in ThreadPoolExecutor's queue
+            # but runs our done callback immediately. Keep cancelled waiters
+            # counted until a worker actually dequeues them, so repeated
+            # submit/cancel cannot bypass max_queued_jobs and retain payloads.
+            queued = (
+                future is not None and not future.running() and not future.done()
+            )
+        if queued or (future is not None and self.execution_mode == "cooperative"):
+            self._finish(job_id, JobStatus.CANCELLED, error="cancelled")
+        elif future is not None:
+            # The supervisor publishes cancellation only after process cleanup.
+            future.result(timeout=self.budget.startup_timeout_seconds + 3.0)
         self._notify()
-        log_event(logger, logging.INFO, "job.cancelled", job_id=job_id)
-        return job
+        return self.store.get(job_id)
 
     def close(self) -> None:
         with self._condition:
             if self._closed:
                 return
             self._closed = True
-            for event in self._cancel_events.values():
+            futures = list(self._futures.items())
+            for job_id, event in self._cancel_events.items():
+                self._stop_requests[job_id] = JobStatus.CANCELLED
                 event.set()
-        self._executor.shutdown(wait=False, cancel_futures=True)
+        for job_id, future in futures:
+            if future.cancel() or self.execution_mode == "cooperative":
+                self._finish(job_id, JobStatus.CANCELLED, error="runner closed")
+        self._executor.shutdown(
+            wait=self.execution_mode == "process", cancel_futures=True
+        )
 
     def __enter__(self) -> "JobRunner":
         return self
@@ -286,77 +313,123 @@ class JobRunner:
     def __exit__(self, *_: object) -> None:
         self.close()
 
-    # -- execution ----------------------------------------------------------
-    def _execute(self, job_id: str, tool: BaseTool, arguments: Dict[str, Any]) -> None:
+    def _forget(self, job_id: str) -> None:
+        with self._condition:
+            self._futures.pop(job_id, None)
+            self._cancel_events.pop(job_id, None)
+            self._stop_requests.pop(job_id, None)
+            self._condition.notify_all()
+
+    def _execute(
+        self, job_id: str, tool: BaseTool, arguments: Dict[str, Any],
+        payload: Optional[bytes] = None,
+    ) -> None:
         job = self.store.get(job_id)
         if job is None or job.terminal:
             return
+        if job.cancel_requested_at is not None:
+            self._finish(job_id, JobStatus.CANCELLED, error="cancelled")
+            return
         with self._condition:
             cancel_event = self._cancel_events.get(job_id) or threading.Event()
-
-        now = time.time()
         job.status = JobStatus.RUNNING
-        job.started_at = now
-        job.heartbeat_at = now
-        # A job cancelled between submit() and this worker thread picking it
-        # up must stay cancelled -- the plain put() this replaces would have
-        # marked it RUNNING again. See BUGS.md #12.
+        job.started_at = time.time()
+        job.heartbeat_at = job.started_at
         if not self.store.put_if_not_terminal(job):
             self._notify()
             return
         self._notify()
+        if self.execution_mode == "process":
+            if payload is None:
+                payload = cloudpickle.dumps((tool, arguments))
+            self._execute_isolated(job_id, tool, payload, cancel_event)
+        else:
+            self._execute_cooperative(job_id, tool, arguments, cancel_event)
 
-        watchdog = threading.Timer(
-            self.budget.max_duration_seconds, self._time_out, args=(job_id, "max_duration")
-        )
-        watchdog.daemon = True
+    def _execute_isolated(
+        self, job_id: str, tool: BaseTool, payload: bytes,
+        cancel_event: threading.Event,
+    ) -> None:
+        from .process import IsolatedToolExecution
+
+        invocation = None
+        status = JobStatus.FAILED
+        result = None
+        error = "Job process exited without a result."
+        ready = False
+        deadline = time.monotonic() + self.budget.startup_timeout_seconds
+        heartbeat_at = time.monotonic()
+        try:
+            invocation = IsolatedToolExecution(payload, job_id, self.budget.max_result_bytes)
+            while True:
+                current = self.store.get(job_id)
+                if (cancel_event.is_set() or current is None or current.terminal
+                        or current.cancel_requested_at is not None):
+                    status = self._stop_requests.get(job_id, JobStatus.CANCELLED)
+                    error = "cancelled"
+                    break
+                now = time.monotonic()
+                if now >= deadline:
+                    status = JobStatus.TIMED_OUT
+                    error = "timed out (max_duration)" if ready else "timed out (startup)"
+                    break
+                if ready and _accepts_job_context(tool) and (
+                    now - heartbeat_at >= self.budget.stall_timeout_seconds
+                ):
+                    status = JobStatus.TIMED_OUT
+                    error = "timed out (no_heartbeat)"
+                    break
+                if not invocation.connection.poll(min(0.05, deadline - now)):
+                    if not invocation.process.is_alive():
+                        break
+                    continue
+                kind, value = invocation.connection.recv()
+                if kind == "ready":
+                    ready = True
+                    deadline = time.monotonic() + self.budget.max_duration_seconds
+                    heartbeat_at = time.monotonic()
+                elif kind == "heartbeat":
+                    heartbeat_at = time.monotonic()
+                    self._heartbeat(job_id, value)
+                elif kind == "result":
+                    status, result, error = JobStatus.SUCCEEDED, value, None
+                    break
+                elif kind == "cancelled":
+                    status, error = JobStatus.CANCELLED, "cancelled"
+                    break
+                elif kind == "error":
+                    error = value
+                    break
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {exc}"
+        finally:
+            if invocation is not None:
+                invocation.close()
+        # Publishing terminal state after close means a result also certifies
+        # that this invocation no longer occupies a process or execution slot.
+        self._finish(job_id, status, result=result, error=error)
+
+    def _execute_cooperative(
+        self, job_id: str, tool: BaseTool, arguments: Dict[str, Any],
+        cancel_event: threading.Event,
+    ) -> None:
+        watchdog = _CooperativeWatchdog(self, job_id, _accepts_job_context(tool))
         watchdog.start()
-        # Stall detection only applies to tools that actually heartbeat; a
-        # tool that never reports progress would otherwise be killed for
-        # doing exactly what it was written to do.
-        heartbeats = _accepts_job_context(tool)
-        stall_watch = _StallWatchdog(self, job_id) if heartbeats else None
-        if stall_watch is not None:
-            stall_watch.start()
-
-        log_event(
-            logger,
-            logging.INFO,
-            "job.started",
-            job_id=job_id,
-            tool_name=tool.name,
-            stall_watched=heartbeats,
-        )
         try:
             result = self._invoke(tool, arguments, job_id, cancel_event)
             self._finish(job_id, JobStatus.SUCCEEDED, result=str(result))
         except JobCancelled:
             self._finish(job_id, JobStatus.CANCELLED, error="cancelled")
         except Exception as exc:
-            log_event(
-                logger,
-                logging.WARNING,
-                "job.failed",
-                job_id=job_id,
-                tool_name=tool.name,
-                error_type=type(exc).__name__,
-                exc_info=True,
-            )
             self._finish(job_id, JobStatus.FAILED, error=f"{type(exc).__name__}: {exc}")
         finally:
-            watchdog.cancel()
-            if stall_watch is not None:
-                stall_watch.stop()
+            watchdog.stop()
+            watchdog.join(timeout=0.2)
 
     def _invoke(
-        self,
-        tool: BaseTool,
-        arguments: Dict[str, Any],
-        job_id: str,
+        self, tool: BaseTool, arguments: Dict[str, Any], job_id: str,
         cancel_event: threading.Event,
     ) -> str:
-        """Run the tool, handing it a :class:`JobContext` only if it wants one."""
-
         if _accepts_job_context(tool):
             context = JobContext(
                 job_id, cancel_event, lambda progress: self._heartbeat(job_id, progress)
@@ -365,37 +438,19 @@ class JobRunner:
         return tool.run(**arguments)
 
     def _heartbeat(self, job_id: str, progress: str) -> None:
-        # A partial, store-side update rather than get/mutate/put: the old
-        # read-modify-write could carry a pre-cancellation snapshot back
-        # into the store and resurrect a job the caller had already been
-        # told was cancelled. See BUGS.md #12.
         self.store.heartbeat(job_id, at=time.time(), progress=progress)
 
     def _time_out(self, job_id: str, reason: str) -> None:
-        job = self.store.get(job_id)
-        if job is None or job.terminal:
-            return
         with self._condition:
             event = self._cancel_events.get(job_id)
             if event is not None:
+                self._stop_requests[job_id] = JobStatus.TIMED_OUT
                 event.set()
-        job.status = JobStatus.TIMED_OUT
-        job.finished_at = time.time()
-        job.error = f"timed out ({reason})"
-        if not self.store.put_if_not_terminal(job):
-            return
-        self._notify()
-        log_event(
-            logger, logging.WARNING, "job.timed_out", job_id=job_id, reason=reason
-        )
+        self._finish(job_id, JobStatus.TIMED_OUT, error=f"timed out ({reason})")
 
     def _finish(
-        self,
-        job_id: str,
-        status: JobStatus,
-        *,
-        result: Optional[str] = None,
-        error: Optional[str] = None,
+        self, job_id: str, status: JobStatus, *,
+        result: Optional[str] = None, error: Optional[str] = None,
     ) -> None:
         job = self.store.get(job_id)
         if job is None:
@@ -404,10 +459,6 @@ class JobRunner:
         job.finished_at = time.time()
         job.result = result
         job.error = error
-        # A watchdog or a cancel may already have decided this job's fate.
-        # Keep that verdict: a tool that returns right after being timed out
-        # should not overwrite the timeout the caller was already told
-        # about. The check lives in the store so it cannot race the write.
         if not self.store.put_if_not_terminal(job):
             self._notify()
             return
@@ -415,9 +466,7 @@ class JobRunner:
         log_event(
             logger,
             logging.INFO if status is JobStatus.SUCCEEDED else logging.WARNING,
-            "job.completed",
-            job_id=job_id,
-            status=status.value,
+            "job.completed", job_id=job_id, status=status.value,
             elapsed_seconds=round(job.elapsed_seconds(), 2),
         )
 
@@ -437,32 +486,34 @@ def _accepts_job_context(tool: BaseTool) -> bool:
     return "job_context" in parameters
 
 
-class _StallWatchdog(threading.Thread):
-    """Gives up on a job that has stopped reporting progress.
+class _CooperativeWatchdog(threading.Thread):
+    """Relay shared-store cancellation and deadlines to cooperative tools."""
 
-    Only meaningful for tools that heartbeat: one that never calls
-    :meth:`JobContext.heartbeat` would trip this immediately, so a tool
-    that does not accept a ``JobContext`` is not watched at all and is
-    bounded by ``max_duration_seconds`` instead.
-    """
-
-    def __init__(self, runner: "JobRunner", job_id: str) -> None:
-        super().__init__(name=f"job-stall-{job_id}", daemon=True)
+    def __init__(self, runner: "JobRunner", job_id: str, heartbeats: bool) -> None:
+        super().__init__(name=f"job-watch-{job_id}", daemon=True)
         self._runner = runner
         self._job_id = job_id
-        self._stop = threading.Event()
+        self._heartbeats = heartbeats
+        self._stop_event = threading.Event()
 
     def run(self) -> None:
-        interval = min(5.0, self._runner.budget.stall_timeout_seconds / 2)
-        while not self._stop.wait(interval):
+        while not self._stop_event.wait(0.05):
             job = self._runner.store.get(self._job_id)
             if job is None or job.terminal:
                 return
-            if job.heartbeat_at is None:
-                continue
-            if time.time() - job.heartbeat_at > self._runner.budget.stall_timeout_seconds:
+            if job.cancel_requested_at is not None:
+                self._runner.cancel(self._job_id)
+                return
+            if time.time() - (job.started_at or job.created_at) >= (
+                self._runner.budget.max_duration_seconds
+            ):
+                self._runner._time_out(self._job_id, "max_duration")
+                return
+            if self._heartbeats and job.heartbeat_at is not None and (
+                time.time() - job.heartbeat_at >= self._runner.budget.stall_timeout_seconds
+            ):
                 self._runner._time_out(self._job_id, "no_heartbeat")
                 return
 
     def stop(self) -> None:
-        self._stop.set()
+        self._stop_event.set()

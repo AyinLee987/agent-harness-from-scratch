@@ -23,7 +23,7 @@ import os
 import sys
 import time
 import uuid
-from contextlib import ExitStack, asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
 from pathlib import Path as _Path
 from typing import Any, AsyncGenerator, List, Optional, Sequence
@@ -117,6 +117,7 @@ from agent import (
     log_event,
     tool,
 )
+from agent.async_utils import run_in_thread
 from agent.trigger.events import (
     ERROR,
     REFLECTION,
@@ -129,6 +130,7 @@ from agent.trigger.events import (
 )
 from agent.trigger.react_loop import SUSPENDED_STOP_REASON
 from app.config import load_agent_config, retry_policy
+from app.streaming import OwnedStreamingResponse, StreamLifetime
 
 configure_logging()
 logger = get_logger("server")
@@ -717,6 +719,10 @@ def _build_leader_runtime(
             max_depth=CONFIG.run_budget.max_depth,
             max_repeated_task=CONFIG.run_budget.max_repeated_task,
             subagent_timeout_seconds=CONFIG.run_budget.subagent_timeout_seconds,
+            max_total_tokens=(
+                CONFIG.leader.max_tokens if CONFIG.run_budget.max_total_tokens is None
+                else CONFIG.run_budget.max_total_tokens
+            ),
         ),
     )
     leader_registry = ToolRegistry(
@@ -862,7 +868,11 @@ def _start_jobs():
             max_duration_seconds=CONFIG.jobs.max_duration_seconds,
             stall_timeout_seconds=CONFIG.jobs.stall_timeout_seconds,
             dedupe_ttl_seconds=CONFIG.jobs.dedupe_ttl_seconds,
+            max_queued_jobs=CONFIG.jobs.max_queued_jobs,
+            startup_timeout_seconds=CONFIG.jobs.startup_timeout_seconds,
+            max_result_bytes=CONFIG.jobs.max_result_bytes,
         ),
+        execution_mode=CONFIG.jobs.execution_mode,
     )
     checkpoints = SQLiteCheckpointStore(
         os.getenv("CHECKPOINT_DB_PATH", "data/checkpoints.sqlite")
@@ -1338,59 +1348,86 @@ async def suspended_run(run_id: str):
                 jobs.append(job.to_dict(include_result=False))
     return {
         "run_id": stored.run_id,
-        "status": "suspended",
+        "status": "claimed" if stored.claim_owner else "suspended",
         "task": stored.task,
         "conversation_id": stored.conversation_id,
         "pending_jobs": jobs,
-        "ready": bool(jobs) and all(job["status"] not in ("pending", "running") for job in jobs),
+        "ready": (
+            not stored.claim_owner
+            and bool(jobs)
+            and len(jobs) == len(stored.pending_job_ids)
+            and all(job["status"] not in ("pending", "running") for job in jobs)
+        ),
     }
 
 
 @app.post("/api/runs/{run_id}/resume", response_model=RunResponse)
 async def resume_run(run_id: str):
-    """Continue a run that suspended waiting on long-running jobs.
+    """Resume once, keeping ownership until the worker has really stopped.
 
-    The checkpoint is deleted only once the run reaches a terminal state --
-    a resume that suspends again saves a *new* checkpoint under the same
-    id, so a job that finishes in two stages doesn't strand the run.
+    Setup failures release the unchanged checkpoint. Once execution starts,
+    an unknown outcome retains its claim for explicit reconciliation: blindly
+    replaying that snapshot could repeat an already-completed side effect.
     """
 
-    stored = await asyncio.to_thread(CHECKPOINT_STORE.load, run_id)
-    if stored is None:
-        raise HTTPException(404, f"Unknown or already-resumed run_id {run_id!r}.")
+    checkpoint_store = CHECKPOINT_STORE
 
     def execute():
-        with _admission():
-            orchestrator, leader = _build_leader_runtime()
-            with orchestrator:
-                return orchestrator.run_leader(
-                    leader, stored.task, resume_from=stored.checkpoint
+        owner_id = uuid.uuid4().hex[:12]
+        stored = checkpoint_store.claim(run_id, owner_id)
+        if stored is None:
+            if checkpoint_store.load(run_id) is None:
+                raise HTTPException(404, f"Unknown or already-resumed run_id {run_id!r}.")
+            raise HTTPException(
+                409,
+                "This run is already being resumed or its execution outcome needs "
+                "reconciliation before it can be retried.",
+            )
+
+        execution_started = False
+        try:
+            with _admission():
+                orchestrator, leader = _build_leader_runtime()
+                with orchestrator:
+                    execution_started = True
+                    result = orchestrator.run_leader(
+                        leader, stored.task, resume_from=stored.checkpoint
+                    )
+
+            if result.stop_reason == SUSPENDED_STOP_REASON:
+                stored.checkpoint = result.checkpoint or {}
+                stored.pending_job_ids = list(result.pending_job_ids)
+                if not checkpoint_store.release_claim(
+                    run_id, owner_id, stored.revision, checkpoint=stored
+                ):
+                    raise RuntimeError("Lost checkpoint ownership while suspending.")
+                return RunResponse.from_result(
+                    result, conversation_id=stored.conversation_id, run_id=run_id
                 )
 
+            if not checkpoint_store.complete_claim(run_id, owner_id, stored.revision):
+                raise RuntimeError("Lost checkpoint ownership while completing.")
+            if stored.conversation_id:
+                provider = SessionContextProvider(
+                    SESSION_STORE,
+                    stored.conversation_id,
+                    llm=_build_fast_llm(),
+                    recent_window=CONFIG.session.recent_window,
+                    summarize_beyond=CONFIG.session.summarize_beyond,
+                )
+                provider.record_turn(stored.task, result.answer)
+            return RunResponse.from_result(result, conversation_id=stored.conversation_id)
+        except BaseException:
+            if not execution_started:
+                checkpoint_store.release_claim(run_id, owner_id, stored.revision)
+            raise
+
     try:
-        result = await asyncio.to_thread(execute)
+        # Cancellation stops waiting, not the synchronous executor. Claiming,
+        # execution and finalization therefore belong to this same thread.
+        return await asyncio.to_thread(execute)
     except GatewayError as exc:
         raise _gateway_http_error(exc) from exc
-
-    if result.stop_reason == SUSPENDED_STOP_REASON:
-        stored.checkpoint = result.checkpoint or {}
-        stored.pending_job_ids = list(result.pending_job_ids)
-        await asyncio.to_thread(CHECKPOINT_STORE.save, stored)
-        return RunResponse.from_result(
-            result, conversation_id=stored.conversation_id, run_id=run_id
-        )
-
-    await asyncio.to_thread(CHECKPOINT_STORE.delete, run_id)
-    if stored.conversation_id:
-        provider = SessionContextProvider(
-            SESSION_STORE,
-            stored.conversation_id,
-            llm=_build_fast_llm(),
-            recent_window=CONFIG.session.recent_window,
-            summarize_beyond=CONFIG.session.summarize_beyond,
-        )
-        await asyncio.to_thread(provider.record_turn, stored.task, result.answer)
-    return RunResponse.from_result(result, conversation_id=stored.conversation_id)
 
 
 @app.get("/api/conversations/{conversation_id}")
@@ -1475,26 +1512,24 @@ async def stream(
             summarize_beyond=CONFIG.session.summarize_beyond,
         )
 
-    # Claim a gateway slot *before* the response starts, so a rejected
-    # request gets a real 429/503 instead of an SSE stream whose first event
-    # is an error -- and hold it until the generator finishes, since the run
-    # occupies a concurrency slot for the whole stream, not just its setup.
-    # ExitStack because the slot is acquired here and released inside the
-    # generator's finally, on the other side of an async boundary.
-    admission_stack = ExitStack()
+    # Admission precedes HTTP headers so overload remains a real 429/503.
+    lifetime = StreamLifetime()
     try:
-        await asyncio.to_thread(admission_stack.enter_context, _admission())
+        await lifetime.acquire(_admission)
+        plan = await run_in_thread(_plan_run, task)
+        take_direct = plan.route is Route.DIRECT and CONFIG.router.act_on_direct
+        orchestrator, agent = _build_leader_runtime(
+            extra_context_providers=[session_provider] if session_provider else None,
+            attach_rag=plan.needs_retrieval,
+        )
+        lifetime.add_cleanup(orchestrator.close)
+        leader_registry = agent.tools
     except GatewayError as exc:
+        await lifetime.aclose()
         raise _gateway_http_error(exc) from exc
-
-    plan = await asyncio.to_thread(_plan_run, task)
-    take_direct = plan.route is Route.DIRECT and CONFIG.router.act_on_direct
-
-    orchestrator, agent = _build_leader_runtime(
-        extra_context_providers=[session_provider] if session_provider else None,
-        attach_rag=plan.needs_retrieval,
-    )
-    leader_registry = agent.tools
+    except BaseException:
+        await lifetime.aclose()
+        raise
 
     async def event_stream() -> AsyncGenerator[str, None]:
         # No ExecutionContext, no dispatcher, no think/act loop here any
@@ -1515,10 +1550,9 @@ async def stream(
         # fatal tool error, cancelled) would otherwise leave nothing in
         # SESSION_STORE for this turn, so the conversation can look like it
         # vanished on the next reload even though it clearly happened.
-        if session_provider is not None:
-            await asyncio.to_thread(session_provider.record_user_message, task)
-
         try:
+            if session_provider is not None:
+                await run_in_thread(session_provider.record_user_message, task)
             if take_direct:
                 # Buffered rather than streamed through, deliberately: a
                 # direct answer that turns out to need tools escalates into
@@ -1556,7 +1590,7 @@ async def stream(
                         "route": plan.route.value,
                     })
                     if session_provider is not None and final_answer is not None:
-                        await asyncio.to_thread(
+                        await run_in_thread(
                             session_provider.record_assistant_message, final_answer
                         )
                     return
@@ -1606,7 +1640,7 @@ async def stream(
                 )
 
             if stop_reason == SUSPENDED_STOP_REASON and result is not None:
-                suspended_run_id = await asyncio.to_thread(
+                suspended_run_id = await run_in_thread(
                     _save_checkpoint, task, result, conversation_id
                 )
                 yield _sse("suspended", {
@@ -1621,7 +1655,7 @@ async def stream(
             # cancelled/budget/fatal-error stop just leaves the question
             # standing alone, which is an honest record of what happened.
             if session_provider is not None and final_answer is not None:
-                await asyncio.to_thread(
+                await run_in_thread(
                     session_provider.record_assistant_message, final_answer
                 )
 
@@ -1653,11 +1687,10 @@ async def stream(
                 "conversation_id": conversation_id,
             })
         finally:
-            await asyncio.to_thread(orchestrator.close)
-            await asyncio.to_thread(admission_stack.close)
+            await lifetime.aclose()
 
-    return StreamingResponse(
-        event_stream(),
+    return OwnedStreamingResponse(
+        event_stream(), lifetime,
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

@@ -17,6 +17,9 @@ from typing import Dict, Iterator, List, Optional, Sequence
 from ..agent import ReActAgent
 from ..errors import FatalToolError, RecoverableToolError
 from ..observability import bind_log_context, get_logger, log_event, run_log_file
+from ..token_budget import (
+    TokenBudget, budget_scope, capture_budget_context, use_budget_context,
+)
 from ..tools import BaseTool
 from .models import (
     TERMINAL_TASK_STATUSES,
@@ -34,6 +37,8 @@ logger = get_logger(__name__)
 @dataclass
 class _RootState:
     root_run_id: str
+    token_budget: Optional[TokenBudget] = None
+    budget_context: Sequence[TokenBudget] = field(default_factory=tuple)
     task_ids: List[str] = field(default_factory=list)
     fingerprints: Counter[str] = field(default_factory=Counter)
     closed: bool = False
@@ -104,17 +109,24 @@ class MultiAgentOrchestrator:
             leader_result = leader.run(task, resume_from=resume_from)
 
         subagents = self.results_for_run(root_run_id)
+        with self._condition:
+            token_budget = self._roots[root_run_id].token_budget
+        accounting = token_budget.snapshot() if token_budget is not None else None
         return MultiAgentRunResult(
             root_run_id=root_run_id,
             answer=leader_result.answer,
             success=leader_result.success,
             steps=leader_result.steps,
-            tokens=leader_result.tokens + sum(item.tokens for item in subagents),
+            tokens=(
+                accounting["total_tokens"] if accounting is not None
+                else leader_result.tokens + sum(item.tokens for item in subagents)
+            ),
             stop_reason=leader_result.stop_reason,
             trajectory=leader_result.trajectory,
             subagents=subagents,
             checkpoint=getattr(leader_result, "checkpoint", None),
             pending_job_ids=list(getattr(leader_result, "pending_job_ids", []) or []),
+            token_budget=accounting,
         )
 
     @contextmanager
@@ -127,12 +139,22 @@ class MultiAgentOrchestrator:
             raise FatalToolError("Nested leader runs are not supported.")
 
         root_run_id = uuid.uuid4().hex[:12]
+        token_budget = (
+            TokenBudget(self.budget.max_total_tokens)
+            if self.budget.max_total_tokens is not None else None
+        )
         with self._condition:
-            self._roots[root_run_id] = _RootState(root_run_id=root_run_id)
+            self._roots[root_run_id] = _RootState(
+                root_run_id=root_run_id, token_budget=token_budget
+            )
         token = self._active_root.set(root_run_id)
         with bind_log_context(
             root_run_id=root_run_id, agent_name="leader"
-        ), run_log_file(root_run_id, id_field="root_run_id"):
+        ), run_log_file(root_run_id, id_field="root_run_id"), budget_scope(token_budget):
+            # Capture before leader.run creates its local budget. A Worker's
+            # spend belongs to the root, not to the Leader's local allowance.
+            with self._condition:
+                self._roots[root_run_id].budget_context = capture_budget_context()
             log_event(logger, logging.INFO, "multi_agent.root.started")
             try:
                 yield root_run_id
@@ -346,7 +368,7 @@ class MultiAgentOrchestrator:
             root_run_id=record.root_run_id,
             task_id=record.task_id,
             agent_name=record.agent_name,
-        ):
+        ), use_budget_context(self._roots[record.root_run_id].budget_context):
             self._execute_task_in_context(record)
 
     def _execute_task_in_context(self, record: _TaskRecord) -> None:

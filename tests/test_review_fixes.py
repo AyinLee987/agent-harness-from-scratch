@@ -67,10 +67,9 @@ def test_a_container_parameter_keeps_its_container_type():
 
 
 def test_optional_still_describes_the_wrapped_type():
-    assert _json_schema(Optional[int]) == {"type": "integer"}
+    assert _json_schema(Optional[int]) == {"anyOf": [{"type": "integer"}, {"type": "null"}]}
     assert _json_schema(Optional[list[str]]) == {
-        "type": "array",
-        "items": {"type": "string"},
+        "anyOf": [{"type": "array", "items": {"type": "string"}}, {"type": "null"}]
     }
 
 
@@ -190,7 +189,9 @@ def test_a_heartbeat_cannot_resurrect_a_cancelled_job(job_store):
 
     _running_job(job_store)
     runner = JobRunner(store=job_store)
-    runner.cancel("j1")
+    cancelled = job_store.get("j1")
+    cancelled.status = JobStatus.CANCELLED
+    job_store.put_if_not_terminal(cancelled)
     assert job_store.get("j1").status is JobStatus.CANCELLED
 
     assert runner._heartbeat("j1", "still working") is None
@@ -231,7 +232,9 @@ def test_a_job_cancelled_before_its_worker_starts_stays_cancelled(job_store):
 
     _running_job(job_store)
     runner = JobRunner(store=job_store)
-    runner.cancel("j1")
+    cancelled = job_store.get("j1")
+    cancelled.status = JobStatus.CANCELLED
+    job_store.put_if_not_terminal(cancelled)
 
     runner._execute("j1", echo, {"text": "hi"})
     assert job_store.get("j1").status is JobStatus.CANCELLED

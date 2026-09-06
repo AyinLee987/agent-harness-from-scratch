@@ -21,10 +21,43 @@ import math
 import os
 import re
 from abc import ABC, abstractmethod
+from contextlib import aclosing, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, AsyncIterator, Dict, Iterator, List, Optional
 
+from .async_utils import run_in_thread
 from .retry import RetryPolicy, call_with_retry, client_kwargs
+
+
+_output_limits: ContextVar[Dict[int, int]] = ContextVar("llm_request_output_limits", default={})
+
+
+def _positive_output_limit(value: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError("max_output_tokens must be a positive integer.")
+    return value
+
+
+@contextmanager
+def _output_limit_scope(llm: Any, maximum: int) -> Iterator[None]:
+    limits = dict(_output_limits.get())
+    maximum = _positive_output_limit(maximum)
+    configured = getattr(llm, "max_output_tokens", None)
+    if configured is not None:
+        maximum = min(maximum, _positive_output_limit(configured))
+    if id(llm) in limits:
+        maximum = min(maximum, limits[id(llm)])
+    limits[id(llm)] = maximum
+    token = _output_limits.set(limits)
+    try:
+        yield
+    finally:
+        _output_limits.reset(token)
+
+
+def _request_output_limit(llm: Any) -> Optional[int]:
+    return _output_limits.get().get(id(llm), getattr(llm, "max_output_tokens", None))
 
 
 # ---------------------------------------------------------------------------
@@ -145,7 +178,7 @@ class BaseLLM(ABC):
         override this; the default falls back to a single-text yield from
         :meth:`chat`.
         """
-        response = self.chat(messages, tools)
+        response = await run_in_thread(self.chat, messages, tools)
         if response.content:
             yield {"type": "text", "data": response.content}
         for tc in response.tool_calls:
@@ -426,6 +459,7 @@ class OpenAILLM(BaseLLM):
         base_url: str | None = None,
         retry_policy: Optional[RetryPolicy] = None,
         api_key: str | None = None,
+        max_output_tokens: Optional[int] = None,
     ) -> None:
         try:
             from openai import OpenAI  # type: ignore
@@ -451,6 +485,22 @@ class OpenAILLM(BaseLLM):
         self.model = model
         self.temperature = temperature
         self.embed_model = embed_model
+        self.max_output_tokens = (
+            _positive_output_limit(max_output_tokens) if max_output_tokens is not None else None
+        )
+
+    def chat_with_budget(
+        self, messages: List[Dict[str, Any]],
+        tools: Optional[List[Dict[str, Any]]] = None, *, max_output_tokens: int,
+    ) -> LLMResponse:
+        """Apply one request's cap without mutating a shared client setting.
+
+        Dispatch through ``self.chat`` so existing provider overrides and
+        tracing adapters still run. An override sending its own HTTP request
+        must explicitly support the budget interface too.
+        """
+        with _output_limit_scope(self, max_output_tokens):
+            return self.chat(messages, tools=tools)
 
     def chat(
         self,
@@ -462,6 +512,9 @@ class OpenAILLM(BaseLLM):
             "messages": messages,
             "temperature": self.temperature,
         }
+        output_limit = _request_output_limit(self)
+        if output_limit is not None:
+            kwargs["max_tokens"] = output_limit
         if tools:
             kwargs["tools"] = tools
             kwargs["tool_choice"] = "auto"
@@ -490,6 +543,120 @@ class OpenAILLM(BaseLLM):
             completion_tokens=getattr(resp.usage, "completion_tokens", 0),
         )
         return LLMResponse(content=choice.content, tool_calls=tool_calls, usage=usage)
+
+    async def astream_with_budget(
+        self, messages: List[Dict[str, Any]],
+        tools: Optional[List[Dict[str, Any]]] = None, *, max_output_tokens: int,
+    ) -> AsyncIterator[Dict[str, Any]]:
+        _positive_output_limit(max_output_tokens)
+        stream = self.astream(messages, tools=tools)
+        try:
+            while True:
+                # A yielded event runs caller code in the same task. Keep
+                # this cap bound only while advancing the provider, so that
+                # unrelated calls made by the consumer inherit no cap.
+                with _output_limit_scope(self, max_output_tokens):
+                    try:
+                        event = await anext(stream)
+                    except StopAsyncIteration:
+                        break
+                yield event
+        finally:
+            with _output_limit_scope(self, max_output_tokens):
+                await stream.aclose()
+
+    async def astream(
+        self, messages: List[Dict[str, Any]],
+        tools: Optional[List[Dict[str, Any]]] = None,
+    ) -> AsyncIterator[Dict[str, Any]]:
+        """Stream once, including final usage, and always close owned clients.
+
+        The OpenAI-compatible providers used here accept ``max_tokens`` and
+        ``stream_options.include_usage``. No retry occurs after a stream has
+        started: emitted text must not be replayed. If the provider omits
+        final usage, the runtime estimates the complete response instead.
+        """
+        if type(self).chat not in (OpenAILLM.chat, DeepSeekLLM.chat):
+            # A subclass's custom chat backend must not suddenly be replaced
+            # with SDK traffic merely because the base class gained streaming.
+            response = await run_in_thread(self.chat, messages, tools)
+            if response.content:
+                yield {"type": "text", "data": response.content}
+            for call in response.tool_calls:
+                yield {"type": "tool_call", "data": {
+                    "id": call.id, "name": call.name, "arguments": call.arguments,
+                }}
+            if response.usage.total_tokens > 0:
+                yield {"type": "usage", "data": {
+                    "prompt_tokens": response.usage.prompt_tokens,
+                    "completion_tokens": response.usage.completion_tokens,
+                    "estimated": response.usage.estimated,
+                }}
+            return
+        try:
+            from openai import AsyncOpenAI
+        except ImportError as exc:
+            raise RuntimeError("The 'openai' package is required for streaming.") from exc
+
+        aclient = AsyncOpenAI(
+            api_key=self._client.api_key, base_url=str(self._client.base_url),
+            **client_kwargs(self.retry_policy),
+        )
+        kwargs: Dict[str, Any] = {
+            "model": self.model, "messages": messages,
+            "temperature": self.temperature, "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+        output_limit = _request_output_limit(self)
+        if output_limit is not None:
+            kwargs["max_tokens"] = output_limit
+        if tools:
+            kwargs.update(tools=tools, tool_choice="auto")
+
+        stream = None
+        try:
+            stream = await aclient.chat.completions.create(**kwargs)
+            tool_call_buf: Dict[int, Dict[str, Any]] = {}
+            async for chunk in stream:
+                usage = getattr(chunk, "usage", None)
+                prompt = getattr(usage, "prompt_tokens", None)
+                completion = getattr(usage, "completion_tokens", None)
+                if all(isinstance(n, int) and not isinstance(n, bool) and n >= 0
+                       for n in (prompt, completion)) and prompt + completion > 0:
+                    yield {"type": "usage", "data": {
+                        "prompt_tokens": prompt, "completion_tokens": completion,
+                        "estimated": False,
+                    }}
+                if not chunk.choices:
+                    continue
+                choice = chunk.choices[0]
+                delta = choice.delta
+                if delta is not None:
+                    if delta.content:
+                        yield {"type": "text", "data": delta.content}
+                    for tc in delta.tool_calls or []:
+                        entry = tool_call_buf.setdefault(
+                            tc.index, {"id": "", "name": "", "arguments": ""}
+                        )
+                        if tc.id:
+                            entry["id"] = tc.id
+                        if tc.function:
+                            entry["name"] += tc.function.name or ""
+                            entry["arguments"] += tc.function.arguments or ""
+                if choice.finish_reason == "tool_calls":
+                    for index in sorted(tool_call_buf):
+                        entry = tool_call_buf[index]
+                        yield {"type": "tool_call", "data": {
+                            "id": entry["id"], "name": entry["name"],
+                            "arguments": parse_tool_arguments(entry["arguments"]),
+                        }}
+                    tool_call_buf.clear()
+        finally:
+            try:
+                if stream is not None:
+                    await stream.close()
+            finally:
+                await aclient.close()
 
     def embed(self, text: str) -> List[float]:
         resp = call_with_retry(
@@ -541,6 +708,7 @@ class DeepSeekLLM(OpenAILLM):
         model: str | None = None,
         temperature: float = 0.0,
         retry_policy: Optional[RetryPolicy] = None,
+        max_output_tokens: Optional[int] = None,
     ) -> None:
         try:
             from openai import OpenAI  # type: ignore
@@ -564,6 +732,31 @@ class DeepSeekLLM(OpenAILLM):
         self.model = model or self.MODELS["chat"]
         self.temperature = temperature
         self.embed_model = ""  # not used — embed() is overridden below
+        self.max_output_tokens = (
+            _positive_output_limit(max_output_tokens) if max_output_tokens is not None else None
+        )
+
+    def estimate_input_tokens(
+        self, messages: List[Dict[str, Any]],
+        tools: Optional[List[Dict[str, Any]]] = None,
+    ) -> int:
+        """Use pinned V4 framing where known; preserve older models' estimator.
+
+        This provider currently exposes no thinking-mode switch. V4's API
+        default is thinking enabled, so counting uses that template without
+        changing the request's model or behavior.
+        ``input_token_estimator.estimate(...).as_dict()`` exposes method, margin,
+        asset fingerprints, and optional-dependency fallback for audit callers.
+        """
+        from .token_estimation import DeepSeekV4TokenEstimator, is_deepseek_v4_model
+        if not is_deepseek_v4_model(self.model):
+            from .token_budget import estimate_input_tokens
+            return estimate_input_tokens(messages, tools)
+        estimator = getattr(self, "input_token_estimator", None)
+        if estimator is None:
+            estimator = DeepSeekV4TokenEstimator()
+            self.input_token_estimator = estimator
+        return estimator.estimate(messages, tools=tools, thinking_mode="thinking").tokens
 
     def chat(
         self,
@@ -575,6 +768,9 @@ class DeepSeekLLM(OpenAILLM):
             "messages": messages,
             "temperature": self.temperature,
         }
+        output_limit = _request_output_limit(self)
+        if output_limit is not None:
+            kwargs["max_tokens"] = output_limit
         if tools:
             kwargs["tools"] = tools
             kwargs["tool_choice"] = "auto"
@@ -615,76 +811,10 @@ class DeepSeekLLM(OpenAILLM):
         self,
         messages: List[Dict[str, Any]],
         tools: Optional[List[Dict[str, Any]]] = None,
-    ):
-        """Stream tokens from DeepSeek via SSE-compatible async generator.
-
-        The retry policy's *timeout* applies here, but its retries do not:
-        a stream that fails partway has already yielded tokens the caller
-        forwarded to a browser, so a second attempt would re-emit them as
-        duplicates. Streaming failures are surfaced to the caller instead --
-        deliberately, not an oversight.
-        """
-        try:
-            from openai import AsyncOpenAI
-        except ImportError:
-            raise RuntimeError(
-                "The 'openai' package is required for DeepSeekLLM streaming."
-            )
-
-        aclient = AsyncOpenAI(
-            api_key=self._client.api_key,
-            base_url=str(self._client.base_url),
-            **client_kwargs(self.retry_policy),
-        )
-        kwargs: Dict[str, Any] = {
-            "model": self.model,
-            "messages": messages,
-            "temperature": self.temperature,
-            "stream": True,
-        }
-        if tools:
-            kwargs["tools"] = tools
-            kwargs["tool_choice"] = "auto"
-
-        stream = await aclient.chat.completions.create(**kwargs)
-
-        # Accumulate tool_call deltas across chunks.
-        tool_call_buf: Dict[int, Dict[str, Any]] = {}
-        async for chunk in stream:
-            delta = chunk.choices[0].delta if chunk.choices else None
-            if delta is None:
-                continue
-
-            # Text token.
-            if delta.content:
-                yield {"type": "text", "data": delta.content}
-
-            # Tool-call fragments (DeepSeek streams these as JSON fragments).
-            if delta.tool_calls:
-                for tc in delta.tool_calls:
-                    idx = tc.index
-                    if idx not in tool_call_buf:
-                        tool_call_buf[idx] = {"id": tc.id or "", "name": "", "arguments": ""}
-                    if tc.id:
-                        tool_call_buf[idx]["id"] = tc.id
-                    if tc.function:
-                        if tc.function.name:
-                            tool_call_buf[idx]["name"] += tc.function.name
-                        if tc.function.arguments:
-                            tool_call_buf[idx]["arguments"] += tc.function.arguments
-
-            # Emit completed tool calls on the final chunk.
-            if chunk.choices[0].finish_reason == "tool_calls":
-                for idx in sorted(tool_call_buf):
-                    tc = tool_call_buf[idx]
-                    yield {
-                        "type": "tool_call",
-                        "data": {
-                            "id": tc["id"],
-                            "name": tc["name"],
-                            "arguments": parse_tool_arguments(tc["arguments"]),
-                        },
-                    }
+    ) -> AsyncIterator[Dict[str, Any]]:
+        async with aclosing(super().astream(messages, tools=tools)) as stream:
+            async for event in stream:
+                yield event
 
     def embed(self, text: str) -> List[float]:
         """Fallback to deterministic hash-based embedding.
@@ -741,6 +871,7 @@ class BailianLLM(OpenAILLM):
         temperature: float = 0.0,
         embed_model: str | None = None,
         retry_policy: Optional[RetryPolicy] = None,
+        max_output_tokens: Optional[int] = None,
     ) -> None:
         try:
             from openai import OpenAI  # type: ignore
@@ -769,4 +900,7 @@ class BailianLLM(OpenAILLM):
             embed_model
             or os.environ.get("BAILIAN_EMBED_MODEL")
             or self.MODELS["embed"]
+        )
+        self.max_output_tokens = (
+            _positive_output_limit(max_output_tokens) if max_output_tokens is not None else None
         )

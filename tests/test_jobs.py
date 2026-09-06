@@ -381,9 +381,10 @@ def test_stores_round_trip_a_job(store_factory):
 
 
 @pytest.mark.parametrize("store_factory", [InMemoryJobStore, lambda: SQLiteJobStore(":memory:")])
-def test_stores_only_reuse_a_job_inside_its_ttl(store_factory):
+def test_stores_only_reuse_a_completed_job_inside_its_ttl(store_factory):
     store = store_factory()
     job = Job(job_id="j1", tool_name="t", fingerprint="f")
+    job.status = JobStatus.SUCCEEDED
     job.created_at = time.time() - 100
     store.put(job)
 

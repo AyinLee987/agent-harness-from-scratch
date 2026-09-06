@@ -51,9 +51,8 @@ class Job:
             in this repo (``uuid.uuid4().hex[:12]``).
         tool_name: The wrapped tool this job runs.
         fingerprint: Hash of ``(tool_name, canonical arguments)``. The
-            idempotency key: re-submitting the same work inside the TTL
-            returns the existing job instead of starting a second
-            half-hour run. Same mechanism as
+            idempotency key within run_id: active work is always reused,
+            and successful results are reused inside the TTL. Same mechanism as
             :meth:`~agent.multi_agent.MultiAgentOrchestrator._fingerprint`,
             which solves the same problem for delegation.
         run_id: The agent run that submitted it, so a resumed run can find
@@ -79,6 +78,7 @@ class Job:
     progress: str = ""
     result: Optional[str] = None
     error: Optional[str] = None
+    cancel_requested_at: Optional[float] = None
 
     @property
     def terminal(self) -> bool:
@@ -99,6 +99,7 @@ class Job:
             "status": self.status.value,
             "elapsed_seconds": round(self.elapsed_seconds(), 1),
             "progress": self.progress,
+            "cancel_requested_at": self.cancel_requested_at,
         }
         if self.error:
             data["error"] = self.error
@@ -121,6 +122,7 @@ class Job:
             "heartbeat_at": self.heartbeat_at,
             "finished_at": self.finished_at,
             "progress": self.progress,
+            "cancel_requested_at": self.cancel_requested_at,
             "result": self.result,
             "error": self.error,
         }
@@ -147,6 +149,7 @@ class Job:
             progress=str(record.get("progress") or ""),
             result=record.get("result"),
             error=record.get("error"),
+            cancel_requested_at=record.get("cancel_requested_at"),
         )
 
 
