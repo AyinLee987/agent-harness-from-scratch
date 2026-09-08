@@ -142,6 +142,73 @@ def test_trace_uses_real_document_id_and_original_child_body():
     assert "citation" not in row
 
 
+def test_parsed_trace_exposes_bounded_source_summary_not_raw_regions():
+    item = _evidence(1)
+    item.chunk.page_start, item.chunk.page_end = 2, 4
+    item.chunk.metadata["parsing"] = {
+        "asset_id": "source-asset",
+        "extraction_methods": ["native_text", "image_model_description"],
+        "source_regions": [{"page": 2, "bbox": [1, 2, 3, 4], "secret": "not-for-trace"}],
+        "raw_json": "not-for-trace",
+    }
+    traces = []
+    with capture_retrieval_trace(traces.append):
+        emit_retrieval_trace(_bundle([item]))
+    for row in traces[0]["evidence"] + traces[0]["candidates"]:
+        assert row["asset_id"] == "source-asset"
+        assert (row["page_start"], row["page_end"]) == (2, 4)
+        assert row["extraction_methods"] == ["native_text", "image_model_description"]
+        assert "source_regions" not in row and "parsing" not in row
+    assert "not-for-trace" not in json.dumps(traces)
+
+
+def test_parsed_trace_limits_metadata_and_rejects_noninteger_page_numbers():
+    item = _evidence(1)
+    item.chunk.metadata["parsing"] = {
+        "asset_id": "a" * 1000,
+        "extraction_methods": ["b" * 500] * 100,
+    }
+    item.chunk.page_start, item.chunk.page_end = True, 10 ** 20
+    traces = []
+    with capture_retrieval_trace(traces.append):
+        emit_retrieval_trace(_bundle([item]))
+    row = traces[0]["evidence"][0]
+    assert len(row["asset_id"]) == 128
+    assert len(row["extraction_methods"]) == 16
+    assert all(len(method) == 128 for method in row["extraction_methods"])
+    assert row["page_start"] is None and row["page_end"] is None
+    assert row["metadata_truncated"] and traces[0]["payload_truncated"]
+
+
+@pytest.mark.parametrize("method", ["image_model_description", "model_generated", "visual_description"])
+def test_generated_source_is_never_presented_as_direct_original_text(method):
+    item = _evidence(1)
+    item.chunk.page_start, item.chunk.page_end = 1, 3
+    item.chunk.metadata["parsing"] = {"asset_id": "source", "extraction_methods": [method]}
+    context = format_evidence_context(_bundle([item]))
+    assert f"解析方式: {method}" in context
+    assert "原件页码: 1-3" in context
+    assert "并非直接原文" in context
+    assert context.index("并非直接原文") < context.index(item.chunk.text)
+
+
+def test_native_extraction_has_source_label_without_generated_warning():
+    item = _evidence(1)
+    item.chunk.page_start, item.chunk.page_end = 2, 2
+    item.chunk.metadata["parsing"] = {"asset_id": "source", "extraction_methods": ["native_text"]}
+    context = format_evidence_context(_bundle([item]))
+    assert "解析方式: native_text" in context
+    assert "原件页码: 2" in context
+    assert "并非直接原文" not in context
+
+
+def test_legacy_text_evidence_context_does_not_gain_parsing_labels():
+    context = format_evidence_context(_bundle([_evidence(1)]))
+    assert "解析方式:" not in context
+    assert "原件页码:" not in context
+    assert "并非直接原文" not in context
+
+
 def test_observer_is_not_called_outside_scope_and_does_not_serialize(monkeypatch):
     import agent.rag.trace as trace_module
 

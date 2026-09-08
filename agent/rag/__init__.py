@@ -10,12 +10,20 @@ from .models import (
     EvidenceStatus, IngestionResult, MedicalQuery, RetrievalFilters, RetrievalHit,
 )
 from .pipeline import CitationCounter, RAGConfig, RAGPipeline, format_evidence_context
+from .parsing import (
+    AssetStore, ContentBlock, DocumentParser, HTTPDocumentParser, InMemoryAssetStore,
+    InMemoryDocumentParser, LocalAssetStore, LocalTextParser, ParsedDocument,
+    ParseLimits, ParserRegistry, PypdfParser, SourceAsset, SourceRegion,
+)
 from .query import MedicalQueryPlanner
 from .repository import InMemoryRAGRepository, RAGRepository, SQLiteRAGRepository, content_checksum
 from .rerank import CallableReranker, HeuristicReranker, LLMReranker, Reranker
 from .retrieval import BM25Retriever, DenseRetriever, Retriever, reciprocal_rank_fusion, tokenize
 
 __all__ = [
+    "AssetStore", "ContentBlock", "DocumentParser", "HTTPDocumentParser",
+    "InMemoryAssetStore", "InMemoryDocumentParser", "LocalAssetStore", "LocalTextParser",
+    "ParsedDocument", "ParseLimits", "ParserRegistry", "PypdfParser", "SourceAsset", "SourceRegion",
     "BM25Retriever", "CachedEmbeddingProvider", "CallableReranker", "Chunk", "ChunkValidation", "Citation",
     "CitationCounter",
     "DenseRetriever", "Document", "DocumentIndexer", "DocumentStatus", "Evidence",

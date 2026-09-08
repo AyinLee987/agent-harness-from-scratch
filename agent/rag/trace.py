@@ -102,6 +102,28 @@ def _row(item: Evidence, rank: int) -> Dict[str, Any]:
         safe_url = False
     # Never expose a truncated URL as a working link to a different resource.
     row["source_url"] = url if safe_url and not truncated else ""
+    parsing = item.chunk.metadata.get("parsing")
+    if isinstance(parsing, dict):
+        row["asset_id"], truncated = _bounded(parsing.get("asset_id"), 128)
+        metadata_truncated = metadata_truncated or truncated
+        methods = parsing.get("extraction_methods", [])
+        row["extraction_methods"] = []
+        if not isinstance(methods, list):
+            methods = []
+            metadata_truncated = True
+        metadata_truncated = metadata_truncated or len(methods) > 16
+        for method in methods[:16]:
+            if not isinstance(method, str):
+                metadata_truncated = True
+                continue
+            value, truncated = _bounded(method, 128)
+            row["extraction_methods"].append(value)
+            metadata_truncated = metadata_truncated or truncated
+        for key in ("page_start", "page_end"):
+            page = getattr(item.chunk, key)
+            valid = type(page) is int and 0 < page <= 1_000_000
+            row[key] = page if valid else None
+            metadata_truncated = metadata_truncated or page is not None and not valid
     row["text"], row["text_truncated"] = _bounded(item.chunk.text, _MAX_TEXT_CHARS)
     row["metadata_truncated"] = metadata_truncated
     for key in ("bm25_score", "dense_score", "rrf_score", "rerank_score"):

@@ -34,6 +34,8 @@ flowchart TD
     T <--> EXT["Configured local tools, MCP tools, Jobs"]
     L <--> ST["ExecutionContext: budgets, active Skills, checkpoints"]
     ING["Offline corpus import and parent-child chunking"] --> DB["SQLite corpus and embedding cache"]
+    PARSE["File parsing: local PDF/text, opt-in image/audio adapters"] --> REVIEW["Saved source + parsed JSON; explicit review"]
+    REVIEW --> ING
     DB --> RAG
     L --> OUT["JSON response or SSE events"]
     D --> OUT
@@ -50,6 +52,7 @@ the original route's `needs_retrieval` decision is retained.
 - [Skill setup, file format, routing, limits, and security boundaries (中文)](docs/skills.md)
 - [Included medical-answer workflow Skill](skills/medical-evidence-answer/SKILL.md)
 - [Medical corpus import, provenance, and retrieval configuration](docs/medical-corpus.md)
+- [Multimodal parsing scaffold: local PDF, image/audio settings, reviewed ingestion (中文)](docs/multimodal-ingestion.md)
 
 Skills are opt-in (`ENABLE_SKILLS=1`) and provide operating instructions, not
 medical facts or additional permissions. Selected instructions are loaded in

@@ -133,6 +133,9 @@ from .retry import (
     call_with_retry,
 )
 from .rag import (
+    AssetStore, ContentBlock, DocumentParser, HTTPDocumentParser, InMemoryAssetStore,
+    InMemoryDocumentParser, LocalAssetStore, LocalTextParser, ParsedDocument,
+    ParseLimits, ParserRegistry, PypdfParser, SourceAsset, SourceRegion,
     BM25Retriever, CachedEmbeddingProvider, CallableReranker, Chunk, Citation, CitationCounter, DenseRetriever, Document,
     DocumentStatus, Evidence, EvidenceBundle, EvidenceConflict, EvidenceStatus,
     HeuristicReranker, InMemoryRAGRepository, LLMQueryDecomposer, LLMReranker, MedicalParentChildChunker,
@@ -323,6 +326,9 @@ __all__ = [
     "MemoryNotFoundError",
     "MemoryProtectedError",
     # RAG
+    "AssetStore", "ContentBlock", "DocumentParser", "HTTPDocumentParser",
+    "InMemoryAssetStore", "InMemoryDocumentParser", "LocalAssetStore", "LocalTextParser",
+    "ParsedDocument", "ParseLimits", "ParserRegistry", "PypdfParser", "SourceAsset", "SourceRegion",
     "Document", "DocumentStatus", "Chunk", "Citation", "Evidence",
     "EvidenceBundle", "EvidenceConflict", "EvidenceStatus", "RetrievalFilters",
     "MedicalParentChildChunker", "MedicalQueryPlanner", "RAGIngestionService",

@@ -32,6 +32,10 @@ retrieval evidence:
   **父文档 ID (`document_id`)**, **子 chunk ID (`chunk_id`)**, and
   **父章节 chunk ID (`parent_chunk_id`)**. The document ID and parent-section ID
   refer to different levels of the corpus; neither is inferred from the title.
+- Parsed-media chunks additionally show the source asset ID, available PDF page
+  range, and extraction method. Model-generated or unverified image text is
+  labeled explicitly. Original-file upload and region preview are not implemented
+  by this parsing scaffold; see [the parsing guide](../docs/multimodal-ingestion.md).
 - Source content is displayed as literal text, and source links allow only
   HTTP(S). Truncated routing text, payloads, evidence lists, chunk text, and
   metadata are marked explicitly; truncated IDs must not be treated as complete

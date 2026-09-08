@@ -1497,3 +1497,18 @@ contract that needed stating rather than behaviour that needed changing, and
 - **修复**：SSE 与 POST 统一使用 plan.task；routing 事件同时显示原始问题、归一化问题、模型分类与实际执行路线，历史仍保存用户原始输入。首条流程事件在用户消息成功持久化之后发送，保留中途断开不丢问题的保证。
 - **回归测试**：tests/test_process_trace.py 验证两种接口的实际 RAG 查询和模型输入一致、禁用改写、direct 升级及回退路径；tests/test_server_conversation.py 和 tests/test_stream_lifetime.py 继续覆盖首条事件后断开、会话写入失败及准入释放。
 - **限制**：流程诊断有数量和大小上限，只用于展示，不额外调用模型，也不代替事实核验；刷新会话不会恢复历史流程卡片。
+
+## 56. 解析器或来源位置变化可能被文本去重误跳过
+
+- **发现**：2026-09-08，接入 PDF/图片/音频解析框架时，现有入库幂等只比较规范化文本、资料版本和 chunker 版本，未比较已有 parser_version。
+- **根因**：相同文字可能来自新版 OCR、不同页面位置或不同解析模型；仅正文哈希无法标识解析产物。
+- **修复**：新增 ingest_parsed，通过解析器版本及包含原件哈希、来源位置、解析配置的指纹判断幂等。服务地址/模型仅以哈希形式保存，API key 不参与身份；随机资产/块 ID 不引起无意义重建。普通文本入库保持兼容。
+- **回归测试**：tests/test_parsed_ingestion.py 中 test_same_text_republishes_when_parser_or_source_structure_changes，以及 tests/test_remote_parsing.py 的配置指纹测试。
+- **限制**：CLI 发布不刷新其他在线进程的内存索引，当前明确提示重启服务；多进程热发布仍需后续协调机制。
+
+## 57. 新解析 CLI 可能回显 embedding 供应商异常中的敏感内容
+
+- **发现**：独立审查用合成秘密模拟发布时 embedding 构造/索引失败，CLI 的 SystemExit(str(exc)) 原样回显供应商异常。
+- **根因**：只在图片/音频 HTTP 适配器脱敏，没有覆盖既有 embedding 适配器及关闭资源时抛出的异常。
+- **修复**：发布边界统一返回稳定提示，省略供应商细节；关闭 embedding 失败也保证尝试关闭数据库，不虚假承诺失败一定发生在发布之前。
+- **回归测试**：tests/test_rag_parsing_cli.py 的 test_publication_errors_never_echo_provider_credentials 覆盖构造、索引、关闭三处异常。

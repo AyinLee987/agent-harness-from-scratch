@@ -1098,6 +1098,15 @@ function renderRagChunk(row, index) {
   traceField(fields, '父文档 ID (document_id)', text(row.document_id), 'trace-id');
   traceField(fields, '子 chunk ID (chunk_id)', text(row.chunk_id), 'trace-id');
   traceField(fields, '父章节 chunk ID (parent_chunk_id)', text(row.parent_chunk_id), 'trace-id');
+  if (row.asset_id) traceField(fields, '原件资产 ID', text(row.asset_id), 'trace-id');
+  if (Number.isSafeInteger(row.page_start) && row.page_start > 0) {
+    const end = Number.isSafeInteger(row.page_end) && row.page_end > row.page_start ? `–${row.page_end}` : '';
+    traceField(fields, '原件页码', `${row.page_start}${end}`);
+  }
+  const methods = traceStrings(row.extraction_methods);
+  if (methods.length) traceField(fields, '解析方式', methods.join('、'));
+  if (methods.some(method => /description|generated/i.test(method))) chunk.appendChild(node('p', 'rag-note warning', '包含模型生成的图片说明，并非直接原文，需要结合原件核验。'));
+  if (methods.some(method => /unverified/i.test(method))) chunk.appendChild(node('p', 'rag-note warning', '图片解析方式未核实，可能包含识别错误或模型生成内容，请对照原件。'));
   const sections = traceStrings(row.section_path);
   if (sections.length) traceField(fields, '章节', sections.join(' › '));
   if (row.publisher) traceField(fields, '发布机构', text(row.publisher));

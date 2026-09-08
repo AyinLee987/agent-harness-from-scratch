@@ -297,6 +297,31 @@ class CitationCounter:
         return first
 
 
+def _parsed_source_context(item: Evidence) -> List[str]:
+    parsing = item.chunk.metadata.get("parsing")
+    if not isinstance(parsing, dict):
+        return []
+    raw_methods = parsing.get("extraction_methods", [])
+    if not isinstance(raw_methods, list):
+        raw_methods = []
+    methods = [" ".join(method.split())[:128] for method in raw_methods[:16] if isinstance(method, str)]
+    lines = ["解析方式: " + (", ".join(methods) or "未标注")]
+    start, end = item.chunk.page_start, item.chunk.page_end
+    if type(start) is int and start > 0:
+        page = str(start)
+        if type(end) is int and end > start:
+            page += f"-{end}"
+        lines.append("原件页码: " + page)
+    if any(
+        isinstance(method, str) and ("description" in method.lower() or "generated" in method.lower())
+        for method in raw_methods
+    ):
+        lines.append("解析提示: 以下证据含模型生成描述，并非直接原文；必须核对原始资料，不能将描述当作已核实的医学事实。")
+    if any(isinstance(method, str) and "unverified" in method.lower() for method in raw_methods):
+        lines.append("解析提示: 图片解析方式未核实，可能包含识别错误或模型生成内容；必须对照原件，不能将其当作已核实原文。")
+    return lines
+
+
 def format_evidence_context(
     bundle: EvidenceBundle, citation_counter: Optional[CitationCounter] = None,
 ) -> str:
@@ -330,6 +355,9 @@ def format_evidence_context(
             f"资料类型: {item.document.document_type} | "
             f"仅摘要: {bool(item.document.metadata.get('summary_only') or item.document.metadata.get('curated_summary'))} | "
             f"需专业复核: {bool(item.document.metadata.get('review_required'))}",
+        ])
+        lines.extend(_parsed_source_context(item))
+        lines.extend([
             item.chunk.text,
             f"来源: {citation.source_url or '未提供'}",
         ])

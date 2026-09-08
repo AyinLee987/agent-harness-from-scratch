@@ -599,6 +599,22 @@ function sseEvent(name, data) {
   return `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
 }
 
+test('parsed evidence shows source pages and unverified image warnings safely', async () => {
+  const harness = createHarness(async () => streamResponse(
+    sseEvent('rag_result', { retrieval_id: 'parsed', evidence: [ragChunk({
+      asset_id: 'asset-123', page_start: 2, page_end: 4,
+      extraction_methods: ['native_text', 'image_unverified', 'image_model_description'],
+    })] }) + sseEvent('done', { success: true }),
+  ));
+  await harness.context.run('parsed source');
+  const trace = harness.document.getElementById('trace').textContent;
+  assert.match(trace, /原件资产 IDasset-123/);
+  assert.match(trace, /原件页码2–4/);
+  assert.match(trace, /解析方式native_text/);
+  assert.match(trace, /图片解析方式未核实/);
+  assert.match(trace, /并非直接原文/);
+});
+
 function ragChunk(overrides = {}) {
   return {
     chunk_id: 'child-001', document_id: 'document-001', parent_chunk_id: 'section-001',
