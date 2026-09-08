@@ -18,6 +18,9 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, TYPE_CHECKING
 
+from .errors import ControlSignal
+from .execution_control import check_execution_control
+
 if TYPE_CHECKING:
     from .llm import LLMResponse, Usage
 
@@ -379,13 +382,23 @@ def budgeted_chat(
     A wrapper must represent one request, not hide a multi-call agent loop.
     Hidden HTTP retries cannot be individually budgeted at this boundary.
     """
-    if not active_budgets() or _in_model_call.get():
+    check_execution_control()
+    if _in_model_call.get():
         return llm.chat(messages, tools=tools)
+    if not active_budgets():
+        response = llm.chat(messages, tools=tools)
+        _check_response_control(response)
+        return response
     pending = reserve_model_call(
         llm, messages, tools, estimated_input_tokens=estimated_input_tokens,
         output_reserve_tokens=output_reserve_tokens,
         allow_output_shrink=callable(getattr(llm, "chat_with_budget", None)),
     )
+    try:
+        check_execution_control()
+    except ControlSignal:
+        pending.release()
+        raise
     try:
         with pending.scope():
             limited_chat = getattr(llm, "chat_with_budget", None)
@@ -427,7 +440,19 @@ def budgeted_chat(
         exc.response = response
         exc.usage = response.usage
         raise
+    _check_response_control(response)
     return response
+
+
+def _check_response_control(response: "LLMResponse") -> None:
+    try:
+        check_execution_control()
+    except ControlSignal as exc:
+        # Callers can record the completed step's usage even though its late
+        # answer must not start more work or replace a cancelled task result.
+        exc.response = response
+        exc.usage = getattr(response, "usage", None)
+        raise
 
 
 def _count(value: Any, name: str, *, positive: bool = False) -> int:

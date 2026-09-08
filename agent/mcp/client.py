@@ -12,6 +12,11 @@ Calls are dispatched as independent tasks on that loop rather than awaited
 one at a time, so N Workers calling MCP tools in parallel actually overlap;
 per-server concurrency is bounded by ``max_concurrent_calls`` and the wait
 for a slot by ``slot_wait_timeout``, both on :class:`MCPServerConfig`.
+
+Run cancellation drains the corresponding coroutine before its synchronous
+caller returns. A custom client that suppresses cancellation can still delay
+cleanup; a thread cannot forcibly stop it, and the bridge does not pretend
+that leaving its Future behind has released the call's resources.
 """
 
 from __future__ import annotations
@@ -20,8 +25,10 @@ import asyncio
 import logging
 import threading
 import time
+import uuid
 from concurrent.futures import Future, TimeoutError as FutureTimeout
 from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Set
 
 from mcp import Client, StdioServerParameters
@@ -30,11 +37,25 @@ from mcp.client.streamable_http import streamable_http_client
 from .config import MCPServerConfig
 from .errors import MCPConnectionError, MCPManagerClosedError, MCPToolCallError
 from .tool import MCPTool, format_mcp_result
+from ..errors import ControlSignal
+from ..execution_control import ExecutionControl, get_execution_control, use_execution_control
 from ..observability import get_logger, log_event
 
 
 ClientFactory = Callable[[MCPServerConfig], Any]
 logger = get_logger(__name__)
+
+
+@dataclass
+class _CallRequest:
+    call_id: str
+    server_name: str
+    tool_name: str
+    arguments: Dict[str, Any]
+    control: Optional[ExecutionControl]
+    cancel_requested: threading.Event = field(default_factory=threading.Event)
+    cancellation_error: Optional[BaseException] = None
+    timeout_error: Optional[BaseException] = None
 
 
 def _exception_details(exc: BaseException) -> str:
@@ -107,6 +128,8 @@ class MCPManager:
         # Created on the worker's own loop (an asyncio.Semaphore binds to
         # the loop that first awaits it), so this stays empty until then.
         self._semaphores: Dict[str, asyncio.Semaphore] = {}
+        self._calls: Dict[str, asyncio.Task] = {}
+        self._cancelled_calls: Set[str] = set()
         self._thread: Optional[threading.Thread] = None
         self._ready = threading.Event()
         self._connected = False
@@ -178,7 +201,12 @@ class MCPManager:
         config = self._configs_by_name.get(server_name)
         if config is None:
             raise MCPToolCallError(f"Unknown MCP server: {server_name!r}.")
-        payload = (server_name, tool_name, dict(arguments))
+        control = get_execution_control()
+        if control is not None:
+            control.check()
+        payload = _CallRequest(
+            uuid.uuid4().hex[:12], server_name, tool_name, dict(arguments), control
+        )
         started = time.perf_counter()
         qualified_name = f"{server_name}__{tool_name}"
         log_event(
@@ -198,6 +226,8 @@ class MCPManager:
         budget = config.slot_wait_timeout + config.call_timeout + 5.0
         try:
             result = self._submit("call", payload, budget)
+        except ControlSignal:
+            raise
         except FutureTimeout as exc:
             log_event(
                 logger,
@@ -285,78 +315,149 @@ class MCPManager:
             loop.run_until_complete(loop.shutdown_asyncgens())
             loop.close()
 
-    def _submit(self, kind: str, payload: Any, timeout: float):
+    def _submit(self, kind: str, payload: Any, timeout: float) -> Any:
         if self._loop is None or self._queue is None:
             raise MCPConnectionError("MCP background worker is unavailable.")
         future: Future = Future()
         self._loop.call_soon_threadsafe(
             self._queue.put_nowait, (kind, payload, future)
         )
-        return future.result(timeout=timeout)
+        if kind != "call":
+            return future.result(timeout=timeout)
+        deadline = time.monotonic() + timeout
+        while True:
+            if not payload.cancel_requested.is_set():
+                error: Optional[BaseException] = None
+                try:
+                    if payload.control is not None:
+                        payload.control.check()
+                    if time.monotonic() >= deadline:
+                        raise FutureTimeout()
+                except (ControlSignal, FutureTimeout) as exc:
+                    error = exc
+                if error is not None:
+                    payload.cancellation_error = error
+                    payload.cancel_requested.set()
+                    self._loop.call_soon_threadsafe(self._cancel_call, payload.call_id)
+            try:
+                result = future.result(timeout=0.02)
+            except FutureTimeout:
+                if future.done():
+                    raise
+                if self._thread is not None and not self._thread.is_alive():
+                    raise MCPConnectionError("MCP background worker stopped during a call.")
+                continue
+            # The future is completed only after the async task's finally
+            # block. Cancellation never abandons a live call holding a slot.
+            if payload.cancellation_error is not None:
+                raise payload.cancellation_error
+            if payload.control is not None:
+                payload.control.check()
+            return result
+
+    def _cancel_call(self, call_id: str) -> None:
+        task = self._calls.get(call_id)
+        if task is not None and not task.done() and call_id not in self._cancelled_calls:
+            # Owned by this event loop, including shutdown and queued calls.
+            # A second cancel could interrupt the first request's async finally.
+            self._cancelled_calls.add(call_id)
+            task.cancel()
+
+    def _expire_call(self, request: _CallRequest, message: str) -> None:
+        try:
+            if request.control is not None:
+                request.control.check()
+        except ControlSignal as exc:
+            request.timeout_error = exc
+        else:
+            request.timeout_error = MCPToolCallError(message)
+        self._cancel_call(request.call_id)
+
+    def _finish_call(self, request: _CallRequest, future: Future, task: asyncio.Task) -> None:
+        self._calls.pop(request.call_id, None)
+        self._cancelled_calls.discard(request.call_id)
+        try:
+            result = task.result()
+        except asyncio.CancelledError:
+            error = request.cancellation_error or request.timeout_error or MCPToolCallError(
+                f"MCP tool {request.server_name}__{request.tool_name} was cancelled."
+            )
+            if not future.done():
+                future.set_exception(error)
+        except BaseException as exc:
+            if not future.done():
+                future.set_exception(exc)
+        else:
+            if not future.done():
+                error = request.cancellation_error or request.timeout_error
+                if error is not None:
+                    future.set_exception(error)
+                else:
+                    future.set_result(result)
 
     async def _run_call(
-        self, sessions: Dict[str, Any], payload: Any, future: Future
-    ) -> None:
+        self, sessions: Dict[str, Any], payload: _CallRequest
+    ) -> Any:
         """Execute one tool call, bounded by its server's slot and call limits."""
 
-        server_name, tool_name, arguments = payload
+        server_name, tool_name, arguments = payload.server_name, payload.tool_name, payload.arguments
         config = self._configs_by_name[server_name]
         semaphore = self._semaphores[server_name]
-        waited = 0.0
         queued_at = time.monotonic()
-        try:
-            await asyncio.wait_for(
-                semaphore.acquire(), timeout=config.slot_wait_timeout
+        control = payload.control
+        with use_execution_control(control):
+            if payload.cancel_requested.is_set():
+                raise asyncio.CancelledError()
+            slot_timeout = control.timeout(config.slot_wait_timeout) if control else config.slot_wait_timeout
+            slot_timer = asyncio.get_running_loop().call_later(
+                slot_timeout, self._expire_call, payload,
+                f"MCP tool {server_name}__{tool_name} waited "
+                f"{config.slot_wait_timeout}s for a free slot on server "
+                f"{server_name!r} (max_concurrent_calls="
+                f"{config.max_concurrent_calls}) and was never sent.",
             )
-        except asyncio.TimeoutError:
-            future.set_exception(
-                MCPToolCallError(
-                    f"MCP tool {server_name}__{tool_name} waited "
-                    f"{config.slot_wait_timeout}s for a free slot on server "
-                    f"{server_name!r} (max_concurrent_calls="
-                    f"{config.max_concurrent_calls}) and was never sent."
-                )
-            )
-            return
-        except asyncio.CancelledError:
-            future.set_exception(
-                MCPToolCallError(f"MCP tool {server_name}__{tool_name} was cancelled.")
-            )
-            raise
+            try:
+                await semaphore.acquire()
+            finally:
+                slot_timer.cancel()
 
-        waited = time.monotonic() - queued_at
-        try:
-            result = await asyncio.wait_for(
-                sessions[server_name].call_tool(
-                    tool_name,
-                    arguments,
-                    read_timeout_seconds=config.call_timeout,
-                ),
-                timeout=config.call_timeout,
-            )
-            future.set_result(result)
-        except asyncio.TimeoutError:
-            future.set_exception(
-                MCPToolCallError(
+            waited = time.monotonic() - queued_at
+            timer: Optional[asyncio.TimerHandle] = None
+            try:
+                if payload.cancel_requested.is_set():
+                    raise asyncio.CancelledError()
+                call_timeout = control.timeout(config.call_timeout) if control else config.call_timeout
+                # Use the same cancellation owner for our timeout, caller
+                # cancellation and shutdown. wait_for would independently
+                # cancel the nested call and could interrupt its finally twice.
+                timer = asyncio.get_running_loop().call_later(
+                    call_timeout, self._expire_call, payload,
+                    f"MCP tool {server_name}__{tool_name} exceeded its "
+                    f"{config.call_timeout}s call timeout "
+                    f"(after {waited:.1f}s waiting for a slot).",
+                )
+                result = await sessions[server_name].call_tool(
+                    tool_name, arguments, read_timeout_seconds=call_timeout,
+                )
+                if control is not None:
+                    control.check()
+                return result
+            except asyncio.TimeoutError as exc:
+                if control is not None:
+                    control.check()
+                raise MCPToolCallError(
                     f"MCP tool {server_name}__{tool_name} exceeded its "
                     f"{config.call_timeout}s call timeout "
                     f"(after {waited:.1f}s waiting for a slot)."
-                )
-            )
-        except asyncio.CancelledError:
-            future.set_exception(
-                MCPToolCallError(f"MCP tool {server_name}__{tool_name} was cancelled.")
-            )
-            raise
-        except Exception as exc:
-            future.set_exception(exc)
-        finally:
-            semaphore.release()
+                ) from exc
+            finally:
+                if timer is not None:
+                    timer.cancel()
+                semaphore.release()
 
     async def _worker(self) -> None:
         stack = AsyncExitStack()
         sessions: Dict[str, Any] = {}
-        in_flight: Set[asyncio.Task] = set()
         self._semaphores = {
             config.name: asyncio.Semaphore(config.max_concurrent_calls)
             for config in self.configs
@@ -433,13 +534,19 @@ class MCPManager:
                 # still queued, reporting a timeout for a call that had
                 # never been sent.
                 task = asyncio.create_task(
-                    self._run_call(sessions, payload, future)
+                    self._run_call(sessions, payload)
                 )
-                in_flight.add(task)
-                task.add_done_callback(in_flight.discard)
+                self._calls[payload.call_id] = task
+                task.add_done_callback(
+                    lambda completed, request=payload, response=future:
+                    self._finish_call(request, response, completed)
+                )
+                if payload.cancel_requested.is_set():
+                    self._cancel_call(payload.call_id)
             elif kind == "close":
-                for task in list(in_flight):
-                    task.cancel()
+                in_flight = list(self._calls.values())
+                for call_id in list(self._calls):
+                    self._cancel_call(call_id)
                 if in_flight:
                     await asyncio.gather(*in_flight, return_exceptions=True)
                 try:

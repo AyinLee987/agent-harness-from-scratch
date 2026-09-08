@@ -5,6 +5,21 @@ found, the fix, and the regression test guarding it. Kept separate from the
 README's Roadmap (which tracks missing *features*, not defects) so a defect
 already diagnosed here doesn't get silently rediscovered later.
 
+## SKILL-1. Context compression could shorten system and protected instructions
+
+- **Found**: 2026-09-08, while adding run-scoped workflow skills.
+- **Root cause**: ContextCompressor.compress_messages included system in its compressible roles despite promising to preserve it, and did not check _protected_context. Short-term window protection alone could not keep a procedure intact through the second compression stage.
+- **Fix**: Never compress system or protected messages. Run context providers also validate their complete, version-bound messages after both management stages and stop on mutation rather than using a partial procedure.
+- **Regression**: tests/test_skill_runtime.py::test_protected_skill_and_system_messages_survive_both_compression_stages, test_compressor_never_modifies_protected_assistant_or_tool_messages, and mutation cases in tests/test_skill_runtime_security.py.
+- **Boundary**: This preserves application-managed instructions; it is not authentication against an attacker controlling the process or entire checkpoint store.
+
+## SKILL-2. A rejected resume could lose its original checkpoint
+
+- **Found**: 2026-09-08, testing a suspended run after disabling or changing its Skill deployment.
+- **Root cause**: The resume endpoint completed/deleted every non-suspended checkpoint, including context preparation failures that executed no new model or tool action.
+- **Fix**: Explicitly propagate preparation_failed through Agent and multi-agent results. A preparation-stage context_integrity failure releases the original claim and returns resume_available, allowing the matching deployment to be restored. Failures after execution starts retain the existing completion semantics to avoid replaying side effects. Orphaned provider metadata is rejected before pending tools run.
+- **Regression**: tests/test_server_skills.py covers changed/disabled Skill deployment, retained checkpoint and successful retry; tests/test_skill_runtime_security.py covers missing provider manifests and zero pending side effects.
+
 ## Format
 
 Each entry:
@@ -1386,3 +1401,99 @@ contract that needed stating rather than behaviour that needed changing, and
 - **根因**：项目支持 Python 3.10，但该测试遗漏异常组的版本边界。
 - **修复**：3.10 从 `exceptiongroup` 回移包导入，并在 requirements 中声明带版本条件的测试依赖；3.11+ 使用内建类型。
 - **回归测试**：原嵌套错误测试继续验证真正的异常组被展开为底层 FileNotFoundError，由 Linux Python 3.10 CI 覆盖回移分支。
+
+---
+
+## 46. Playground 的旧请求会改写新运行和新会话
+
+- **发现**：2026-09-06，审查真实后端 Playground 时发现运行中仍能通过 Enter 或快捷任务重复提交；停止后马上启动新任务，旧请求的 `finally` 会清除新请求控制器。快速切换会话时，较慢的历史响应也会追加到后来选中的会话中。
+- **根因**：所有运行共享一个可变控制器和步骤、Worker 状态，收尾没有核验请求身份；历史请求只在发送前读取会话 ID，响应后没有核验是否仍属于当前视图。
+- **修复**：每轮使用独立运行上下文，入口拒绝并发提交，流回调和收尾只更新仍由自己持有的视图。历史使用独立请求序号和控制器，切换、新建及提交任务都会使旧历史响应失效。中文输入法的组合输入不触发 Enter 发送。
+- **回归测试**：[web/tests/playground.test.cjs](web/tests/playground.test.cjs) 用延迟的假 HTTP 响应验证重复提交、停止后立即重发、历史逆序返回、历史加载中发送及新建会话；所有测试从最终页面脚本执行，不请求真实模型。
+
+## 47. Playground 将 HTTP 拒绝和缺失终态的输出当成正常结束
+
+- **发现**：同次前端审查发现 `/api/stream` 会在发送响应头前返回 429/503，但页面没有检查 HTTP 状态；读取结束后无论是否收到 `done` 都显示就绪。后台任务的 `suspended` 事件也没有显示。
+- **根因**：旧实现把网络 EOF 当作业务终态，并逐行解析事件而不验证完整 SSE 帧；没有处理 HTTP 错误、后台等待和运行结束字段。
+- **修复**：先校验 HTTP 和 SSE 内容类型，再按完整帧解析事件，支持跨块 UTF-8、CRLF、无空格字段及多行 data。缺少 `done` 的 EOF 明确显示中断；使用后端 `success`、`stop_reason`、`steps`、`tokens` 显示终态，暂停时展示恢复所需的运行编号。收到 `done` 后继续读到 EOF，让 direct 分支完成随后执行的历史写入。
+- **回归测试**：[web/tests/playground.test.cjs](web/tests/playground.test.cjs) 覆盖逐字节 UTF-8、任意帧切分、残缺尾帧、HTTP 429/503、缺终态 EOF 以及 done 后延迟 EOF 不提前取消。
+- **限制**：停止按钮停止浏览器接收并断开请求；正在执行的同步工具或模型调用仍可能需要结束。前端不承诺撤销已执行的外部操作，也不自动调用付费恢复接口。
+
+---
+
+## 48. Dense 索引重建将全部分块一次提交给有批量上限的向量服务
+
+- **发现**：2026-09-07，为医疗 RAG 库导入 12 篇文档后进行真实启动验证。单篇导入均成功，但 `DenseRetriever.rebuild()` 将 69 个可检索子块一次发送，当前 OpenAI-compatible 向量端点以 HTTP 400 拒绝：单次 `input.contents` 不得超过 20。RAG 因此在服务启动阶段失败。
+- **根因**：`OpenAICompatibleEmbeddingProvider.embed_documents()` 直接把调用者的完整序列透传给一次 API 请求。“OpenAI-compatible”只约定协议形状，不代表各服务商共享同一批量上限；原有测试只提交两条文本，未覆盖跨批次。
+- **修复**：向量 provider 新增可校验的 `batch_size`，默认 20，服务启动和独立导入命令可通过 `RAG_EMBEDDING_BATCH_SIZE` 调整。文档序列按该上限分批，每批独立使用原有重试/超时边界，依次合并向量，并继续在所有批次之间校验维度一致。
+- **回归测试**：[tests/test_memory_manager.py](tests/test_memory_manager.py) 的 `test_openai_compatible_embedding_provider_is_independent_and_batched` 使用最大 2 条的伪端点处理 5 条文本，返回乱序结果并验证分成 `2/2/1`、全局顺序不变且超时参数仍传递；`test_openai_compatible_embedding_provider_default_stays_within_twenty_inputs` 用 21 条输入固定默认 `20/1` 边界；其余测试覆盖跨批次维度变化与非法上限。
+- **验证证据**：修复后同一真实端点可完成 69 个子块的重建，启动日志报告 12 篇文档。布洛芬严重风险、BE-FAST 卒中识别、糖尿病口渴多尿三类实际查询均返回 `sufficient`，且首位命中对应主题。
+- **限制**：默认 20 是当前部署的保守互操作值；某些端点上限可能更小，需显式下调，可接受更大批量的部署则可调高以减少请求数。分批不消除外部请求已产生费用后后续批次失败的可能。`DenseRetriever.rebuild()` 会在请求向量前清空现有索引；虽然新向量会等全部批次返回后才写入，但中途失败时一个原本有内容的交换型/持久向量库仍可被留在空状态，这需要单独的事务化重建设计。
+- **状态**：代码、定向回归与真实向量服务启动/检索验证完成。
+
+---
+
+## 49. Worker 逻辑超时不等于执行停止，跨请求可能积累残留工作
+
+- **发现**：2026-09-07，多智能体审查第 2 项。Timer 将任务标为 TIMED_OUT，但同进程工具、模型重试或 MCP 后台协程可能仍在运行；`shutdown(wait=True)` 随后继续等待。交叉检查还发现，工具进程回收失败若只转换为普通工具错误，会使已返回的 Worker Future 被误判为资源已释放。
+- **根因**：各层只有独立的局部超时；取消信号没有贯穿阻塞边界，任务结果状态与执行资源状态混用。异步模型流还会在等待下一块时越过 deadline，并可能在取消分支遗漏已经收到的 usage。
+- **修复**：统一 `ExecutionControl` 的绝对 monotonic deadline 和取消事件，贯穿 Worker 初始化、ReAct 同步/流式执行、模型重试、MCP 排队和调用、RAG 阶段与检索锁。可隔离本地工具使用已有 spawn 子进程；MCP 精确取消单个调用并等实际清理。新增 execution_state/cancel_requested_at/stopped_at，真实执行结束且受管进程确认回收后才归还名额。回收失败保留进程句柄和容量，可再次清理。服务端共享 Worker 容量跨请求保留占用，关闭过程有界返回未停止任务。已知模型 usage 在超时/取消后仍结算，响应通过 usage_complete 表达不完整统计。
+- **回归测试**：[tests/test_multi_agent_execution.py](tests/test_multi_agent_execution.py)、[tests/test_execution_control.py](tests/test_execution_control.py)、[tests/test_mcp_execution_control.py](tests/test_mcp_execution_control.py)、[tests/test_rag_execution_control.py](tests/test_rag_execution_control.py) 覆盖实际进程回收、清理失败保留容量、排队/运行取消、晚到结果、截止时间累计、异步流和计费；原工具隔离与共享预算回归继续执行。
+- **请求结束后的归属**：`app/worker_cleanup.py` 在 HTTP 生命周期结束后继续持有尚未完成清理的调度器，单一后台清理线程重试有界回收、完成后释放引用并在空闲时退出。`tests/test_worker_cleanup.py` 覆盖资源引用保留、单线程重试和正常关闭不启动后台线程。
+- **限制**：不能安全强杀任意 Python 线程或拒绝取消的协程；自定义适配器必须遵守协议，需要强制停止的工具应使用进程隔离。停止本地 MCP 调用不保证远端工作停止，也不撤销外部副作用。操作系统调度与资源清理可能超过逻辑截止时刻，未确认回收时必须保持 stopping。
+
+## 50. 委派没有明确输出约束，Worker 执行成功会被当成交付合格
+
+- **发现**：同次审查第 6 项。`spawn_subagent(role, task)` 只能传自然语言任务，现有结构化结果封装了执行状态，但没有约定输出格式或检查所需字段。
+- **根因**：执行是否结束和输出是否满足接口要求没有分开；Leader 只能从自由文本中猜测结果结构。
+- **修复**：增加可选契约，支持输出说明、text/JSON、有限结构型 JSON Schema、必需能力/工具，以及只收紧的工具、时限和 token 限制。启动前验证请求，完成后做本地确定性格式检查；保留 answer/usage，新增 data/validation/execution_success。格式不合格为 success=false，不自动重跑。限制契约/schema/输出大小与复杂度，拒绝非有限数值和重复 JSON 键。同步和 SSE 接口均暴露验收结果。
+- **回归测试**：[tests/test_multi_agent_contracts.py](tests/test_multi_agent_contracts.py)、[tests/test_server_worker_contracts.py](tests/test_server_worker_contracts.py) 覆盖非法输入、JSON 漏字段/类型错误、复杂 schema 拒绝、权限收紧、验收失败不重跑，以及真实隔离 calculator 经两个接口返回结构化结果。
+- **限制**：格式通过不表示事实正确；自然语言 success_criteria 只列入 unverified_criteria。多个 Worker 结论的证据和冲突检查仍属于后续第 10 项。
+
+## 51. Worker 角色描述没有绑定实际能力，缺少工具时仍可能被派发
+
+- **发现**：同次审查第 7 项。researcher 在 fetch/RAG 都不可用时仍注册为研究角色；选择只依赖角色名称和描述，没有验证任务要求与真实工具清单。
+- **根因**：角色元数据与工厂实际工具缺少对应约束，自动选择也没有明确的无匹配和歧义处理。
+- **修复**：AgentSpec 声明 capabilities、aliases、tool_names、capability_tools、output_formats、enabled，服务端与工厂共享同一份工具清单。显式角色检查硬约束，auto 先过滤能力/权限，再按中英文标签匹配；低分、无候选或难区分时返回可处理原因。运行前再次校验工具并同步 dispatcher，模型强行调用被移除工具也不会执行。实际角色和契约参与原有重复任务检查，选择原因进入日志与结果。
+- **回归测试**：[tests/test_multi_agent_selection.py](tests/test_multi_agent_selection.py)、[tests/test_server_worker_contracts.py](tests/test_server_worker_contracts.py) 覆盖中英文、零分/歧义、缺失/漂移工具、能力依赖被裁掉、显式角色兼容，以及 auto 与显式角色共享重复限制。相关旧测试独立注入 Router/Leader/Worker 假模型，默认配置用例显式构造默认配置，不再依赖用户本地 YAML 恰好未被修改。
+- **限制**：文本匹配是可解释的启发式选择，不保证理解任意任务；网页抓取和网页搜索是不同能力。任务失败后的自动重试与降级仍属于后续第 8 项。
+
+## 52. Markdown 分块丢失列表正文并产生不真实的引用偏移
+
+- **发现**：2026-09-07，扩容医疗知识库前逐块比对原 12 篇文档。58 个父块、59 个子块的字符范围无法还原其文本，合计 117/127 块不匹配；原校验仅检查是否越界，全部漏报。
+- **根因**：规范化删除缩进、空行；句子和表格重拼接后 `.find()` 失败无条件回退章节起点。同级标题使用错误的路径切片，普通编号列表也被当成标题吞掉，任意含管道符的行都会触发表格逻辑。无标点长段无法切开，小尾块合并又未校验上限。
+- **修复**：使用标题栈、携带源范围的段落/表格单元，识别 ATX/Setext 标题、围栏代码和有效表格分隔行；普通块严格匹配 normalized source slice，重组表格明确提供 `source_spans`。普通长段有边界，剂量、禁忌等完整医疗段落及跨空行证据等级不强行拆散。默认 chunker 升到 v2。启动重切块时保留既有文档标题、来源、地区、版本等治理字段，不再覆盖为本地文件默认值。
+- **回归测试**：[tests/test_rag_chunking.py](tests/test_rag_chunking.py) 的 18 项结构/跨度/保护条件测试；[tests/test_rag_startup.py](tests/test_rag_startup.py) 验证版本升级不会覆盖来源元数据。原 12 篇重新入库后为 58 父块 + 59 子块，全部通过源位置校验。
+- **限制**：位置指向 `normalized_content`，不是原始网页字节；表格包围范围不等于重组正文，应使用 `source_spans`。这不是完整 CommonMark 解析器。超长完整医疗段落/表行会保留并发出警告，token 长度为估计值。
+
+## 53. RAG 每次启动重复请求整库文档向量
+
+- **发现**：为 1,000 篇以上语料规划导入时，检查到 SQLite 只持久化原文/分块，Dense 默认向量库在内存，每次 `rebuild()` 都重新向外部 API 提交所有未变化的正文。
+- **根因**：导入与服务启动使用各自新建的 embedding provider，没有共享派生向量缓存；只修复 API 分批上限并不能解决重复调用与费用。
+- **修复**：增加实现现有 `EmbeddingProvider` 协议的 SQLite 文档缓存包装器；端点/模型的非密钥指纹作为 namespace，正文 SHA-256 作为键，校验维度、有限数值和模型身份。按有界批次提交缓存，后续失败仍可复用先前批次。服务和 CLI 使用统一工厂，查询向量仍委托外部 provider。批量导入每 50 篇预热跨文档批次，正式入库在向量成功后发布。
+- **回归测试**：[tests/test_rag_embedding_cache.py](tests/test_rag_embedding_cache.py) 覆盖 1,001 条 warm restart 零文档网络调用、重复文本及顺序、namespace 隔离、部分失败续跑、损坏向量重算和模型/维度异常；[tests/test_medical_corpus.py](tests/test_medical_corpus.py) 验证预热与正式分块 contextual text 一致。
+- **限制**：缓存减少文档 API 调用，不是 ANN 持久索引；启动仍在内存建立检索结构。查询和重排序仍有外部费用。同名模型若供应商内部升级，需主动更换缓存 namespace/路径；多进程同时遇到同一缺失键可能重复请求，未提供跨进程单飞协调。缓存写入失败会让本次导入失败，不会发布未完整索引的文档。
+
+## SMC-1. 草拟运行时拒绝多工具响应，但离线标注允许执行
+
+- **发现**：2026-09-08，SMC 参考采集阶段检查实际 DeepSeek 响应，发现部分轮次一次返回两个工具，即使提示要求每轮一个工具。
+- **根因**：实验草拟线程要求恰好一个工具，否则直接退出；离线预测标注复用串行运行器，会依次执行返回的多个工具，导致标注与部署的草拟策略不一致。
+- **修复**：草拟端按顺序执行多个调用，对每个动作检查白名单、分支状态、队列深度和动作预算。主模型多工具轮仍回退到官方执行，不把已决定的批量动作当成宏跳步。修复后重采全部正式参考数据，旧试跑单独保留。
+- **回归测试**：`tests/test_speculation.py::test_drafter_multi_call_responses_execute_and_commit_in_order` 验证三动作草稿按序接纳、状态不重复变更、少两次主模型调用且 token 账本一致。
+- **限制**：`skipped_actor_calls` 记录宏接纳的未逐一确认动作数；若反事实主模型也会批量调用，它不等于真实少发出的 API 请求数。报告同时提供实际主模型调用数。
+
+## 54. HTML 医疗表格转纯文本会拆散疾病与对应治疗
+
+- **发现**：MedlinePlus 批量导入的准备阶段，交叉审查发现 13 篇资料中的 17 张 HTML 表格被转换为空格和换行。Heart Surgery 的 Arrhythmia 一行在后续切块时断开，Maze surgery 描述失去了同一行的疾病名及表头。
+- **根因**：只对 `tr/td/th` 添加空白不能保留二维关系，后续 Markdown chunker 因无法识别表格而将其当普通长段。
+- **修复**：将表头、各行和单元格结构转为有效 Markdown；单元格内的段落/列表保留在同一物理行，管道符转义，空逻辑列保留。Birth Control 中单个跨全列的分组标题可明确映射；复杂跨度、嵌套表和列数异常明确拒绝主题。修复后重新生成全部 1,016 篇文档及校验清单，才开始正式入库。
+- **回归测试**：[tests/test_medical_corpus.py](tests/test_medical_corpus.py) 验证 Arrhythmia、pacemaker、Maze 同属一条带表头的子块，并覆盖空表头、分组 colspan 和复杂跨度拒绝。数据规模按独立主题 ID 统计，不按表行或 chunk 充数。
+- **限制**：转换器只支持可明确映射的表结构，不能可靠解释的文档需单独审核；结构保留并不表示医疗事实已完成专业复核。
+
+## 55. SSE 执行绕过路由器归一化后的问题
+
+- **发现**：2026-09-08，为前端接入意图识别和 RAG chunk 展示时，对比 POST 与 SSE 的执行入口，发现流式路线展示的改写结果并未用于真实执行。
+- **根因**：POST 向 Leader 传递 plan.task，但 SSE 的 _stream_leader_steps 仍传原始 task。RAG 的初始查询及本轮模型问题因此会因接口不同而不同。
+- **修复**：SSE 与 POST 统一使用 plan.task；routing 事件同时显示原始问题、归一化问题、模型分类与实际执行路线，历史仍保存用户原始输入。首条流程事件在用户消息成功持久化之后发送，保留中途断开不丢问题的保证。
+- **回归测试**：tests/test_process_trace.py 验证两种接口的实际 RAG 查询和模型输入一致、禁用改写、direct 升级及回退路径；tests/test_server_conversation.py 和 tests/test_stream_lifetime.py 继续覆盖首条事件后断开、会话写入失败及准入释放。
+- **限制**：流程诊断有数量和大小上限，只用于展示，不额外调用模型，也不代替事实核验；刷新会话不会恢复历史流程卡片。

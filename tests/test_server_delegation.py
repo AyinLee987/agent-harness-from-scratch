@@ -68,14 +68,9 @@ def test_tools_endpoint_exposes_delegation_without_a_separate_mode(monkeypatch):
 
 def test_existing_stream_endpoint_can_delegate_and_reports_children(monkeypatch):
     leader_llm = _DelegatingLeaderLLM()
-    calls = 0
-
-    def build_llm():
-        nonlocal calls
-        calls += 1
-        return leader_llm if calls == 1 else MockLLM()
-
-    monkeypatch.setattr(server, "_build_llm", build_llm)
+    monkeypatch.setattr(server, "_build_llm", lambda: leader_llm)
+    monkeypatch.setattr(server, "_build_worker_llm", MockLLM)
+    monkeypatch.setattr(server, "_build_fast_llm", MockLLM)
 
     async def collect():
         response = await server.stream("Use an analyst if useful")
@@ -121,14 +116,9 @@ class _FireAndForgetLeaderLLM(MockLLM):
 
 def test_done_event_reports_a_final_status_even_when_the_leader_never_polls_again(monkeypatch):
     leader_llm = _FireAndForgetLeaderLLM()
-    calls = 0
-
-    def build_llm():
-        nonlocal calls
-        calls += 1
-        return leader_llm if calls == 1 else MockLLM()
-
-    monkeypatch.setattr(server, "_build_llm", build_llm)
+    monkeypatch.setattr(server, "_build_llm", lambda: leader_llm)
+    monkeypatch.setattr(server, "_build_worker_llm", MockLLM)
+    monkeypatch.setattr(server, "_build_fast_llm", MockLLM)
 
     async def collect():
         response = await server.stream("Use an analyst if useful")

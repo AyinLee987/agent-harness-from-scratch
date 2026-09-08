@@ -21,12 +21,13 @@ import json
 import logging
 import os
 import sys
+import threading
 import time
 import uuid
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
 from pathlib import Path as _Path
-from typing import Any, AsyncGenerator, List, Optional, Sequence
+from typing import Any, AsyncGenerator, Dict, List, Optional, Sequence, Tuple
 
 # This module lives at <repo root>/app/server.py — one level below the repo
 # root, where the `agent` package lives. Put the repo root on sys.path before
@@ -60,6 +61,7 @@ from agent import (
     AgentRegistry,
     AgentSpec,
     AgentResult,
+    BaseLLM,
     ContextProvider,
     DIRECT_SYSTEM_PROMPT,
     GatewayError,
@@ -91,6 +93,7 @@ from agent import (
     BM25Retriever,
     CitationCounter,
     DenseRetriever,
+    DocumentStatus,
     LLMQueryDecomposer,
     LLMReranker,
     MedicalParentChildChunker,
@@ -118,8 +121,19 @@ from agent import (
     tool,
 )
 from agent.async_utils import run_in_thread
+from agent.skills import (
+    FileSkillRepository,
+    SkillContextProvider,
+    SkillRepository,
+    SkillSelectionError,
+    SkillToolExecution,
+    create_skill_tools,
+    resolve_skill_selection,
+)
+from agent.tool_execution import BoundedToolExecution
 from agent.trigger.events import (
     ERROR,
+    RAG_COMPLETED,
     REFLECTION,
     RUN_COMPLETED,
     SUSPENDED,
@@ -131,6 +145,7 @@ from agent.trigger.events import (
 from agent.trigger.react_loop import SUSPENDED_STOP_REASON
 from app.config import load_agent_config, retry_policy
 from app.streaming import OwnedStreamingResponse, StreamLifetime
+from app.worker_cleanup import close_worker_runtime
 
 configure_logging()
 logger = get_logger("server")
@@ -140,6 +155,12 @@ logger = get_logger("server")
 # and app/config.py. Loaded once at import time; edit the YAML and restart
 # to pick up changes. AGENT_CONFIG_PATH points at a different file.
 CONFIG = load_agent_config()
+
+# Keep cancelled executions charged across request-scoped orchestrators until
+# they really stop, including when HTTP admission control is disabled.
+WORKER_CAPACITY = threading.BoundedSemaphore(
+    max(1, CONFIG.gateway.max_concurrency) * CONFIG.run_budget.max_subagents
+)
 
 # Deadline/retry policy for every provider call this process makes -- see
 # config/agent.yaml's `retry:` section and agent/retry.py for why the SDK
@@ -295,7 +316,10 @@ MCP_MANAGER = None
 RAG_REPOSITORY = None
 RAG_PIPELINE = None
 RAG_INGESTION = None
+RAG_EMBEDDINGS = None
 MEMORY_MANAGER: Optional[MemoryManager] = None
+SKILL_REPOSITORY: Optional[SkillRepository] = None
+_SKILL_TOOL_NAMES = ("read_skill", "read_skill_resource")
 # There's no auth/user system in this server -- every request is a single
 # local deployment, distinguished only by its (optional) conversation_id.
 # So long-term memory uses one fixed namespace/subject for everyone: a
@@ -388,6 +412,12 @@ def _build_llm():
     return _llm_for(CONFIG.models.react)
 
 
+def _build_worker_llm() -> BaseLLM:
+    """A separate injection point; Workers use the configured ReAct model."""
+
+    return _build_llm()
+
+
 def _build_fast_llm():
     """The cheap tier (``models.fast``) for short, structured, verifiable calls.
 
@@ -455,6 +485,34 @@ def _enabled(name: str) -> bool:
     return os.getenv(name, "0").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _start_skills() -> None:
+    """Freeze an operator-managed local catalog only when explicitly enabled."""
+
+    global SKILL_REPOSITORY
+    SKILL_REPOSITORY = None
+    if not _enabled("ENABLE_SKILLS"):
+        return
+    root = _Path(os.getenv("SKILL_ROOT", "skills"))
+    if not root.is_absolute():
+        root = _REPO_ROOT / root
+    repository = FileSkillRepository(
+        root, max_skills=64, max_skill_bytes=32768,
+        max_resource_bytes=65536, max_package_bytes=1048576,
+    )
+    SkillContextProvider(
+        repository, max_selected=CONFIG.skills.max_selected,
+        max_catalog_chars=CONFIG.skills.max_catalog_chars,
+        max_active_chars=CONFIG.skills.max_active_chars,
+        max_resource_reads=CONFIG.skills.max_resource_reads,
+        max_resource_chars=CONFIG.skills.max_resource_chars,
+    )
+    SKILL_REPOSITORY = repository
+    log_event(
+        logger, logging.INFO, "skills.catalog.loaded",
+        skill_count=len(SKILL_REPOSITORY.list_skills()),
+    )
+
+
 def _fetch_server_args(base_args: List[str]) -> List[str]:
     """Append ``--ignore-robots-txt`` when explicitly opted in.
 
@@ -475,37 +533,57 @@ def _fetch_server_args(base_args: List[str]) -> List[str]:
 
 def _start_rag():
     """Build the governed RAG runtime and ingest configured text sources."""
-    global RAG_REPOSITORY, RAG_PIPELINE, RAG_INGESTION
+    global RAG_REPOSITORY, RAG_PIPELINE, RAG_INGESTION, RAG_EMBEDDINGS
     if not _enabled("ENABLE_RAG"):
         return
     model = os.getenv("RAG_EMBEDDING_MODEL") or os.getenv("OPENAI_EMBED_MODEL")
     if not model:
         raise RuntimeError("ENABLE_RAG=1 requires RAG_EMBEDDING_MODEL.")
-    api_key = os.getenv("RAG_EMBEDDING_API_KEY") or os.getenv("OPENAI_API_KEY")
-    base_url = os.getenv("RAG_EMBEDDING_BASE_URL") or os.getenv("OPENAI_BASE_URL")
+    from app.rag_ingest import build_rag_embeddings
     repository_path = _Path(os.getenv("RAG_DB_PATH", "data/rag.sqlite"))
     repository_path.parent.mkdir(parents=True, exist_ok=True)
     repository = SQLiteRAGRepository(repository_path)
     bm25 = BM25Retriever(repository)
-    dense = DenseRetriever(repository, OpenAICompatibleEmbeddingProvider(
-        model=model, api_key=api_key, base_url=base_url, provider_name="rag",
-    ))
+    # Keep handles available to lifespan cleanup even if rebuilding fails.
+    RAG_REPOSITORY = repository
+    RAG_EMBEDDINGS = build_rag_embeddings()
+    dense = DenseRetriever(repository, RAG_EMBEDDINGS)
     bm25.rebuild()
     dense.rebuild()
     ingestion = RAGIngestionService(
         repository, MedicalParentChildChunker(), [bm25, dense]
     )
     source_dir = _Path(os.getenv("RAG_SOURCE_DIR", "data/rag_sources"))
+    existing = {doc.logical_id: doc for doc in repository.list_documents(DocumentStatus.ACTIVE)}
     if source_dir.exists():
         for path in sorted(source_dir.rglob("*")):
             if path.is_file() and path.suffix.lower() in {".md", ".txt"}:
-                ingestion.ingest_text(
-                    logical_id=path.relative_to(source_dir).as_posix(),
+                logical_id = path.relative_to(source_dir).as_posix()
+                previous = existing.get(logical_id)
+                # A chunker upgrade must not replace governed provenance
+                # with a local filename and the default CN jurisdiction.
+                provenance = dict(
+                    title=previous.title,
+                    source_url=previous.source_url,
+                    publisher=previous.publisher,
+                    jurisdiction=previous.jurisdiction,
+                    document_type=previous.document_type,
+                    language=previous.language,
+                    version=previous.version,
+                    metadata=previous.metadata,
+                    published_at=previous.published_at,
+                    effective_at=previous.effective_at,
+                    reviewed_at=previous.reviewed_at,
+                ) if previous else dict(
                     title=path.stem,
-                    content=path.read_text(encoding="utf-8"),
                     source_url=path.resolve().as_uri(),
                     publisher=os.getenv("RAG_DEFAULT_PUBLISHER", "local-corpus"),
                     jurisdiction=os.getenv("RAG_DEFAULT_JURISDICTION", "CN"),
+                )
+                ingestion.ingest_text(
+                    logical_id=logical_id,
+                    content=path.read_text(encoding="utf-8"),
+                    **provenance,
                 )
     # Opt-in: classifies each question (single_hop/parallel/sequential) and
     # retrieves independent sub-questions separately before merging -- see
@@ -521,13 +599,16 @@ def _start_rag():
     # both plain RRF fusion and HeuristicReranker on every metric,
     # significantly on Recall@5/10 and nDCG@5/10 -- not on MRR. Off by
     # default because of that latency, not because it measures worse.
-    reranker = LLMReranker(_build_fast_llm()) if _enabled("ENABLE_LLM_RERANKER") else None
+    reranker = LLMReranker(
+        _build_fast_llm(),
+        max_passage_chars=int(os.getenv("RAG_RERANK_MAX_PASSAGE_CHARS", "2000")),
+    ) if _enabled("ENABLE_LLM_RERANKER") else None
     RAG_REPOSITORY = repository
     RAG_PIPELINE = RAGPipeline(repository, bm25, dense, reranker=reranker, decomposer=decomposer)
     RAG_INGESTION = ingestion
     log_event(
         logger, logging.INFO, "rag.started",
-        document_count=len(repository.list_documents()),
+        document_count=len(repository.list_documents(DocumentStatus.ACTIVE)),
         query_decomposition_enabled=decomposer is not None,
         llm_reranker_enabled=reranker is not None,
     )
@@ -585,7 +666,13 @@ def _start_memory():
 LEADER_SYSTEM_PROMPT = (
     "You are the Leader. Solve ordinary tasks directly with the normal tools. "
     "When a task is genuinely separable or benefits from specialist work, use "
-    "spawn_subagent with the researcher or analyst role. Start independent "
+    "spawn_subagent with an explicit role or role='auto'. Include a contract "
+    "with required_capabilities/required_tools and expected_output; request "
+    "JSON with output_schema when a structured result is needed. The available "
+    "roles and their actual tools are listed in the spawn_subagent tool. If "
+    "selection reports no_match or ambiguous, clarify the requirements or "
+    "choose an eligible role explicitly. A result's validation checks its "
+    "format, not its factual correctness. Start independent "
     "subtasks before calling wait_subagents so they can run in parallel. Read "
     "the Worker results, recover from child failures when possible, and return "
     "one coherent final answer. Do not delegate simple tasks unnecessarily. "
@@ -610,10 +697,13 @@ def _tool_selector():
 
     if not CONFIG.tool_router.enabled:
         return None
+    pinned = list(CONFIG.tool_router.pinned)
+    if SKILL_REPOSITORY is not None:
+        pinned = list(dict.fromkeys([*pinned, *_SKILL_TOOL_NAMES]))
     return LexicalToolSelector(
         top_k=CONFIG.tool_router.top_k,
         min_tools=CONFIG.tool_router.min_tools,
-        pinned=CONFIG.tool_router.pinned,
+        pinned=pinned,
     )
 
 
@@ -626,6 +716,7 @@ def _build_leader_runtime(
     max_steps: Optional[int] = None,
     extra_context_providers: Optional[Sequence[ContextProvider]] = None,
     attach_rag: bool = True,
+    skill_names: Optional[Sequence[str]] = None,
 ):
     """Create a request-scoped Leader whose delegation ability is a tool set.
 
@@ -648,25 +739,61 @@ def _build_leader_runtime(
     leader_max_steps = CONFIG.leader.max_steps if max_steps is None else max_steps
     worker_max_steps = CONFIG.worker.max_steps if max_steps is None else max_steps
 
+    skill_provider = None
+    if SKILL_REPOSITORY is not None:
+        skill_provider = SkillContextProvider(
+            SKILL_REPOSITORY, selected=skill_names or (),
+            max_selected=CONFIG.skills.max_selected,
+            max_catalog_chars=CONFIG.skills.max_catalog_chars,
+            max_active_chars=CONFIG.skills.max_active_chars,
+            max_resource_reads=CONFIG.skills.max_resource_reads,
+            max_resource_chars=CONFIG.skills.max_resource_chars,
+        )
+
     workers = AgentRegistry()
+    research_base_tools = _copy_tools("fetch__fetch")
+    analyst_base_tools = _copy_tools("calculator", "datetime")
+    worker_rag = RAG_PIPELINE
+    research_names = research_base_tools.names()
+    research_capabilities: List[str] = []
+    research_aliases: List[str] = []
+    if "fetch__fetch" in research_names:
+        research_capabilities.append("web_fetch")
+        research_aliases.extend(["fetch", "web page", "url", "网页", "抓取", "网址"])
+    if worker_rag is not None:
+        research_names.append("medical_evidence_search")
+        research_capabilities.append("medical_evidence")
+        research_aliases.extend(["medical evidence", "rag", "医学", "证据", "文献", "检索"])
+    analyst_names = analyst_base_tools.names()
+    analyst_capabilities = ["analysis"]
+    analyst_aliases = ["analysis", "analyze", "compare", "分析", "比较"]
+    if "calculator" in analyst_names:
+        analyst_capabilities.append("calculation")
+        analyst_aliases.extend(["calculate", "arithmetic", "计算", "加减乘除", "毛利率"])
+    if "datetime" in analyst_names:
+        analyst_capabilities.append("datetime")
+        analyst_aliases.extend(["date", "time", "日期", "时间"])
 
     def build_researcher() -> ReActAgent:
-        names = []
-        if "fetch__fetch" in REGISTRY:
-            names.append("fetch__fetch")
-        worker_tools = _copy_tools(*names)
-        if RAG_PIPELINE:
+        worker_tools = ToolRegistry([
+            research_base_tools.get(name) for name in research_base_tools.names()
+        ])
+        if worker_rag is not None:
             # Own counter, scoped to this worker instance: a researcher's
             # medical_evidence_search calls stay inside its own private
             # trajectory (only its final text report reaches the Leader),
             # so they never share a message list -- and thus never share a
             # citation-numbering space -- with the Leader's own citations.
             worker_tools.register(create_rag_search_tool(
-                RAG_PIPELINE, citation_counter=CitationCounter(),
+                worker_rag, citation_counter=CitationCounter(),
             ))
         return ReActAgent(
-            llm=_build_llm(),
+            llm=_build_worker_llm(),
             tools=worker_tools,
+            tool_execution=BoundedToolExecution(
+                CONFIG.run_budget.subagent_timeout_seconds,
+                bounded_tools=research_names,
+            ),
             system_prompt=(
                 "You are a research Worker. Investigate only the delegated task, "
                 "use available source tools when useful, and return a concise "
@@ -688,8 +815,14 @@ def _build_leader_runtime(
 
     def build_analyst() -> ReActAgent:
         return ReActAgent(
-            llm=_build_llm(),
-            tools=_copy_tools("calculator", "datetime"),
+            llm=_build_worker_llm(),
+            tools=ToolRegistry([
+                analyst_base_tools.get(name) for name in analyst_names
+            ]),
+            tool_execution=BoundedToolExecution(
+                CONFIG.run_budget.subagent_timeout_seconds,
+                process_safe_tools=analyst_names,
+            ),
             system_prompt=(
                 "You are an analysis Worker. Solve only the delegated task, "
                 "return a focused report, and do not delegate further."
@@ -704,11 +837,32 @@ def _build_leader_runtime(
         )
 
     workers.register(
-        AgentSpec("researcher", "Researches web pages and source material."),
+        AgentSpec(
+            "researcher", "Researches source material using its listed tools.",
+            capabilities=research_capabilities,
+            capability_tools={
+                name: ["fetch__fetch" if name == "web_fetch" else "medical_evidence_search"]
+                for name in research_capabilities
+            },
+            aliases=research_aliases,
+            tool_names=research_names,
+            enabled=bool(research_names),
+        ),
         build_researcher,
     )
     workers.register(
-        AgentSpec("analyst", "Performs focused analysis and calculations."),
+        AgentSpec(
+            "analyst", "Performs focused analysis using its listed tools.",
+            capabilities=analyst_capabilities,
+            capability_tools={
+                name: ([] if name == "analysis" else [
+                    "calculator" if name == "calculation" else "datetime"
+                ])
+                for name in analyst_capabilities
+            },
+            aliases=analyst_aliases,
+            tool_names=analyst_names,
+        ),
         build_analyst,
     )
     orchestrator = MultiAgentOrchestrator(
@@ -724,6 +878,7 @@ def _build_leader_runtime(
                 else CONFIG.run_budget.max_total_tokens
             ),
         ),
+        capacity=WORKER_CAPACITY,
     )
     leader_registry = ToolRegistry(
         [REGISTRY.get(name) for name in REGISTRY.names() if REGISTRY.get(name)]
@@ -741,8 +896,12 @@ def _build_leader_runtime(
             namespace=MEMORY_NAMESPACE, subject_id=MEMORY_SUBJECT_ID,
         ))
     leader_registry.register_many(orchestrator.leader_tools())
+    if skill_provider is not None:
+        leader_registry.register_many(create_skill_tools(skill_provider))
     leader_registry = _register_job_tools(leader_registry)
     context_providers: List[ContextProvider] = []
+    if skill_provider is not None:
+        context_providers.append(skill_provider)
     if RAG_PIPELINE and attach_rag:
         context_providers.append(RAGContextProvider(
             RAG_PIPELINE, citation_counter=leader_citation_counter,
@@ -751,6 +910,7 @@ def _build_leader_runtime(
     leader = ReActAgent(
         llm=_build_llm(),
         tools=leader_registry,
+        tool_execution=SkillToolExecution() if skill_provider is not None else None,
         system_prompt=LEADER_SYSTEM_PROMPT,
         output_guard=OUTPUT_GUARD,
         max_steps=leader_max_steps,
@@ -784,24 +944,53 @@ def _plan_run(task: str) -> RunPlan:
     different one.
     """
 
-    if not CONFIG.router.enabled:
-        return RunPlan(
-            route=Route.REACT,
-            task=task,
-            original_task=task,
-            needs_retrieval=True,
-            reasoning="router disabled",
-        )
+    plan = RunPlan(
+        route=Route.REACT, task=task, original_task=task,
+        needs_retrieval=True, reasoning="router disabled", routing_source="disabled",
+    )
+    try:
+        # An unknown explicit request is already invalid locally; do not
+        # spend a model call before reporting that configuration mismatch.
+        plan = resolve_skill_selection(plan, SKILL_REPOSITORY, CONFIG.skills.max_selected)
+    except SkillSelectionError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if CONFIG.router.enabled:
+        plan = LLMQueryRouter(
+            _build_fast_llm(), domain_hint=RAG_DOMAIN_HINT if RAG_PIPELINE else "",
+            skill_catalog=SKILL_REPOSITORY.list_skills() if SKILL_REPOSITORY is not None else (),
+            max_skills=CONFIG.skills.max_selected,
+            max_catalog_chars=CONFIG.skills.max_catalog_chars,
+        ).route(task)
+        if not CONFIG.router.use_rewrite:
+            # Explicit skill names are resolved against original_task below,
+            # never against a rewrite that might have dropped the mention.
+            plan = replace(plan, task=plan.original_task)
+    try:
+        return resolve_skill_selection(plan, SKILL_REPOSITORY, CONFIG.skills.max_selected)
+    except SkillSelectionError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
-    plan = LLMQueryRouter(
-        _build_fast_llm(), domain_hint=RAG_DOMAIN_HINT if RAG_PIPELINE else ""
-    ).route(task)
-    if not CONFIG.router.use_rewrite:
-        # Classification is the cheap, checkable half; rewriting is the half
-        # that can silently drop something the user actually typed. They are
-        # separately switchable so the first can ship without the second.
-        plan = replace(plan, task=plan.original_task)
-    return plan
+
+def _routing_payload(plan: RunPlan, *, phase: str = "planned") -> Dict[str, Any]:
+    """Describe the actual execution plan, without another classifier call."""
+    execution_route = plan.route.value
+    if phase == "escalated" or (plan.route is Route.DIRECT and not CONFIG.router.act_on_direct):
+        execution_route = Route.REACT.value
+    return {
+        "route": plan.route.value,
+        "classified_route": plan.classified_route.value if plan.classified_route is not None else None,
+        "execution_route": execution_route,
+        "routing_source": plan.routing_source,
+        "router_enabled": CONFIG.router.enabled,
+        "original_task": plan.original_task[:16384],
+        "normalized_task": plan.task[:16384],
+        "rewritten": plan.rewritten,
+        "needs_retrieval": plan.needs_retrieval,
+        "reasoning": plan.reasoning[:2000],
+        "skill_names": list(plan.skill_names),
+        "phase": phase,
+        "text_truncated": len(plan.original_task) > 16384 or len(plan.task) > 16384 or len(plan.reasoning) > 2000,
+    }
 
 
 def _run_direct(plan: RunPlan) -> Optional[MultiAgentRunResult]:
@@ -861,6 +1050,8 @@ def _start_jobs():
 
     if not CONFIG.jobs.enabled:
         return None, InMemoryCheckpointStore()
+    if any(name in CONFIG.jobs.long_running for name in _SKILL_TOOL_NAMES):
+        raise ValueError("Skill reading tools cannot be configured as long-running jobs.")
     runner = JobRunner(
         store=SQLiteJobStore(os.getenv("JOBS_DB_PATH", "data/jobs.sqlite")),
         budget=JobBudget(
@@ -904,6 +1095,8 @@ def _register_job_tools(registry: ToolRegistry) -> ToolRegistry:
 
     if JOB_RUNNER is None:
         return registry
+    if any(name in CONFIG.jobs.long_running and name in registry for name in _SKILL_TOOL_NAMES):
+        raise ValueError("Skill reading tools cannot be configured as long-running jobs.")
 
     wrapped: List[Any] = []
     for name in registry.names():
@@ -927,9 +1120,10 @@ async def lifespan(_app: FastAPI):
     """Connect explicitly enabled MCP servers and close them on shutdown."""
 
     global MCP_MANAGER, RAG_REPOSITORY, RAG_PIPELINE, RAG_INGESTION, MEMORY_MANAGER, SESSION_STORE
-    global JOB_RUNNER, CHECKPOINT_STORE
+    global JOB_RUNNER, CHECKPOINT_STORE, RAG_EMBEDDINGS, SKILL_REPOSITORY
     manager = None
     try:
+        await asyncio.to_thread(_start_skills)
         await asyncio.to_thread(_start_rag)
         await asyncio.to_thread(_start_memory)
         SESSION_STORE = await asyncio.to_thread(_start_session_store)
@@ -958,6 +1152,7 @@ async def lifespan(_app: FastAPI):
             MCP_MANAGER = manager
         yield
     finally:
+        SKILL_REPOSITORY = None
         if JOB_RUNNER is not None:
             # Jobs still running are cancelled rather than waited on: an
             # in-flight half-hour job would otherwise block shutdown for
@@ -970,6 +1165,9 @@ async def lifespan(_app: FastAPI):
         MCP_MANAGER = None
         if RAG_REPOSITORY is not None:
             await asyncio.to_thread(RAG_REPOSITORY.close)
+        if RAG_EMBEDDINGS is not None:
+            await asyncio.to_thread(RAG_EMBEDDINGS.close)
+        RAG_EMBEDDINGS = None
         RAG_REPOSITORY = None
         RAG_PIPELINE = None
         RAG_INGESTION = None
@@ -1049,6 +1247,12 @@ class RunResponse(BaseModel):
     tokens: int
     stop_reason: str
     trajectory: list[dict[str, Any]]
+    routing: Optional[Dict[str, Any]] = None
+    rag_results: List[Dict[str, Any]] = Field(default_factory=list)
+    rag_trace_truncated: bool = False
+    root_run_id: Optional[str] = None
+    subagents: List[dict[str, Any]] = Field(default_factory=list)
+    usage_complete: bool = True
     conversation_id: Optional[str] = Field(
         default=None,
         description="Echoes the conversation this run belongs to; pass it "
@@ -1057,10 +1261,14 @@ class RunResponse(BaseModel):
     )
     run_id: Optional[str] = Field(
         default=None,
-        description="Set only when stop_reason is 'suspended_on_jobs'. The "
-        "run is waiting on long-running work; POST /api/runs/{run_id}/resume "
-        "to continue it once the jobs finish.",
+        description="Identifies a suspended run or a preserved checkpoint after "
+        "a retryable preparation failure. POST /api/runs/{run_id}/resume once "
+        "the pending jobs or required configuration are ready.",
     )
+    resume_available: bool = Field(
+        default=False, description="A checkpoint remains available for a later resume attempt.",
+    )
+    resume_message: Optional[str] = None
     pending_job_ids: list[str] = Field(
         default_factory=list,
         description="Jobs the suspended run is waiting on. Poll them with "
@@ -1074,6 +1282,9 @@ class RunResponse(BaseModel):
         *,
         conversation_id: Optional[str] = None,
         run_id: Optional[str] = None,
+        subagents: Optional[List[dict[str, Any]]] = None,
+        resume_message: Optional[str] = None,
+        routing: Optional[Dict[str, Any]] = None,
     ) -> "RunResponse":
         return cls(
             answer=r.answer,
@@ -1082,10 +1293,43 @@ class RunResponse(BaseModel):
             tokens=r.tokens,
             stop_reason=r.stop_reason,
             trajectory=r.trajectory,
+            routing=routing,
+            rag_results=list(getattr(r, "rag_results", [])),
+            rag_trace_truncated=getattr(r, "rag_trace_truncated", False),
+            root_run_id=getattr(r, "root_run_id", None),
+            usage_complete=getattr(
+                r, "usage_complete", (getattr(r, "token_budget", None) or {}).get("usage_complete", True),
+            ),
+            subagents=(subagents if subagents is not None else [
+                item.to_dict(include_trajectory=True)
+                for item in getattr(r, "subagents", [])
+            ]),
             conversation_id=conversation_id,
             run_id=run_id,
+            resume_available=run_id is not None,
+            resume_message=resume_message,
             pending_job_ids=list(getattr(r, "pending_job_ids", []) or []),
         )
+
+
+def _worker_result_snapshot(
+    orchestrator: MultiAgentOrchestrator, result: MultiAgentRunResult,
+) -> Tuple[MultiAgentRunResult, List[Dict[str, Any]]]:
+    """Include usage that became known while request cleanup was running."""
+
+    usage_complete = orchestrator.usage_complete(result.root_run_id)
+    accounting = orchestrator.token_budget_for_run(result.root_run_id)
+    children = orchestrator.results_for_run(result.root_run_id)
+    result = replace(
+        result, subagents=children, token_budget=accounting,
+        usage_complete=usage_complete,
+        tokens=(accounting["total_tokens"] if accounting is not None else
+                result.tokens - sum(child.tokens for child in result.subagents)
+                + sum(child.tokens for child in children)),
+    )
+    return result, orchestrator.result_payloads_for_run(
+        result.root_run_id, include_trajectory=True,
+    )
 
 
 # -- Endpoints -------------------------------------------------------------
@@ -1188,7 +1432,7 @@ async def list_tools():
     try:
         return {"tools": leader.tools.schemas()}
     finally:
-        orchestrator.close()
+        close_worker_runtime(orchestrator)
 
 
 @app.get("/api/memory")
@@ -1253,20 +1497,27 @@ async def run(req: RunRequest):
         # than in the coroutine keeps the event loop free.
         with _admission():
             plan = _plan_run(req.task)
+            routing = _routing_payload(plan)
             if plan.route is Route.DIRECT and CONFIG.router.act_on_direct:
                 direct = _run_direct(plan)
                 if direct is not None:
-                    return direct
+                    return direct, [], routing
+                routing = _routing_payload(plan, phase="escalated")
             orchestrator, leader = _build_leader_runtime(
                 req.max_steps,
                 extra_context_providers=extra_providers,
                 attach_rag=plan.needs_retrieval,
+                skill_names=plan.skill_names,
             )
-            with orchestrator:
-                return orchestrator.run_leader(leader, plan.task)
+            try:
+                result = orchestrator.run_leader(leader, plan.task)
+            finally:
+                close_worker_runtime(orchestrator)
+            result, subagents = _worker_result_snapshot(orchestrator, result)
+            return result, subagents, routing
 
     try:
-        result = await asyncio.to_thread(execute)
+        result, subagents, routing = await asyncio.to_thread(execute)
     except GatewayError as exc:
         raise _gateway_http_error(exc) from exc
 
@@ -1278,12 +1529,15 @@ async def run(req: RunRequest):
             _save_checkpoint, req.task, result, req.conversation_id
         )
         return RunResponse.from_result(
-            result, conversation_id=req.conversation_id, run_id=run_id
+            result, conversation_id=req.conversation_id, run_id=run_id,
+            subagents=subagents, routing=routing,
         )
 
     if session_provider is not None:
         await asyncio.to_thread(session_provider.record_turn, req.task, result.answer)
-    return RunResponse.from_result(result, conversation_id=req.conversation_id)
+    return RunResponse.from_result(
+        result, conversation_id=req.conversation_id, subagents=subagents, routing=routing,
+    )
 
 
 def _save_checkpoint(
@@ -1388,11 +1642,30 @@ async def resume_run(run_id: str):
         try:
             with _admission():
                 orchestrator, leader = _build_leader_runtime()
-                with orchestrator:
+                try:
                     execution_started = True
                     result = orchestrator.run_leader(
                         leader, stored.task, resume_from=stored.checkpoint
                     )
+                finally:
+                    close_worker_runtime(orchestrator)
+                result, subagents = _worker_result_snapshot(orchestrator, result)
+
+            if result.stop_reason == "context_integrity" and getattr(result, "preparation_failed", False):
+                # Preparation stopped before execution. Keep the original
+                # snapshot, not the failed attempt's context, so restoring
+                # its matching deployment can safely retry this same run.
+                if not checkpoint_store.release_claim(run_id, owner_id, stored.revision):
+                    raise RuntimeError("Lost checkpoint ownership while preserving a preparation failure.")
+                return RunResponse.from_result(
+                    result, conversation_id=stored.conversation_id, run_id=run_id,
+                    subagents=subagents,
+                    resume_message=(
+                        "The required context could not be restored before execution. "
+                        "The original checkpoint is preserved. Restore the matching "
+                        "Skill/provider configuration, then retry this run's resume endpoint."
+                    ),
+                )
 
             if result.stop_reason == SUSPENDED_STOP_REASON:
                 stored.checkpoint = result.checkpoint or {}
@@ -1402,7 +1675,8 @@ async def resume_run(run_id: str):
                 ):
                     raise RuntimeError("Lost checkpoint ownership while suspending.")
                 return RunResponse.from_result(
-                    result, conversation_id=stored.conversation_id, run_id=run_id
+                    result, conversation_id=stored.conversation_id, run_id=run_id,
+                    subagents=subagents,
                 )
 
             if not checkpoint_store.complete_claim(run_id, owner_id, stored.revision):
@@ -1416,7 +1690,9 @@ async def resume_run(run_id: str):
                     summarize_beyond=CONFIG.session.summarize_beyond,
                 )
                 provider.record_turn(stored.task, result.answer)
-            return RunResponse.from_result(result, conversation_id=stored.conversation_id)
+            return RunResponse.from_result(
+                result, conversation_id=stored.conversation_id, subagents=subagents,
+            )
         except BaseException:
             if not execution_started:
                 checkpoint_store.release_claim(run_id, owner_id, stored.revision)
@@ -1521,8 +1797,9 @@ async def stream(
         orchestrator, agent = _build_leader_runtime(
             extra_context_providers=[session_provider] if session_provider else None,
             attach_rag=plan.needs_retrieval,
+            skill_names=plan.skill_names,
         )
-        lifetime.add_cleanup(orchestrator.close)
+        lifetime.add_cleanup(lambda: close_worker_runtime(orchestrator))
         leader_registry = agent.tools
     except GatewayError as exc:
         await lifetime.aclose()
@@ -1553,6 +1830,7 @@ async def stream(
         try:
             if session_provider is not None:
                 await run_in_thread(session_provider.record_user_message, task)
+            yield _sse("routing", _routing_payload(plan))
             if take_direct:
                 # Buffered rather than streamed through, deliberately: a
                 # direct answer that turns out to need tools escalates into
@@ -1594,6 +1872,7 @@ async def stream(
                             session_provider.record_assistant_message, final_answer
                         )
                     return
+                yield _sse("routing", _routing_payload(plan, phase="escalated"))
 
             with orchestrator.leader_scope() as root_run_id:
                 stream_started = time.perf_counter()
@@ -1612,7 +1891,7 @@ async def stream(
                     "conversation_id": conversation_id,
                 })
 
-                async for name, data in _stream_leader_steps(task=task, agent=agent):
+                async for name, data in _stream_leader_steps(task=plan.task, agent=agent):
                     if name == "__stop__":
                         stop_reason = data["stop_reason"]
                         steps, tokens = data["steps"], data["tokens"]
@@ -1673,18 +1952,23 @@ async def stream(
             # ("pending") -- without one here to overwrite it, that card
             # would look stuck on "pending" forever despite success/answer
             # already reflecting the real outcome.
+            usage_complete = orchestrator.usage_complete(root_run_id)
             subagents = orchestrator.result_payloads_for_run(
                 root_run_id, include_trajectory=True
             )
+            accounting = orchestrator.token_budget_for_run(root_run_id)
             yield _sse("done", {
                 "steps": steps,
-                "tokens": tokens + sum(item["tokens"] for item in subagents),
+                "tokens": (accounting["total_tokens"] if accounting is not None else
+                           tokens + sum(item["tokens"] for item in subagents)),
+                "usage_complete": usage_complete,
                 "success": stop_reason == "finished",
                 "stop_reason": stop_reason,
                 "root_run_id": root_run_id,
                 "run_id": suspended_run_id,
                 "subagents": subagents,
                 "conversation_id": conversation_id,
+                "rag_trace_truncated": getattr(result, "rag_trace_truncated", False),
             })
         finally:
             await lifetime.aclose()
@@ -1782,6 +2066,9 @@ async def _stream_leader_steps(*, task, agent):
         if kind == THINK_STARTED:
             yield "think_start", {"step": data["step"]}
 
+        elif kind == RAG_COMPLETED:
+            yield "rag_result", data
+
         elif kind == TEXT:
             yield "text", data
 
@@ -1861,7 +2148,7 @@ def _stop_reason_message(data: dict, agent) -> str:
 # -- helpers ---------------------------------------------------------------
 def _sse(event: str, data: dict) -> str:
     """Format a dict as an SSE message."""
-    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=event in ('routing', 'rag_result'))}\n\n"
 
 
 # ---------------------------------------------------------------------------

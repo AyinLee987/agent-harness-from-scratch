@@ -53,6 +53,7 @@ async def _collect(task: str) -> str:
 def test_a_failed_tool_call_forces_a_tool_less_reflection_turn(monkeypatch):
     llm = _FailsOnceThenAnswersLLM()
     monkeypatch.setattr(server, "_build_llm", lambda: llm)
+    monkeypatch.setattr(server, "_build_fast_llm", MockLLM)
 
     rendered = asyncio.run(_collect("call a tool that does not exist"))
 
@@ -68,6 +69,7 @@ def test_a_failed_tool_call_forces_a_tool_less_reflection_turn(monkeypatch):
 
 def test_a_run_with_no_tool_failures_never_emits_a_reflection_event(monkeypatch):
     monkeypatch.setattr(server, "_build_llm", MockLLM)
+    monkeypatch.setattr(server, "_build_fast_llm", MockLLM)
 
     rendered = asyncio.run(_collect("What is 2 + 2?"))
 

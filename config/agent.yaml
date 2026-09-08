@@ -97,7 +97,7 @@ router:
   # so a chit-chat turn stops paying for a full agent run (and, when RAG is
   # on, for a mandatory retrieval it has no use for). Off by default: it
   # costs one extra fast-tier call per request.
-  enabled: false
+  enabled: true
   # Route a `direct` verdict straight to a single tool-less model call
   # instead of the ReAct loop. false keeps the classification (and its
   # logging) while still running everything through the loop -- useful for
@@ -106,10 +106,18 @@ router:
   # Replace the user's text with the router's normalized rewrite before it
   # reaches retrieval and the loop. Off by default: rewriting is the part
   # most likely to lose information the user actually typed.
-  use_rewrite: false
+  use_rewrite: true
   # Steps a `direct` run is allowed. It should never need more than one
   # model call; anything above 1 means the route was wrong.
   direct_max_steps: 1
+
+skills:
+  # Read-only local instructions; ENABLE_SKILLS and SKILL_ROOT live in .env.
+  max_selected: 3
+  max_catalog_chars: 16384
+  max_active_chars: 49152
+  max_resource_reads: 8
+  max_resource_chars: 131072
 
 tool_router:
   # Offer the model only the tools its task actually matches, by running

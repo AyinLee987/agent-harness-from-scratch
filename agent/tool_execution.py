@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import math
+import threading
 import time
 import uuid
 from typing import Any, Callable, Dict, Optional, Protocol, Sequence
@@ -16,6 +17,7 @@ from typing import Any, Callable, Dict, Optional, Protocol, Sequence
 import cloudpickle
 
 from .errors import ControlSignal, FatalToolError
+from .execution_control import get_execution_control, use_execution_control
 from .jobs.process import IsolatedToolExecution
 from .jobs.runner import JobCancelled
 from .observability import get_logger, log_event
@@ -46,6 +48,64 @@ class InProcessToolExecution:
         name: str, arguments: Dict[str, Any],
     ) -> str:
         return registry.dispatch(name, arguments)
+
+
+class BoundedToolExecution:
+    """Keep shared adapters local and isolate only explicitly process-safe tools.
+
+    A bounded adapter must enforce its own I/O deadline and cancellation.
+    This declaration never makes arbitrary Python code safe to kill.
+    """
+
+    def __init__(
+        self, timeout_seconds: float, process_safe_tools: Sequence[str] = (),
+        bounded_tools: Sequence[str] = (), *, strict: bool = True,
+        max_result_bytes: int = 1_000_000,
+        on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
+    ) -> None:
+        self.process = ProcessToolExecution(
+            timeout_seconds, process_safe_tools,
+            max_result_bytes=max_result_bytes, on_event=on_event,
+        )
+        if isinstance(bounded_tools, str) or not all(
+            isinstance(name, str) and name for name in bounded_tools
+        ):
+            raise ValueError("bounded_tools must contain non-empty tool names.")
+        self.bounded_tools = frozenset(bounded_tools)
+        if self.bounded_tools & self.process.process_safe_tools:
+            raise ValueError("A tool cannot have both process-safe and bounded-adapter execution.")
+        self.strict = strict
+
+    def validate_registry(self, registry: ToolRegistry) -> None:
+        unknown = set(registry.names()) - self.bounded_tools - self.process.process_safe_tools
+        if self.strict and unknown:
+            raise ValueError("Tools have no bounded execution policy: " + ", ".join(sorted(unknown)))
+
+    def has_pending_cleanup(self) -> bool:
+        return self.process.has_pending_cleanup()
+
+    def cleanup_pending(self, reap_timeout_seconds: float = 0.1) -> bool:
+        return self.process.cleanup_pending(reap_timeout_seconds)
+
+    def execute(
+        self, registry: ToolRegistry, ctx: ExecutionContext,
+        name: str, arguments: Dict[str, Any],
+    ) -> str:
+        control = ctx.state.get("__execution_control__") or get_execution_control()
+        with use_execution_control(control):
+            if control is not None:
+                control.check()
+            if name in self.process.process_safe_tools:
+                result = self.process.execute(registry, ctx, name, arguments)
+            elif name in self.bounded_tools or not self.strict:
+                result = registry.dispatch(name, arguments)
+            else:
+                raise FatalToolError(
+                    f"Tool '{name}' has no bounded execution policy; it was not executed."
+                )
+            if control is not None:
+                control.check()
+            return result
 
 
 class ProcessToolExecution:
@@ -80,6 +140,33 @@ class ProcessToolExecution:
         self.process_safe_tools = frozenset(process_safe_tools)
         self.max_result_bytes = max_result_bytes
         self.on_event = on_event
+        self._pending_cleanup: Dict[str, IsolatedToolExecution] = {}
+        self._cleanup_lock = threading.Lock()
+        self._reap_lock = threading.Lock()
+
+    def has_pending_cleanup(self) -> bool:
+        with self._cleanup_lock:
+            return bool(self._pending_cleanup)
+
+    def cleanup_pending(self, reap_timeout_seconds: float = 0.1) -> bool:
+        """Retry owned process cleanup; failure must continue occupying capacity."""
+
+        if not self._reap_lock.acquire(blocking=False):
+            return False
+        deadline = time.monotonic() + max(0.0, reap_timeout_seconds)
+        try:
+            with self._cleanup_lock:
+                pending = list(self._pending_cleanup.items())
+            for invocation_id, invocation in pending:
+                try:
+                    invocation.close(grace_seconds=0, reap_timeout_seconds=max(0, deadline - time.monotonic()))
+                except Exception:
+                    continue
+                with self._cleanup_lock:
+                    self._pending_cleanup.pop(invocation_id, None)
+            return not self.has_pending_cleanup()
+        finally:
+            self._reap_lock.release()
 
     def _emit(self, ctx: ExecutionContext, event: Dict[str, Any]) -> None:
         # Observability is best effort; failure must not bypass termination.
@@ -212,6 +299,8 @@ class ProcessToolExecution:
                         reap_timeout_seconds=max(0.02, deadline - time.monotonic()),
                     )
                 except Exception as exc:
+                    with self._cleanup_lock:
+                        self._pending_cleanup[invocation_id] = invocation
                     emit("tool.process.cleanup_failed", outcome=outcome)
                     raise FatalToolError(f"Tool '{name}' process cleanup failed.") from exc
                 emit("tool.process.completed", outcome=outcome, ready=ready, reaped=True)

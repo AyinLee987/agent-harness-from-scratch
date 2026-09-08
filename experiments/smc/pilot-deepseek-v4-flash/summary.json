@@ -1,0 +1,14 @@
+{
+  "reference_count": 1,
+  "reference_successes": 1,
+  "label_count": 0,
+  "test_run_count": 0,
+  "modes": {},
+  "overlap": [],
+  "offline": {
+    "total_tokens": 11824,
+    "summed_wall_seconds": 5.6862150999950245,
+    "reference_tokens": 11824,
+    "label_tokens": 0
+  }
+}

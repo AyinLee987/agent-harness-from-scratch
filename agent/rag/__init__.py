@@ -3,6 +3,7 @@
 from .chunking import ChunkValidation, MedicalParentChildChunker, approximate_tokens, normalize_document_text
 from .context import RAGContextProvider, create_rag_search_tool
 from .decomposition import LLMQueryDecomposer, QueryDecomposer, QueryDecomposition
+from .embedding_cache import CachedEmbeddingProvider
 from .ingestion import DocumentIndexer, RAGIngestionService
 from .models import (
     Chunk, Citation, Document, DocumentStatus, Evidence, EvidenceBundle, EvidenceConflict,
@@ -15,7 +16,7 @@ from .rerank import CallableReranker, HeuristicReranker, LLMReranker, Reranker
 from .retrieval import BM25Retriever, DenseRetriever, Retriever, reciprocal_rank_fusion, tokenize
 
 __all__ = [
-    "BM25Retriever", "CallableReranker", "Chunk", "ChunkValidation", "Citation",
+    "BM25Retriever", "CachedEmbeddingProvider", "CallableReranker", "Chunk", "ChunkValidation", "Citation",
     "CitationCounter",
     "DenseRetriever", "Document", "DocumentIndexer", "DocumentStatus", "Evidence",
     "EvidenceBundle", "EvidenceConflict", "EvidenceStatus", "HeuristicReranker",

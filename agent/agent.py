@@ -24,6 +24,7 @@ from typing import Any, AsyncIterator, Dict, Iterator, Optional, Sequence
 
 from .compression import ContextCompressor
 from .context import ContextProvider
+from .execution_control import ExecutionControl
 from .llm import BaseLLM
 from .memory import MemoryManager
 from .safety import ToolOutputGuard
@@ -109,6 +110,7 @@ class ReActAgent:
         task: str,
         cancellation_event: Optional[threading.Event] = None,
         resume_from: Optional[Dict[str, Any]] = None,
+        execution_control: Optional[ExecutionControl] = None,
     ) -> AgentResult:
         """Run the agent to completion on ``task``.
 
@@ -116,7 +118,8 @@ class ReActAgent:
         job -- see :meth:`agent.trigger.ReActLoop.run`.
         """
         return self._loop.run(
-            task, cancellation_event=cancellation_event, resume_from=resume_from
+            task, cancellation_event=cancellation_event, resume_from=resume_from,
+            execution_control=execution_control,
         )
 
     def iter_run(
@@ -124,6 +127,7 @@ class ReActAgent:
         task: str,
         cancellation_event: Optional[threading.Event] = None,
         resume_from: Optional[Dict[str, Any]] = None,
+        execution_control: Optional[ExecutionControl] = None,
     ) -> Iterator[RunEvent]:
         """Run ``task``, yielding a :class:`RunEvent` as each thing happens.
 
@@ -131,7 +135,8 @@ class ReActAgent:
         :meth:`agent.trigger.ReActLoop.iter_run`.
         """
         return self._loop.iter_run(
-            task, cancellation_event=cancellation_event, resume_from=resume_from
+            task, cancellation_event=cancellation_event, resume_from=resume_from,
+            execution_control=execution_control,
         )
 
     def aiter_run(
@@ -139,6 +144,7 @@ class ReActAgent:
         task: str,
         cancellation_event: Optional[threading.Event] = None,
         resume_from: Optional[Dict[str, Any]] = None,
+        execution_control: Optional[ExecutionControl] = None,
     ) -> AsyncIterator[RunEvent]:
         """:meth:`iter_run` for a caller that owns an event loop.
 
@@ -147,7 +153,8 @@ class ReActAgent:
         cannot return a value. See :meth:`agent.trigger.ReActLoop.aiter_run`.
         """
         return self._loop.aiter_run(
-            task, cancellation_event=cancellation_event, resume_from=resume_from
+            task, cancellation_event=cancellation_event, resume_from=resume_from,
+            execution_control=execution_control,
         )
 
 
@@ -179,6 +186,7 @@ _DELEGATED = (
     "output_reserve_tokens",
     "progress_policy",
     "max_tool_output_chars",
+    "tool_execution",
 )
 
 

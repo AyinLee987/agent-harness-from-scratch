@@ -6,6 +6,8 @@ import json
 from typing import Callable, List, Protocol, Sequence
 
 from ..llm import BaseLLM
+from ..execution_control import check_execution_control
+from ..token_budget import budgeted_chat
 from .models import Evidence, MedicalQuery
 from .retrieval import tokenize
 
@@ -18,9 +20,11 @@ class HeuristicReranker:
     """Dependency-free baseline; replace with a validated cross-encoder in production."""
 
     def rerank(self, query: MedicalQuery, evidence: Sequence[Evidence]) -> List[Evidence]:
+        check_execution_control()
         terms = set(tokenize(query.normalized))
         ranked = list(evidence)
         for item in ranked:
+            check_execution_control()
             chunk_terms = set(tokenize(item.chunk.text))
             overlap = len(terms & chunk_terms) / max(1, len(terms))
             authority = float(item.document.metadata.get("authority_score", 0.0))
@@ -35,8 +39,10 @@ class CallableReranker:
         self.scorer = scorer
 
     def rerank(self, query: MedicalQuery, evidence: Sequence[Evidence]) -> List[Evidence]:
+        check_execution_control()
         ranked = list(evidence)
         scores = list(self.scorer(query.normalized, [item.chunk.contextual_text for item in ranked]))
+        check_execution_control()
         if len(scores) != len(ranked):
             raise ValueError("Reranker returned the wrong number of scores.")
         for item, score in zip(ranked, scores):
@@ -123,6 +129,8 @@ class LLMReranker:
     """
 
     def __init__(self, llm: BaseLLM, *, max_passage_chars: int = 300) -> None:
+        if isinstance(max_passage_chars, bool) or not isinstance(max_passage_chars, int) or max_passage_chars < 1:
+            raise ValueError("max_passage_chars must be a positive integer")
         self.llm = llm
         self.max_passage_chars = max_passage_chars
         self._delegate = CallableReranker(self._score)
@@ -131,8 +139,10 @@ class LLMReranker:
         return self._delegate.rerank(query, evidence)
 
     def _score(self, query_text: str, passages: Sequence[str]) -> List[float]:
+        if not passages:
+            return []
         truncated = [p[: self.max_passage_chars] for p in passages]
         numbered = "\n".join(f"[{i + 1}] {p}" for i, p in enumerate(truncated))
         prompt = _LLM_RERANK_PROMPT.format(query=query_text, passages=numbered, n=len(truncated))
-        response = self.llm.chat([{"role": "user", "content": prompt}])
+        response = budgeted_chat(self.llm, [{"role": "user", "content": prompt}])
         return _parse_llm_rerank_scores(response.content or "", len(truncated))

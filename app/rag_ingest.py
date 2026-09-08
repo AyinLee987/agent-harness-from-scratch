@@ -6,6 +6,7 @@ Run as ``python -m app.rag_ingest ...`` from the repo root (see README).
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -25,6 +26,31 @@ from agent import (
     BM25Retriever, DenseRetriever, MedicalParentChildChunker,
     OpenAICompatibleEmbeddingProvider, RAGIngestionService, SQLiteRAGRepository,
 )
+from agent.rag.embedding_cache import CachedEmbeddingProvider
+
+
+def build_rag_embeddings() -> CachedEmbeddingProvider:
+    """Share the same document-vector cache between import jobs and startup."""
+    model = os.getenv("RAG_EMBEDDING_MODEL") or os.getenv("OPENAI_EMBED_MODEL")
+    if not model:
+        raise RuntimeError("Set RAG_EMBEDDING_MODEL before starting or ingesting RAG.")
+    base_url = os.getenv("RAG_EMBEDDING_BASE_URL") or os.getenv("OPENAI_BASE_URL")
+    batch_size = int(os.getenv("RAG_EMBEDDING_BATCH_SIZE", "20"))
+    provider = OpenAICompatibleEmbeddingProvider(
+        model=model,
+        api_key=os.getenv("RAG_EMBEDDING_API_KEY") or os.getenv("OPENAI_API_KEY"),
+        base_url=base_url,
+        batch_size=batch_size,
+        provider_name="rag",
+    )
+    identity = json.dumps([base_url or "https://api.openai.com/v1", model])
+    namespace = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+    return CachedEmbeddingProvider(
+        provider,
+        os.getenv("RAG_EMBEDDING_CACHE_DB_PATH", "data/rag_embeddings.sqlite"),
+        namespace=namespace,
+        batch_size=batch_size,
+    )
 
 
 def parser() -> argparse.ArgumentParser:
@@ -62,13 +88,9 @@ def main() -> int:
         raise SystemExit("Set RAG_EMBEDDING_MODEL before ingestion.")
     args.db.parent.mkdir(parents=True, exist_ok=True)
     repository = SQLiteRAGRepository(args.db)
+    embeddings = None
     try:
-        embeddings = OpenAICompatibleEmbeddingProvider(
-            model=model,
-            api_key=os.getenv("RAG_EMBEDDING_API_KEY") or os.getenv("OPENAI_API_KEY"),
-            base_url=os.getenv("RAG_EMBEDDING_BASE_URL") or os.getenv("OPENAI_BASE_URL"),
-            provider_name="rag",
-        )
+        embeddings = build_rag_embeddings()
         bm25 = BM25Retriever(repository)
         dense = DenseRetriever(repository, embeddings)
         ingestion = RAGIngestionService(
@@ -104,6 +126,8 @@ def main() -> int:
                 print(f"failed: {item}: {exc}")
         return 1 if failed else 0
     finally:
+        if embeddings is not None:
+            embeddings.close()
         repository.close()
 
 

@@ -1,0 +1,252 @@
+[
+  {
+    "task_id": "reference-mobile_data-1",
+    "split": "reference",
+    "family": "mobile_data",
+    "variant": 0,
+    "number": 1,
+    "customer_name": "Customer-001",
+    "label": "personal",
+    "prompt": "For Customer-001, use the personal line. Mobile internet is off. Enable mobile data and confirm connectivity."
+  },
+  {
+    "task_id": "reference-mobile_data-2",
+    "split": "reference",
+    "family": "mobile_data",
+    "variant": 1,
+    "number": 2,
+    "customer_name": "Customer-002",
+    "label": "work",
+    "prompt": "For Customer-002, use the work line. Mobile internet is off. Enable mobile data and confirm connectivity."
+  },
+  {
+    "task_id": "reference-mobile_data-3",
+    "split": "reference",
+    "family": "mobile_data",
+    "variant": 2,
+    "number": 3,
+    "customer_name": "Customer-003",
+    "label": "personal",
+    "prompt": "For Customer-003, use the personal line. Mobile internet is off. Enable mobile data and confirm connectivity."
+  },
+  {
+    "task_id": "reference-mobile_data-4",
+    "split": "reference",
+    "family": "mobile_data",
+    "variant": 3,
+    "number": 4,
+    "customer_name": "Customer-004",
+    "label": "work",
+    "prompt": "For Customer-004, use the work line. Mobile internet is off. Enable mobile data and confirm connectivity."
+  },
+  {
+    "task_id": "test-mobile_data-5",
+    "split": "test",
+    "family": "mobile_data",
+    "variant": 4,
+    "number": 5,
+    "customer_name": "Customer-005",
+    "label": "personal",
+    "prompt": "For Customer-005, use the personal line. Mobile internet is off. Enable mobile data and confirm connectivity."
+  },
+  {
+    "task_id": "reference-roaming-1",
+    "split": "reference",
+    "family": "roaming",
+    "variant": 0,
+    "number": 11,
+    "customer_name": "Customer-011",
+    "label": "personal",
+    "prompt": "For Customer-011, use the personal line. I am abroad. Enable data roaming and confirm connectivity."
+  },
+  {
+    "task_id": "reference-roaming-2",
+    "split": "reference",
+    "family": "roaming",
+    "variant": 1,
+    "number": 12,
+    "customer_name": "Customer-012",
+    "label": "work",
+    "prompt": "For Customer-012, use the work line. I am abroad. Enable data roaming and confirm connectivity."
+  },
+  {
+    "task_id": "reference-roaming-3",
+    "split": "reference",
+    "family": "roaming",
+    "variant": 2,
+    "number": 13,
+    "customer_name": "Customer-013",
+    "label": "personal",
+    "prompt": "For Customer-013, use the personal line. I am abroad. Enable data roaming and confirm connectivity."
+  },
+  {
+    "task_id": "reference-roaming-4",
+    "split": "reference",
+    "family": "roaming",
+    "variant": 3,
+    "number": 14,
+    "customer_name": "Customer-014",
+    "label": "work",
+    "prompt": "For Customer-014, use the work line. I am abroad. Enable data roaming and confirm connectivity."
+  },
+  {
+    "task_id": "test-roaming-5",
+    "split": "test",
+    "family": "roaming",
+    "variant": 4,
+    "number": 15,
+    "customer_name": "Customer-015",
+    "label": "personal",
+    "prompt": "For Customer-015, use the personal line. I am abroad. Enable data roaming and confirm connectivity."
+  },
+  {
+    "task_id": "reference-unlock_sim-1",
+    "split": "reference",
+    "family": "unlock_sim",
+    "variant": 0,
+    "number": 21,
+    "customer_name": "Customer-021",
+    "label": "personal",
+    "prompt": "For Customer-021, use the personal line. My SIM is locked. Obtain its unlock code, unlock it, and confirm connectivity."
+  },
+  {
+    "task_id": "reference-unlock_sim-2",
+    "split": "reference",
+    "family": "unlock_sim",
+    "variant": 1,
+    "number": 22,
+    "customer_name": "Customer-022",
+    "label": "work",
+    "prompt": "For Customer-022, use the work line. My SIM is locked. Obtain its unlock code, unlock it, and confirm connectivity."
+  },
+  {
+    "task_id": "reference-unlock_sim-3",
+    "split": "reference",
+    "family": "unlock_sim",
+    "variant": 2,
+    "number": 23,
+    "customer_name": "Customer-023",
+    "label": "personal",
+    "prompt": "For Customer-023, use the personal line. My SIM is locked. Obtain its unlock code, unlock it, and confirm connectivity."
+  },
+  {
+    "task_id": "reference-unlock_sim-4",
+    "split": "reference",
+    "family": "unlock_sim",
+    "variant": 3,
+    "number": 24,
+    "customer_name": "Customer-024",
+    "label": "work",
+    "prompt": "For Customer-024, use the work line. My SIM is locked. Obtain its unlock code, unlock it, and confirm connectivity."
+  },
+  {
+    "task_id": "test-unlock_sim-5",
+    "split": "test",
+    "family": "unlock_sim",
+    "variant": 4,
+    "number": 25,
+    "customer_name": "Customer-025",
+    "label": "personal",
+    "prompt": "For Customer-025, use the personal line. My SIM is locked. Obtain its unlock code, unlock it, and confirm connectivity."
+  },
+  {
+    "task_id": "reference-data_addon-1",
+    "split": "reference",
+    "family": "data_addon",
+    "variant": 0,
+    "number": 31,
+    "customer_name": "Customer-031",
+    "label": "personal",
+    "prompt": "For Customer-031, use the personal line. My data is exhausted. Buy the cheapest addon with at least 2 GB and confirm connectivity."
+  },
+  {
+    "task_id": "reference-data_addon-2",
+    "split": "reference",
+    "family": "data_addon",
+    "variant": 1,
+    "number": 32,
+    "customer_name": "Customer-032",
+    "label": "work",
+    "prompt": "For Customer-032, use the work line. My data is exhausted. Buy the cheapest addon with at least 3 GB and confirm connectivity."
+  },
+  {
+    "task_id": "reference-data_addon-3",
+    "split": "reference",
+    "family": "data_addon",
+    "variant": 2,
+    "number": 33,
+    "customer_name": "Customer-033",
+    "label": "personal",
+    "prompt": "For Customer-033, use the personal line. My data is exhausted. Buy the cheapest addon with at least 4 GB and confirm connectivity."
+  },
+  {
+    "task_id": "reference-data_addon-4",
+    "split": "reference",
+    "family": "data_addon",
+    "variant": 3,
+    "number": 34,
+    "customer_name": "Customer-034",
+    "label": "work",
+    "prompt": "For Customer-034, use the work line. My data is exhausted. Buy the cheapest addon with at least 5 GB and confirm connectivity."
+  },
+  {
+    "task_id": "test-data_addon-5",
+    "split": "test",
+    "family": "data_addon",
+    "variant": 4,
+    "number": 35,
+    "customer_name": "Customer-035",
+    "label": "personal",
+    "prompt": "For Customer-035, use the personal line. My data is exhausted. Buy the cheapest addon with at least 6 GB and confirm connectivity."
+  },
+  {
+    "task_id": "reference-change_plan-1",
+    "split": "reference",
+    "family": "change_plan",
+    "variant": 0,
+    "number": 41,
+    "customer_name": "Customer-041",
+    "label": "personal",
+    "prompt": "For Customer-041, use the personal line. Switch to the cheapest plan with at least 20 GB, then verify service."
+  },
+  {
+    "task_id": "reference-change_plan-2",
+    "split": "reference",
+    "family": "change_plan",
+    "variant": 1,
+    "number": 42,
+    "customer_name": "Customer-042",
+    "label": "work",
+    "prompt": "For Customer-042, use the work line. Switch to the cheapest plan with at least 30 GB, then verify service."
+  },
+  {
+    "task_id": "reference-change_plan-3",
+    "split": "reference",
+    "family": "change_plan",
+    "variant": 2,
+    "number": 43,
+    "customer_name": "Customer-043",
+    "label": "personal",
+    "prompt": "For Customer-043, use the personal line. Switch to the cheapest plan with at least 40 GB, then verify service."
+  },
+  {
+    "task_id": "reference-change_plan-4",
+    "split": "reference",
+    "family": "change_plan",
+    "variant": 3,
+    "number": 44,
+    "customer_name": "Customer-044",
+    "label": "work",
+    "prompt": "For Customer-044, use the work line. Switch to the cheapest plan with at least 50 GB, then verify service."
+  },
+  {
+    "task_id": "test-change_plan-5",
+    "split": "test",
+    "family": "change_plan",
+    "variant": 4,
+    "number": 45,
+    "customer_name": "Customer-045",
+    "label": "personal",
+    "prompt": "For Customer-045, use the personal line. Switch to the cheapest plan with at least 60 GB, then verify service."
+  }
+]

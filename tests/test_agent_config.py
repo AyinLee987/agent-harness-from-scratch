@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
+
+import yaml
+
 from app.config import AgentConfig, load_agent_config
 
 
@@ -110,11 +114,24 @@ def test_agent_config_path_env_var_is_used_when_no_explicit_path_given(monkeypat
     assert config.leader.max_steps == 42
 
 
-def test_repo_shipped_config_file_matches_the_dataclass_defaults():
-    """config/agent.yaml documents the shipped defaults in its comments --
-    keep them honest: loading it should produce exactly AgentConfig()."""
+def test_repository_config_loads_every_explicit_key_without_silently_ignoring_it():
+    """The repository YAML can tune defaults; misspelled or ignored keys cannot."""
 
     from app.config import DEFAULT_CONFIG_PATH
 
     assert DEFAULT_CONFIG_PATH.exists()
-    assert load_agent_config(DEFAULT_CONFIG_PATH) == AgentConfig()
+    configured = yaml.safe_load(DEFAULT_CONFIG_PATH.read_text(encoding="utf-8")) or {}
+    loaded = asdict(load_agent_config(DEFAULT_CONFIG_PATH))
+
+    def assert_explicit_values(expected, actual, path=""):
+        assert isinstance(expected, dict)
+        assert isinstance(actual, dict), f"Expected a configuration section at {path}"
+        for key, value in expected.items():
+            field_path = f"{path}.{key}" if path else key
+            assert key in actual, f"Configured key was ignored: {field_path}"
+            if isinstance(value, dict):
+                assert_explicit_values(value, actual[key], field_path)
+            else:
+                assert actual[key] == value, f"Configured value was not loaded: {field_path}"
+
+    assert_explicit_values(configured, loaded)

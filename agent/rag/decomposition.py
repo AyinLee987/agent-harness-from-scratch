@@ -34,6 +34,9 @@ from dataclasses import dataclass, field
 from typing import List, Optional, Protocol
 
 from ..llm import BaseLLM
+from ..errors import ControlSignal
+from ..execution_control import check_execution_control
+from ..token_budget import budgeted_chat
 
 VALID_MODES = ("single_hop", "parallel", "sequential")
 
@@ -81,16 +84,21 @@ class LLMQueryDecomposer:
         self._llm = llm
 
     def decompose(self, text: str) -> QueryDecomposition:
+        check_execution_control()
         try:
-            response = self._llm.chat(
+            response = budgeted_chat(
+                self._llm,
                 [
                     {"role": "system", "content": _SYSTEM_PROMPT},
                     {"role": "user", "content": text},
                 ],
                 tools=[],
             )
+        except ControlSignal:
+            raise
         except Exception:
             return QueryDecomposition()
+        check_execution_control()
         return _parse(response.content or "")
 
 

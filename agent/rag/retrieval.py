@@ -10,6 +10,7 @@ from typing import Dict, Iterable, List, Mapping, Optional, Protocol, Sequence, 
 
 from agent.memory.embeddings import EmbeddingProvider
 from agent.state.store import BaseVectorStore, NumPyVectorStore
+from ..execution_control import check_execution_control, execution_lock
 
 from .models import Chunk, Document, DocumentStatus, MedicalQuery, RetrievalFilters, RetrievalHit
 from .repository import RAGRepository
@@ -74,12 +75,14 @@ class BM25Retriever:
             self._df.update(counts.keys())
 
     def search(self, query: MedicalQuery, limit: int = 20) -> List[RetrievalHit]:
+        check_execution_control()
         terms = tokenize(" ".join(query.lexical_queries) or query.normalized)
-        with self._lock:
+        with execution_lock(self._lock):
             total = max(1, len(self._tokens))
             average = sum(self._lengths.values()) / total
             scores: Dict[str, float] = defaultdict(float)
             for chunk_id, counts in self._tokens.items():
+                check_execution_control()
                 chunk = self.repository.get_chunk(chunk_id)
                 document = self.repository.get_document(chunk.document_id) if chunk else None
                 if not chunk or not document or not document_matches(document, chunk, query.filters):
@@ -145,8 +148,10 @@ class DenseRetriever:
                 self._store.add(chunk.contextual_text, list(vector), record_id=chunk.id)
 
     def search(self, query: MedicalQuery, limit: int = 20) -> List[RetrievalHit]:
+        check_execution_control()
         vector = self.embeddings.embed_query(" ".join(query.semantic_queries) or query.normalized)
-        with self._lock:
+        check_execution_control()
+        with execution_lock(self._lock):
             total = len(self._store)
             if not total:
                 return []
@@ -157,8 +162,10 @@ class DenseRetriever:
             # want this over-fetch amount tuned instead of "everything";
             # brute-force backends are the same cost either way.
             hits = self._store.search(vector, k=total)
+        check_execution_control()
         scored: List[Tuple[str, float]] = []
         for chunk_id, _text, score in hits:
+            check_execution_control()
             chunk = self.repository.get_chunk(chunk_id)
             document = self.repository.get_document(chunk.document_id) if chunk else None
             if chunk and document and document_matches(document, chunk, query.filters):
@@ -181,6 +188,7 @@ def reciprocal_rank_fusion(
     scores: Dict[str, float] = defaultdict(float)
     for results in result_sets.values():
         for rank, hit in enumerate(results, 1):
+            check_execution_control()
             scores[hit.chunk_id] += 1.0 / (rank_constant + rank)
     ranked = sorted(scores.items(), key=lambda item: item[1], reverse=True)
     return [RetrievalHit(item, score, rank + 1, "rrf") for rank, (item, score) in enumerate(ranked)]

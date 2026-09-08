@@ -142,7 +142,9 @@ def test_routing_is_off_by_default_and_keeps_mandatory_retrieval(monkeypatch):
     including the unconditional RAG injection -- not a quietly different one."""
 
     import app.server as server
+    from app.config import AgentConfig
 
+    monkeypatch.setattr(server, "CONFIG", AgentConfig())
     plan = server._plan_run("anything at all")
 
     assert server.CONFIG.router.enabled is False

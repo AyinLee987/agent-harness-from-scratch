@@ -29,6 +29,8 @@ from typing import Any, Dict, List, Optional
 # -- event kinds ------------------------------------------------------------
 #: The run began. ``run_id``, ``task``.
 RUN_STARTED = "run_started"
+#: A completed retrieval, with bounded UI-only candidate/evidence diagnostics.
+RAG_COMPLETED = "rag_completed"
 #: A think step is about to call the model. ``step``.
 THINK_STARTED = "think_started"
 #: One token (or chunk) of the model's reply. ``step``, ``token``. Emitted

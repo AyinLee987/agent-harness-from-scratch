@@ -38,6 +38,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Optional, TypeVar
 
+from .errors import ControlSignal
+from .execution_control import get_execution_control
 from .observability import get_logger, log_event
 
 T = TypeVar("T")
@@ -211,8 +213,11 @@ def call_with_retry(
 
     started = time.monotonic()
     last: Optional[BaseException] = None
+    control = get_execution_control()
 
     for attempt in range(1, policy.max_attempts + 1):
+        if control is not None:
+            control.check()
         if attempt > 1:
             wait = policy.backoff_for(attempt, rng=rng)
             remaining = _remaining(policy, started)
@@ -233,7 +238,13 @@ def call_with_retry(
                 error_type=type(last).__name__ if last else None,
                 status_code=status_of(last) if last else None,
             )
-            sleep(wait)
+            if control is None:
+                sleep(wait)
+            else:
+                # Event.wait wakes immediately on cancellation. Never reset the
+                # Worker deadline when entering a new attempt or backoff.
+                control.cancel_event.wait(min(wait, control.remaining()))
+                control.check()
 
         attempt_timeout = policy.timeout_seconds
         remaining = _remaining(policy, started)
@@ -246,10 +257,24 @@ def call_with_retry(
                 ) from last
             # Never let one attempt outlive the budget for the whole call.
             attempt_timeout = min(attempt_timeout, remaining)
+        if control is not None:
+            attempt_timeout = control.timeout(attempt_timeout)
 
         try:
+            # Preserve successful provider usage even if cancellation arrives
+            # during the request. budgeted_chat settles it before checking the
+            # control; non-chat adapters check at their next stage boundary.
             return fn(attempt_timeout)
+        except ControlSignal:
+            raise
         except Exception as exc:
+            if control is not None:
+                try:
+                    control.check()
+                except ControlSignal as stopped:
+                    stopped.response = getattr(exc, "response", None)
+                    stopped.usage = getattr(exc, "usage", None)
+                    raise stopped from exc
             last = exc
             if not is_retryable(exc):
                 log_event(

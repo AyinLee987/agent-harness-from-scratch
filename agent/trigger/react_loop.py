@@ -11,6 +11,7 @@ retry-once-then-fail handling of malformed tool calls.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import logging
@@ -24,6 +25,10 @@ from ..async_utils import run_in_thread
 from ..compression import ContextCompressor
 from ..context import ContextProvider
 from ..errors import FatalToolError, RecoverableToolError
+from ..execution_control import (
+    DeadlineExceeded, ExecutionCancelled, ExecutionControl,
+    get_execution_control, use_execution_control,
+)
 from ..jobs.models import SuspendRun
 from ..jobs.runner import JobCancelled
 from ..llm import BaseLLM, LLMResponse, ToolCall, Usage, estimate_tokens, parse_tool_arguments
@@ -36,7 +41,9 @@ from ..safety import ToolOutputGuard
 from ..state.context import ExecutionContext, Step
 from ..state.memory import LongTermMemory, ShortTermMemory
 from ..tools import ToolRegistry
-from ..tool_execution import ProcessToolExecution, ToolExecution, TOOL_CANCELLATION_EVENT_KEY
+from ..tool_execution import (
+    ProcessToolExecution, ToolExecution, TOOL_CANCELLATION_EVENT_KEY, TOOL_DEADLINE_KEY,
+)
 from ..tool_outputs import OUTPUT_SCHEMA, READ_OUTPUT_TOOL, bounded_observation, fit_tool_context, read_output
 from ..token_budget import BudgetExceeded, TokenBudget, budget_scope, budgeted_chat, reserve_model_call
 from .dispatch import ToolDispatcher, is_failure_observation
@@ -57,6 +64,9 @@ from .events import (
     RunEvent,
 )
 from .graph import StateGraph
+from .retrieval_trace import (
+    capture_run_retrievals, drain_retrieval_events, retrieval_records, retrieval_trace_truncated,
+)
 from .tool_router import ToolSelector, filtered_schemas
 
 DEFAULT_SYSTEM_PROMPT = (
@@ -119,6 +129,10 @@ class AgentResult:
     checkpoint: Optional[Dict[str, Any]] = None
     pending_job_ids: List[str] = field(default_factory=list)
     token_budget: Dict[str, Any] = field(default_factory=dict)
+    #: No model/tool action in this invocation ran after context preparation failed.
+    preparation_failed: bool = False
+    rag_results: List[Dict[str, Any]] = field(default_factory=list)
+    rag_trace_truncated: bool = False
 
     @property
     def suspended(self) -> bool:
@@ -239,12 +253,32 @@ class ReActLoop:
         )
         return g
 
+    @property
+    def tools(self) -> ToolRegistry:
+        return self._tools
+
+    @tools.setter
+    def tools(self, value: ToolRegistry) -> None:
+        self._tools = value
+        dispatcher = getattr(self, "_dispatcher", None)
+        if dispatcher is not None:
+            dispatcher.registry = value
+
+    @property
+    def tool_execution(self) -> ToolExecution:
+        return self._dispatcher.execution
+
+    @tool_execution.setter
+    def tool_execution(self, value: ToolExecution) -> None:
+        self._dispatcher.execution = value
+
     # -- public API ---------------------------------------------------------
     def run(
         self,
         task: str,
         cancellation_event: Optional[threading.Event] = None,
         resume_from: Optional[Dict[str, Any]] = None,
+        execution_control: Optional[ExecutionControl] = None,
     ) -> AgentResult:
         """Run the agent to completion on ``task`` and return an :class:`AgentResult`.
 
@@ -261,7 +295,8 @@ class ReActLoop:
                 the same retrieved evidence.
         """
         generator = self.iter_run(
-            task, cancellation_event=cancellation_event, resume_from=resume_from
+            task, cancellation_event=cancellation_event, resume_from=resume_from,
+            execution_control=execution_control,
         )
         while True:
             try:
@@ -274,6 +309,7 @@ class ReActLoop:
         task: str,
         cancellation_event: Optional[threading.Event] = None,
         resume_from: Optional[Dict[str, Any]] = None,
+        execution_control: Optional[ExecutionControl] = None,
     ) -> Iterator[RunEvent]:
         """Run the agent, yielding a :class:`RunEvent` as each thing happens.
 
@@ -293,7 +329,8 @@ class ReActLoop:
         :meth:`aiter_run` is the same loop with an awaiting driver.
         """
 
-        ctx = self._prepare_context(task, resume_from)
+        control = execution_control or get_execution_control()
+        ctx = self._prepare_context(task, resume_from, control)
         started = time.perf_counter()
         with bind_log_context(run_id=ctx.run_id, agent_name=self.agent_name), run_log_file(
             ctx.run_id
@@ -302,6 +339,7 @@ class ReActLoop:
             try:
                 state = self._initial_state(ctx, cancellation_event)
                 yield RunEvent(RUN_STARTED, {"run_id": ctx.run_id, "task": task})
+                yield from drain_retrieval_events(ctx)
 
                 traversal = self._graph.iter_steps(self._max_transitions())
                 try:
@@ -334,6 +372,7 @@ class ReActLoop:
         task: str,
         cancellation_event: Optional[threading.Event] = None,
         resume_from: Optional[Dict[str, Any]] = None,
+        execution_control: Optional[ExecutionControl] = None,
     ) -> AsyncIterator[RunEvent]:
         """:meth:`iter_run` for a caller that owns an event loop.
 
@@ -352,7 +391,8 @@ class ReActLoop:
         # Context providers retrieve (RAG) and summarize (session history);
         # _assemble writes durable memory, which can embed. Both are provider
         # I/O, and neither belongs on the event loop.
-        ctx = await run_in_thread(self._prepare_context, task, resume_from)
+        control = execution_control or get_execution_control()
+        ctx = await run_in_thread(self._prepare_context, task, resume_from, control)
         started = time.perf_counter()
         with bind_log_context(run_id=ctx.run_id, agent_name=self.agent_name), run_log_file(
             ctx.run_id
@@ -361,6 +401,8 @@ class ReActLoop:
             try:
                 state = self._initial_state(ctx, cancellation_event)
                 yield RunEvent(RUN_STARTED, {"run_id": ctx.run_id, "task": task})
+                for event in drain_retrieval_events(ctx):
+                    yield event
 
                 traversal = self._graph.iter_steps(self._max_transitions())
                 try:
@@ -411,13 +453,16 @@ class ReActLoop:
         to_throw: Optional[BaseException] = None
         while True:
             try:
-                if to_throw is not None:
-                    request = generator.throw(to_throw)
-                    to_throw = None
-                else:
-                    request = generator.send(to_send)
+                with use_execution_control(ctx.state.get("__execution_control__")):
+                    if to_throw is not None:
+                        request = generator.throw(to_throw)
+                        to_throw = None
+                    else:
+                        request = generator.send(to_send)
             except StopIteration as done:
                 return done.value if done.value is not None else state
+            except (DeadlineExceeded, ExecutionCancelled) as signal:
+                return self._stop_for_control(state, ctx, signal)
             to_send = None
             if isinstance(request, RunEvent):
                 yield request
@@ -426,6 +471,7 @@ class ReActLoop:
                 to_send = self._perform(request, ctx)
             except Exception as exc:  # noqa: BLE001 - handed to the node
                 to_throw = exc
+            yield from drain_retrieval_events(ctx)
 
     async def _adrive(
         self,
@@ -445,13 +491,17 @@ class ReActLoop:
         to_throw: Optional[BaseException] = None
         while True:
             try:
-                if to_throw is not None:
-                    request = generator.throw(to_throw)
-                    to_throw = None
-                else:
-                    request = generator.send(to_send)
+                with use_execution_control(ctx.state.get("__execution_control__")):
+                    if to_throw is not None:
+                        request = generator.throw(to_throw)
+                        to_throw = None
+                    else:
+                        request = generator.send(to_send)
             except StopIteration as done:
                 finished.append(done.value if done.value is not None else state)
+                return
+            except (DeadlineExceeded, ExecutionCancelled) as signal:
+                finished.append(self._stop_for_control(state, ctx, signal))
                 return
             to_send = None
             if isinstance(request, RunEvent):
@@ -465,9 +515,27 @@ class ReActLoop:
                 to_throw = exc
             else:
                 to_send = produced[0] if produced else None
+            for event in drain_retrieval_events(ctx):
+                yield event
 
     def _perform(self, effect: Any, ctx: ExecutionContext) -> Any:
         """Satisfy one effect by blocking on it."""
+
+        control = ctx.state.get("__execution_control__")
+        with use_execution_control(control), capture_run_retrievals(ctx, self.agent_name):
+            if control is not None:
+                control.check()
+            result = self._perform_effect(effect, ctx)
+            if control is not None:
+                try:
+                    control.check()
+                except (DeadlineExceeded, ExecutionCancelled) as signal:
+                    if isinstance(result, LLMResponse):
+                        signal.response = result
+                    raise
+            return result
+
+    def _perform_effect(self, effect: Any, ctx: ExecutionContext) -> Any:
 
         if isinstance(effect, ManageContext):
             with self._model_budget(ctx):
@@ -506,13 +574,21 @@ class ReActLoop:
         effect rather than run inline in the node.
         """
 
+        for provider in self.context_providers:
+            refresh = getattr(provider, "refresh_context", None)
+            if refresh is not None:
+                refresh(ctx)
         managed = self.short_term.manage(ctx.messages)
+        saved = 0
         if self.compressor is not None and self._near_budget(managed):
             managed, saved = self.compressor.compress_messages(
                 managed, self._latest_user(ctx)
             )
-            return managed, saved
-        return managed, 0
+        for provider in self.context_providers:
+            validate = getattr(provider, "validate_context", None)
+            if validate is not None:
+                validate(ctx, managed)
+        return managed, saved
 
     async def _aperform(
         self, effect: Any, ctx: ExecutionContext, produced: List[Any]
@@ -548,8 +624,11 @@ class ReActLoop:
             return
 
         messages = _wire_messages(effect.messages)
+        control = ctx.state.get("__execution_control__")
+        if control is not None:
+            control.check()
         bounded_stream = getattr(self.llm, "astream_with_budget", None)
-        with self._model_budget(ctx):
+        with self._model_budget(ctx), use_execution_control(control):
             pending_call = reserve_model_call(self.llm, messages, effect.tools,
                 allow_output_shrink=callable(bounded_stream))
         content = ""
@@ -562,15 +641,19 @@ class ReActLoop:
                 try:
                     # Keep the request's accounting context inside anext;
                     # caller code consuming a UI event may start another run.
-                    with pending_call.iteration_scope():
-                        chunk = await anext(stream)
+                    with pending_call.iteration_scope(), use_execution_control(control):
+                        if control is not None:
+                            control.check()
+                        chunk = await self._next_stream_chunk(stream, control)
                 except StopAsyncIteration:
                     break
+                if chunk.get("type") == "usage":
+                    measured_usage = Usage(**chunk["data"])
+                if control is not None:
+                    control.check()
                 if chunk.get("type") == "text":
                     content += chunk["data"]
                     yield RunEvent(TEXT, {"step": effect.step_index, "token": chunk["data"]})
-                elif chunk.get("type") == "usage":
-                    measured_usage = Usage(**chunk["data"])
                 elif chunk.get("type") == "tool_call":
                     data = chunk["data"]
                     tool_calls.append(ToolCall(
@@ -582,32 +665,112 @@ class ReActLoop:
                 estimated=True,
             )
             pending_call.settle(usage)
-            produced.append(LLMResponse(content=content, tool_calls=tool_calls, usage=usage))
+            response = LLMResponse(content=content, tool_calls=tool_calls, usage=usage)
+            if control is not None:
+                try:
+                    control.check()
+                except (DeadlineExceeded, ExecutionCancelled) as signal:
+                    signal.response = response
+                    raise
+            produced.append(response)
         except BaseException:
             if pending_call.active:
-                pending_call.mark_unknown()
+                if measured_usage is not None:
+                    pending_call.settle(measured_usage)
+                else:
+                    pending_call.mark_unknown()
             raise
         finally:
-            await stream.aclose()
-            ctx.tokens_used = ctx.token_budget.snapshot()["spent_tokens"]
+            try:
+                await asyncio.wait_for(stream.aclose(), timeout=0.25)
+            finally:
+                ctx.tokens_used = ctx.token_budget.snapshot()["spent_tokens"]
+
+    @staticmethod
+    async def _next_stream_chunk(stream: Any, control: Optional[ExecutionControl]) -> Any:
+        if control is None:
+            return await anext(stream)
+        pending = asyncio.ensure_future(anext(stream))
+        try:
+            while True:
+                control.check()
+                done, _ = await asyncio.wait((pending,), timeout=min(0.02, control.remaining()))
+                if done:
+                    # Deliver a received usage block to accounting before
+                    # checking cancellation; text is gated by the caller.
+                    return pending.result()
+        finally:
+            if not pending.done():
+                pending.cancel()
+                # Async transports, like synchronous timeout-aware clients,
+                # must cooperate with cancellation. Never leave an unowned
+                # anext running while closing its generator.
+                try:
+                    await pending
+                except (asyncio.CancelledError, StopAsyncIteration):
+                    pass
 
     # -- run scaffolding ----------------------------------------------------
     def _prepare_context(
-        self, task: str, resume_from: Optional[Dict[str, Any]]
+        self, task: str, resume_from: Optional[Dict[str, Any]],
+        execution_control: Optional[ExecutionControl] = None,
     ) -> ExecutionContext:
         if resume_from is not None:
             ctx = ExecutionContext.restore(copy.deepcopy(resume_from))
             self._restore_pending_tools(ctx)
             ctx.token_budget = TokenBudget(max(1, ctx.max_tokens), output_reserve_tokens=self.output_reserve_tokens,
                                            initial_tokens=ctx.tokens_used)
+            self._attach_control(ctx, execution_control)
+            try:
+                required = ctx.state.get("__context_provider_keys__", [])
+                available = {getattr(provider, "state_key", None): provider
+                             for provider in self.context_providers}
+                if not isinstance(required, list) or not all(isinstance(key, str) for key in required):
+                    raise ContextIntegrityError("Checkpoint context provider manifest is malformed.")
+                if len(required) != len(set(required)):
+                    raise ContextIntegrityError("Checkpoint context provider manifest contains duplicates.")
+                for message in ctx.messages:
+                    if "_context_key" in message:
+                        owner = message.get("_context_provider")
+                        if not isinstance(owner, str) or owner not in required:
+                            raise ContextIntegrityError("Checkpoint context lost its required provider manifest.")
+                for key in available:
+                    if key is not None and key in ctx.state and key not in required:
+                        raise ContextIntegrityError("Checkpoint run context is absent from its provider manifest.")
+                for key in required:
+                    provider = available.get(key)
+                    restore = getattr(provider, "restore_run", None)
+                    if restore is None or key not in ctx.state:
+                        raise ContextIntegrityError("Checkpoint requires an unavailable context provider: " + key)
+                    restore(ctx)
+            except (ContextIntegrityError, BudgetExceeded) as exc:
+                ctx.state["__preparation_error__"] = {
+                    "reason": "context_integrity" if isinstance(exc, ContextIntegrityError) else "budget",
+                    "message": str(exc),
+                }
             return ctx
         ctx = ExecutionContext(max_steps=self.max_steps, max_tokens=self.max_tokens)
         ctx.token_budget = TokenBudget(max(1, ctx.max_tokens), output_reserve_tokens=self.output_reserve_tokens)
+        self._attach_control(ctx, execution_control)
         ctx.add_message("system", self.system_prompt)
         try:
-            with self._model_budget(ctx):
+            with self._model_budget(ctx), use_execution_control(execution_control), capture_run_retrievals(ctx, self.agent_name):
+                if execution_control is not None:
+                    execution_control.check()
                 for provider in self.context_providers:
-                    prepared = list(provider.prepare(task))
+                    prepare_run = getattr(provider, "prepare_run", None)
+                    if prepare_run is not None:
+                        key = getattr(provider, "state_key", None)
+                        if not isinstance(key, str) or not key or key in ctx.state:
+                            raise ContextIntegrityError("Run context providers require unique state keys.")
+                        prepared = list(prepare_run(task, ctx))
+                        if key not in ctx.state:
+                            raise ContextIntegrityError("Run context provider did not initialize its state.")
+                        ctx.state.setdefault("__context_provider_keys__", []).append(key)
+                    else:
+                        prepared = list(provider.prepare(task))
+                    if execution_control is not None:
+                        execution_control.check()
                     validate = getattr(provider, "validate_prepared", None)
                     if validate is not None:
                         validate(task, prepared)
@@ -615,7 +778,14 @@ class ReActLoop:
                         role = str(message.get("role", "system"))
                         content = str(message.get("content", ""))
                         if content:
-                            ctx.add_message(role, content, **({"_protected_context": True} if message.get("_protected_context") else {}))
+                            metadata = {key: message[key] for key in ("_protected_context", "_context_key", "_context_provider")
+                                        if key in message}
+                            ctx.add_message(role, content, **metadata)
+        except (DeadlineExceeded, ExecutionCancelled) as exc:
+            ctx.state["__preparation_error__"] = {
+                "reason": "timed_out" if isinstance(exc, DeadlineExceeded) else "cancelled",
+                "message": str(exc),
+            }
         except (ContextIntegrityError, BudgetExceeded) as exc:
             ctx.state["__preparation_error__"] = {
                 "reason": "context_integrity" if isinstance(exc, ContextIntegrityError) else "budget",
@@ -687,6 +857,11 @@ class ReActLoop:
     def _initial_state(
         self, ctx: ExecutionContext, cancellation_event: Optional[threading.Event]
     ) -> Dict[str, Any]:
+        control = ctx.state.get("__execution_control__")
+        if control is not None:
+            if cancellation_event is not None and cancellation_event is not control.cancel_event:
+                raise ValueError("execution_control and cancellation_event must share one cancellation event.")
+            cancellation_event = control.cancel_event
         ctx.state[TOOL_CANCELLATION_EVENT_KEY] = cancellation_event
         return {
             "ctx": ctx,
@@ -694,11 +869,45 @@ class ReActLoop:
             "__cancellation_event__": cancellation_event,
         }
 
+    @staticmethod
+    def _attach_control(ctx: ExecutionContext, control: Optional[ExecutionControl]) -> None:
+        # Monotonic timestamps are process-local runtime state, not a resume policy.
+        ctx.state.pop(TOOL_DEADLINE_KEY, None)
+        ctx.state["__execution_control__"] = control
+        if control is not None:
+            ctx.state[TOOL_DEADLINE_KEY] = control.deadline
+            ctx.state[TOOL_CANCELLATION_EVENT_KEY] = control.cancel_event
+
+    @staticmethod
+    def _stop_for_control(
+        state: Dict[str, Any], ctx: ExecutionContext,
+        signal: Exception,
+    ) -> Dict[str, Any]:
+        reason = "timed_out" if isinstance(signal, DeadlineExceeded) else "cancelled"
+        response = getattr(signal, "response", None)
+        if ctx.current_step is not None:
+            ctx.current_step.error = str(signal)
+            if response is not None:
+                ctx.current_step.thought = response.content or ""
+        # The budget adapter already settled known usage before raising.
+        ctx.tokens_used = ctx.token_budget.snapshot()["spent_tokens"]
+        state.update(__next__="finish", __answer__=None, __stop_reason__=reason)
+        return state
+
     def _assemble(
         self, task: str, state: Dict[str, Any], ctx: ExecutionContext
     ) -> AgentResult:
         answer: Optional[str] = state.get("__answer__")
         stop_reason: str = state.get("__stop_reason__", "finished")
+
+        control = ctx.state.get("__execution_control__")
+        if control is not None and stop_reason not in ("cancelled", "timed_out"):
+            try:
+                control.check()
+            except (DeadlineExceeded, ExecutionCancelled) as signal:
+                self._stop_for_control(state, ctx, signal)
+                stop_reason = state["__stop_reason__"]
+                answer = None
 
         if answer is None:
             answer = self._force_finish(ctx)
@@ -716,12 +925,16 @@ class ReActLoop:
             checkpoint=ctx.checkpoint() if suspended else None,
             pending_job_ids=list(state.get("__pending_job_ids__", [])),
             token_budget=ctx.token_budget.snapshot(),
+            preparation_failed=bool(ctx.state.get("__preparation_error__")),
+            rag_results=retrieval_records(ctx),
+            rag_trace_truncated=retrieval_trace_truncated(ctx),
         )
-        if not suspended:
+        if not suspended and stop_reason not in ("cancelled", "timed_out"):
             # A suspended run has not completed, so it has nothing to offer
             # durable memory yet -- writing now would record a half-finished
             # conclusion as a fact.
-            self._record_memory_event(task, result, ctx)
+            with use_execution_control(control):
+                self._record_memory_event(task, result, ctx)
         return result
 
     def _max_transitions(self) -> int:
@@ -938,6 +1151,8 @@ class ReActLoop:
         yield RunEvent(THINK_STARTED, {"step": step.index})
         try:
             response = yield CallModel(managed, offered, step.index)
+        except (DeadlineExceeded, ExecutionCancelled):
+            raise
         except BudgetExceeded as exc:
             step.error = str(exc)
             state.update(__next__="finish", __answer__=None, __stop_reason__=f"budget: {exc}")

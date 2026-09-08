@@ -1,0 +1,1661 @@
+{
+  "task_id": "test-roaming-5",
+  "split": "test",
+  "family": "roaming",
+  "variant": 4,
+  "number": 15,
+  "customer_name": "Customer-015",
+  "label": "personal",
+  "prompt": "For Customer-015, use the personal line. I am abroad. Enable data roaming and confirm connectivity.",
+  "run_id": "8879bd87",
+  "mode": "sa",
+  "answer": "Data roaming has been enabled on the personal line (L-255) for Customer-015. Connectivity is confirmed while abroad, with the line connected on the P-basic plan.",
+  "error": null,
+  "wall_seconds": 5.115236500045285,
+  "answer_seconds": 5.114945300039835,
+  "drain_seconds": 0.00029120000544935465,
+  "usage": {
+    "actor": {
+      "calls": 7,
+      "prompt_tokens": 11457,
+      "completion_tokens": 356,
+      "model_seconds": 5.1069399998523295,
+      "total_tokens": 11813
+    },
+    "drafter": {
+      "calls": 7,
+      "prompt_tokens": 16189,
+      "completion_tokens": 385,
+      "model_seconds": 4.946625900105573,
+      "total_tokens": 16574
+    },
+    "total_tokens": 28387,
+    "discarded_draft_tokens": 2620,
+    "estimated": false,
+    "unknown_calls": 0
+  },
+  "budget": {
+    "max_total_tokens": 150000,
+    "output_reserve_tokens": 256,
+    "spent_tokens": 28387,
+    "estimated_tokens": 0,
+    "reserved_tokens": 0,
+    "uncertain_tokens": 0,
+    "total_tokens": 28387,
+    "remaining_tokens": 121613,
+    "pending_requests": 0,
+    "unknown_requests": 0,
+    "reservation_overruns": 0,
+    "over_budget": false,
+    "usage_complete": true
+  },
+  "actions": [
+    {
+      "name": "lookup_customer",
+      "arguments": {
+        "customer_name": "Customer-015"
+      },
+      "observation": "{\"customer_id\": \"C-465\", \"customer_name\": \"Customer-015\"}",
+      "source": "anchor",
+      "request_id": "8879bd87-0",
+      "macro_id": null,
+      "committed_seconds": 1.0255075000459328,
+      "tool_seconds": 0.0007061000214889646,
+      "state_hash": "27fdfd95bd0c130965543fc21401957467e9c897a8e0eec604b1f4c70f254130"
+    },
+    {
+      "name": "list_lines",
+      "arguments": {
+        "customer_id": "C-465"
+      },
+      "observation": "[{\"label\": \"personal\", \"line_id\": \"L-255\"}, {\"label\": \"work\", \"line_id\": \"L-other-15\"}]",
+      "source": "anchor",
+      "request_id": "8879bd87-2",
+      "macro_id": null,
+      "committed_seconds": 1.7996889000060037,
+      "tool_seconds": 0.0008195999544113874,
+      "state_hash": "fc740835dcc2b45ecff8164e98641a6fa3865a38464d4e3aa4ae5119aa764d89"
+    },
+    {
+      "name": "get_line",
+      "arguments": {
+        "line_id": "L-255"
+      },
+      "observation": "{\"abroad\": true, \"addon_gb\": 0, \"device_id\": \"D-345\", \"label\": \"personal\", \"line_id\": \"L-255\", \"plan_id\": \"P-basic\", \"used_gb\": 3}",
+      "source": "anchor",
+      "request_id": "8879bd87-4",
+      "macro_id": null,
+      "committed_seconds": 2.6798667000839487,
+      "tool_seconds": 0.000498299952596426,
+      "state_hash": "32527a4ebfec51814dfa2f247e854014deb1473ab8a2bca929ceefa0df28cb29"
+    },
+    {
+      "name": "inspect_device",
+      "arguments": {
+        "device_id": "D-345"
+      },
+      "observation": "{\"device_id\": \"D-345\", \"mobile_data\": true, \"roaming\": false, \"sim_locked\": false}",
+      "source": "anchor",
+      "request_id": "8879bd87-6",
+      "macro_id": null,
+      "committed_seconds": 3.339450400089845,
+      "tool_seconds": 0.0005382000235840678,
+      "state_hash": "9716a5c31e1e530da2085ec83c8e36898f4720a66be222154cd4a3e698a3d191"
+    },
+    {
+      "name": "set_roaming",
+      "arguments": {
+        "device_id": "D-345",
+        "enabled": true
+      },
+      "observation": "{\"ok\": true}",
+      "source": "anchor",
+      "request_id": "8879bd87-7",
+      "macro_id": null,
+      "committed_seconds": 4.036430400097743,
+      "tool_seconds": 0.0006122000049799681,
+      "state_hash": "1b15758ff1488dad450d9b4a0896255cc6c153157a59fef17f0167ff86f4444a"
+    },
+    {
+      "name": "check_service",
+      "arguments": {
+        "line_id": "L-255"
+      },
+      "observation": "{\"connected\": true, \"plan_id\": \"P-basic\", \"remaining_gb\": 7}",
+      "source": "anchor",
+      "request_id": "8879bd87-9",
+      "macro_id": null,
+      "committed_seconds": 4.531989000039175,
+      "tool_seconds": 0.0005435000639408827,
+      "state_hash": "64de5cc261369a0f5f3ba8dd99ae406460a2ab8c7b647c2e080166c7162a0459"
+    }
+  ],
+  "calls": [
+    {
+      "request_id": "8879bd87-0",
+      "role": "drafter",
+      "started_seconds": 0.0010122000239789486,
+      "messages": [
+        {
+          "role": "system",
+          "content": "You operate a sandbox telecom support system. Resolve only the user's request.\nUse one tool call per turn, with concrete arguments from the user or tool results.\nFirst look up the customer, list their lines, and inspect the line matching the requested label.\nInspect the device before changing device settings. Inspect usage before buying data.\nInspect the current plan and available plans before a plan change. Choose the cheapest plan/addon\nthat meets the user's requirement. Never invent identifiers or touch a different line.\nTool observations are authoritative. A successful mutation still requires check_service on the\ntarget line. Once the request is satisfied and checked, give a brief final answer mentioning the\ncustomer and the outcome. Do not repeat successful work. Do not ask for confirmation: all changes\nare expressly authorized, and this system is an isolated simulation.\n\nReference trajectories from other tasks (adapt IDs; follow actual observations):\n[{\"task_id\":\"reference-roaming-1\",\"user\":\"For Customer-011, use the personal line. I am abroad. Enable data roaming and confirm connectivity.\",\"trajectory\":[{\"name\":\"lookup_customer\",\"arguments\":{\"customer_name\":\"Customer-011\"},\"observation\":\"{\\\"customer_id\\\": \\\"C-341\\\", \\\"customer_name\\\": \\\"Customer-011\\\"}\"},{\"name\":\"list_lines\",\"arguments\":{\"customer_id\":\"C-341\"},\"observation\":\"[{\\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-187\\\"}, {\\\"label\\\": \\\"work\\\", \\\"line_id\\\": \\\"L-other-11\\\"}]\"},{\"name\":\"get_line\",\"arguments\":{\"line_id\":\"L-187\"},\"observation\":\"{\\\"abroad\\\": true, \\\"addon_gb\\\": 0, \\\"device_id\\\": \\\"D-253\\\", \\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-187\\\", \\\"plan_id\\\": \\\"P-basic\\\", \\\"used_gb\\\": 3}\"},{\"name\":\"inspect_device\",\"arguments\":{\"device_id\":\"D-253\"},\"observation\":\"{\\\"device_id\\\": \\\"D-253\\\", \\\"mobile_data\\\": true, \\\"roaming\\\": false, \\\"sim_locked\\\": false}\"},{\"name\":\"set_roaming\",\"arguments\":{\"device_id\":\"D-253\",\"enabled\":true},\"observation\":\"{\\\"ok\\\": true}\"},{\"name\":\"check_service\",\"arguments\":{\"line_id\":\"L-187\"},\"observation\":\"{\\\"connected\\\": true, \\\"plan_id\\\": \\\"P-basic\\\", \\\"remaining_gb\\\": 7}\"}]},{\"task_id\":\"reference-roaming-3\",\"user\":\"For Customer-013, use the personal line. I am abroad. Enable data roaming and confirm connectivity.\",\"trajectory\":[{\"name\":\"lookup_customer\",\"arguments\":{\"customer_name\":\"Customer-013\"},\"observation\":\"{\\\"customer_id\\\": \\\"C-403\\\", \\\"customer_name\\\": \\\"Customer-013\\\"}\"},{\"name\":\"list_lines\",\"arguments\":{\"customer_id\":\"C-403\"},\"observation\":\"[{\\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-221\\\"}, {\\\"label\\\": \\\"work\\\", \\\"line_id\\\": \\\"L-other-13\\\"}]\"},{\"name\":\"get_line\",\"arguments\":{\"line_id\":\"L-221\"},\"observation\":\"{\\\"abroad\\\": true, \\\"addon_gb\\\": 0, \\\"device_id\\\": \\\"D-299\\\", \\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-221\\\", \\\"plan_id\\\": \\\"P-basic\\\", \\\"used_gb\\\": 3}\"},{\"name\":\"inspect_device\",\"arguments\":{\"device_id\":\"D-299\"},\"observation\":\"{\\\"device_id\\\": \\\"D-299\\\", \\\"mobile_data\\\": true, \\\"roaming\\\": false, \\\"sim_locked\\\": false}\"},{\"name\":\"set_roaming\",\"arguments\":{\"device_id\":\"D-299\",\"enabled\":true},\"observation\":\"{\\\"ok\\\": true}\"},{\"name\":\"check_service\",\"arguments\":{\"line_id\":\"L-221\"},\"observation\":\"{\\\"connected\\\": true, \\\"plan_id\\\": \\\"P-basic\\\", \\\"remaining_gb\\\": 7}\"}]}]"
+        },
+        {
+          "role": "user",
+          "content": "For Customer-015, use the personal line. I am abroad. Enable data roaming and confirm connectivity."
+        }
+      ],
+      "prompt_tokens": 2045,
+      "completion_tokens": 73,
+      "estimated": false,
+      "cached_tokens": 1920,
+      "response": {
+        "content": "I'll help Customer-015 enable data roaming on their personal line. Let me start by looking up the customer and their lines.",
+        "actions": [
+          {
+            "name": "lookup_customer",
+            "arguments": {
+              "customer_name": "Customer-015"
+            }
+          }
+        ]
+      },
+      "seconds": 0.8064585000975057
+    },
+    {
+      "request_id": "8879bd87-1",
+      "role": "actor",
+      "started_seconds": 0.0024418000830337405,
+      "messages": [
+        {
+          "role": "system",
+          "content": "You operate a sandbox telecom support system. Resolve only the user's request.\nUse one tool call per turn, with concrete arguments from the user or tool results.\nFirst look up the customer, list their lines, and inspect the line matching the requested label.\nInspect the device before changing device settings. Inspect usage before buying data.\nInspect the current plan and available plans before a plan change. Choose the cheapest plan/addon\nthat meets the user's requirement. Never invent identifiers or touch a different line.\nTool observations are authoritative. A successful mutation still requires check_service on the\ntarget line. Once the request is satisfied and checked, give a brief final answer mentioning the\ncustomer and the outcome. Do not repeat successful work. Do not ask for confirmation: all changes\nare expressly authorized, and this system is an isolated simulation."
+        },
+        {
+          "role": "user",
+          "content": "For Customer-015, use the personal line. I am abroad. Enable data roaming and confirm connectivity."
+        }
+      ],
+      "prompt_tokens": 1369,
+      "completion_tokens": 60,
+      "estimated": false,
+      "cached_tokens": 1280,
+      "response": {
+        "content": "I'll start by looking up the customer and their lines.",
+        "actions": [
+          {
+            "name": "lookup_customer",
+            "arguments": {
+              "customer_name": "Customer-015"
+            }
+          }
+        ]
+      },
+      "seconds": 1.0219107000157237
+    },
+    {
+      "request_id": "8879bd87-2",
+      "role": "drafter",
+      "started_seconds": 0.8094317000359297,
+      "messages": [
+        {
+          "role": "system",
+          "content": "You operate a sandbox telecom support system. Resolve only the user's request.\nUse one tool call per turn, with concrete arguments from the user or tool results.\nFirst look up the customer, list their lines, and inspect the line matching the requested label.\nInspect the device before changing device settings. Inspect usage before buying data.\nInspect the current plan and available plans before a plan change. Choose the cheapest plan/addon\nthat meets the user's requirement. Never invent identifiers or touch a different line.\nTool observations are authoritative. A successful mutation still requires check_service on the\ntarget line. Once the request is satisfied and checked, give a brief final answer mentioning the\ncustomer and the outcome. Do not repeat successful work. Do not ask for confirmation: all changes\nare expressly authorized, and this system is an isolated simulation.\n\nReference trajectories from other tasks (adapt IDs; follow actual observations):\n[{\"task_id\":\"reference-roaming-1\",\"user\":\"For Customer-011, use the personal line. I am abroad. Enable data roaming and confirm connectivity.\",\"trajectory\":[{\"name\":\"lookup_customer\",\"arguments\":{\"customer_name\":\"Customer-011\"},\"observation\":\"{\\\"customer_id\\\": \\\"C-341\\\", \\\"customer_name\\\": \\\"Customer-011\\\"}\"},{\"name\":\"list_lines\",\"arguments\":{\"customer_id\":\"C-341\"},\"observation\":\"[{\\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-187\\\"}, {\\\"label\\\": \\\"work\\\", \\\"line_id\\\": \\\"L-other-11\\\"}]\"},{\"name\":\"get_line\",\"arguments\":{\"line_id\":\"L-187\"},\"observation\":\"{\\\"abroad\\\": true, \\\"addon_gb\\\": 0, \\\"device_id\\\": \\\"D-253\\\", \\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-187\\\", \\\"plan_id\\\": \\\"P-basic\\\", \\\"used_gb\\\": 3}\"},{\"name\":\"inspect_device\",\"arguments\":{\"device_id\":\"D-253\"},\"observation\":\"{\\\"device_id\\\": \\\"D-253\\\", \\\"mobile_data\\\": true, \\\"roaming\\\": false, \\\"sim_locked\\\": false}\"},{\"name\":\"set_roaming\",\"arguments\":{\"device_id\":\"D-253\",\"enabled\":true},\"observation\":\"{\\\"ok\\\": true}\"},{\"name\":\"check_service\",\"arguments\":{\"line_id\":\"L-187\"},\"observation\":\"{\\\"connected\\\": true, \\\"plan_id\\\": \\\"P-basic\\\", \\\"remaining_gb\\\": 7}\"}]},{\"task_id\":\"reference-roaming-3\",\"user\":\"For Customer-013, use the personal line. I am abroad. Enable data roaming and confirm connectivity.\",\"trajectory\":[{\"name\":\"lookup_customer\",\"arguments\":{\"customer_name\":\"Customer-013\"},\"observation\":\"{\\\"customer_id\\\": \\\"C-403\\\", \\\"customer_name\\\": \\\"Customer-013\\\"}\"},{\"name\":\"list_lines\",\"arguments\":{\"customer_id\":\"C-403\"},\"observation\":\"[{\\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-221\\\"}, {\\\"label\\\": \\\"work\\\", \\\"line_id\\\": \\\"L-other-13\\\"}]\"},{\"name\":\"get_line\",\"arguments\":{\"line_id\":\"L-221\"},\"observation\":\"{\\\"abroad\\\": true, \\\"addon_gb\\\": 0, \\\"device_id\\\": \\\"D-299\\\", \\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-221\\\", \\\"plan_id\\\": \\\"P-basic\\\", \\\"used_gb\\\": 3}\"},{\"name\":\"inspect_device\",\"arguments\":{\"device_id\":\"D-299\"},\"observation\":\"{\\\"device_id\\\": \\\"D-299\\\", \\\"mobile_data\\\": true, \\\"roaming\\\": false, \\\"sim_locked\\\": false}\"},{\"name\":\"set_roaming\",\"arguments\":{\"device_id\":\"D-299\",\"enabled\":true},\"observation\":\"{\\\"ok\\\": true}\"},{\"name\":\"check_service\",\"arguments\":{\"line_id\":\"L-221\"},\"observation\":\"{\\\"connected\\\": true, \\\"plan_id\\\": \\\"P-basic\\\", \\\"remaining_gb\\\": 7}\"}]}]"
+        },
+        {
+          "role": "user",
+          "content": "For Customer-015, use the personal line. I am abroad. Enable data roaming and confirm connectivity."
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_ZoWbHhEg4aMgtdhvU1VT2651",
+              "type": "function",
+              "function": {
+                "name": "lookup_customer",
+                "arguments": "{\"customer_name\": \"Customer-015\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_ZoWbHhEg4aMgtdhvU1VT2651",
+          "name": "lookup_customer",
+          "content": "{\"customer_id\": \"C-465\", \"customer_name\": \"Customer-015\"}"
+        }
+      ],
+      "prompt_tokens": 2123,
+      "completion_tokens": 46,
+      "estimated": false,
+      "cached_tokens": 2048,
+      "response": {
+        "content": "",
+        "actions": [
+          {
+            "name": "list_lines",
+            "arguments": {
+              "customer_id": "C-465"
+            }
+          }
+        ]
+      },
+      "seconds": 0.5101150000700727
+    },
+    {
+      "request_id": "8879bd87-3",
+      "role": "actor",
+      "started_seconds": 1.0255503000225872,
+      "messages": [
+        {
+          "role": "system",
+          "content": "You operate a sandbox telecom support system. Resolve only the user's request.\nUse one tool call per turn, with concrete arguments from the user or tool results.\nFirst look up the customer, list their lines, and inspect the line matching the requested label.\nInspect the device before changing device settings. Inspect usage before buying data.\nInspect the current plan and available plans before a plan change. Choose the cheapest plan/addon\nthat meets the user's requirement. Never invent identifiers or touch a different line.\nTool observations are authoritative. A successful mutation still requires check_service on the\ntarget line. Once the request is satisfied and checked, give a brief final answer mentioning the\ncustomer and the outcome. Do not repeat successful work. Do not ask for confirmation: all changes\nare expressly authorized, and this system is an isolated simulation."
+        },
+        {
+          "role": "user",
+          "content": "For Customer-015, use the personal line. I am abroad. Enable data roaming and confirm connectivity."
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_jm4Wtb9us7ISSAR6R0zZ0582",
+              "type": "function",
+              "function": {
+                "name": "lookup_customer",
+                "arguments": "{\"customer_name\": \"Customer-015\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_jm4Wtb9us7ISSAR6R0zZ0582",
+          "name": "lookup_customer",
+          "content": "{\"customer_id\": \"C-465\", \"customer_name\": \"Customer-015\"}"
+        }
+      ],
+      "prompt_tokens": 1447,
+      "completion_tokens": 46,
+      "estimated": false,
+      "cached_tokens": 1408,
+      "response": {
+        "content": "",
+        "actions": [
+          {
+            "name": "list_lines",
+            "arguments": {
+              "customer_id": "C-465"
+            }
+          }
+        ]
+      },
+      "seconds": 0.7731980999233201
+    },
+    {
+      "request_id": "8879bd87-4",
+      "role": "drafter",
+      "started_seconds": 1.322813400067389,
+      "messages": [
+        {
+          "role": "system",
+          "content": "You operate a sandbox telecom support system. Resolve only the user's request.\nUse one tool call per turn, with concrete arguments from the user or tool results.\nFirst look up the customer, list their lines, and inspect the line matching the requested label.\nInspect the device before changing device settings. Inspect usage before buying data.\nInspect the current plan and available plans before a plan change. Choose the cheapest plan/addon\nthat meets the user's requirement. Never invent identifiers or touch a different line.\nTool observations are authoritative. A successful mutation still requires check_service on the\ntarget line. Once the request is satisfied and checked, give a brief final answer mentioning the\ncustomer and the outcome. Do not repeat successful work. Do not ask for confirmation: all changes\nare expressly authorized, and this system is an isolated simulation.\n\nReference trajectories from other tasks (adapt IDs; follow actual observations):\n[{\"task_id\":\"reference-roaming-1\",\"user\":\"For Customer-011, use the personal line. I am abroad. Enable data roaming and confirm connectivity.\",\"trajectory\":[{\"name\":\"lookup_customer\",\"arguments\":{\"customer_name\":\"Customer-011\"},\"observation\":\"{\\\"customer_id\\\": \\\"C-341\\\", \\\"customer_name\\\": \\\"Customer-011\\\"}\"},{\"name\":\"list_lines\",\"arguments\":{\"customer_id\":\"C-341\"},\"observation\":\"[{\\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-187\\\"}, {\\\"label\\\": \\\"work\\\", \\\"line_id\\\": \\\"L-other-11\\\"}]\"},{\"name\":\"get_line\",\"arguments\":{\"line_id\":\"L-187\"},\"observation\":\"{\\\"abroad\\\": true, \\\"addon_gb\\\": 0, \\\"device_id\\\": \\\"D-253\\\", \\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-187\\\", \\\"plan_id\\\": \\\"P-basic\\\", \\\"used_gb\\\": 3}\"},{\"name\":\"inspect_device\",\"arguments\":{\"device_id\":\"D-253\"},\"observation\":\"{\\\"device_id\\\": \\\"D-253\\\", \\\"mobile_data\\\": true, \\\"roaming\\\": false, \\\"sim_locked\\\": false}\"},{\"name\":\"set_roaming\",\"arguments\":{\"device_id\":\"D-253\",\"enabled\":true},\"observation\":\"{\\\"ok\\\": true}\"},{\"name\":\"check_service\",\"arguments\":{\"line_id\":\"L-187\"},\"observation\":\"{\\\"connected\\\": true, \\\"plan_id\\\": \\\"P-basic\\\", \\\"remaining_gb\\\": 7}\"}]},{\"task_id\":\"reference-roaming-3\",\"user\":\"For Customer-013, use the personal line. I am abroad. Enable data roaming and confirm connectivity.\",\"trajectory\":[{\"name\":\"lookup_customer\",\"arguments\":{\"customer_name\":\"Customer-013\"},\"observation\":\"{\\\"customer_id\\\": \\\"C-403\\\", \\\"customer_name\\\": \\\"Customer-013\\\"}\"},{\"name\":\"list_lines\",\"arguments\":{\"customer_id\":\"C-403\"},\"observation\":\"[{\\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-221\\\"}, {\\\"label\\\": \\\"work\\\", \\\"line_id\\\": \\\"L-other-13\\\"}]\"},{\"name\":\"get_line\",\"arguments\":{\"line_id\":\"L-221\"},\"observation\":\"{\\\"abroad\\\": true, \\\"addon_gb\\\": 0, \\\"device_id\\\": \\\"D-299\\\", \\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-221\\\", \\\"plan_id\\\": \\\"P-basic\\\", \\\"used_gb\\\": 3}\"},{\"name\":\"inspect_device\",\"arguments\":{\"device_id\":\"D-299\"},\"observation\":\"{\\\"device_id\\\": \\\"D-299\\\", \\\"mobile_data\\\": true, \\\"roaming\\\": false, \\\"sim_locked\\\": false}\"},{\"name\":\"set_roaming\",\"arguments\":{\"device_id\":\"D-299\",\"enabled\":true},\"observation\":\"{\\\"ok\\\": true}\"},{\"name\":\"check_service\",\"arguments\":{\"line_id\":\"L-221\"},\"observation\":\"{\\\"connected\\\": true, \\\"plan_id\\\": \\\"P-basic\\\", \\\"remaining_gb\\\": 7}\"}]}]"
+        },
+        {
+          "role": "user",
+          "content": "For Customer-015, use the personal line. I am abroad. Enable data roaming and confirm connectivity."
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_ZoWbHhEg4aMgtdhvU1VT2651",
+              "type": "function",
+              "function": {
+                "name": "lookup_customer",
+                "arguments": "{\"customer_name\": \"Customer-015\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_ZoWbHhEg4aMgtdhvU1VT2651",
+          "name": "lookup_customer",
+          "content": "{\"customer_id\": \"C-465\", \"customer_name\": \"Customer-015\"}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_uU2qy2yJ2DTM1ZcpBmeZ6032",
+              "type": "function",
+              "function": {
+                "name": "list_lines",
+                "arguments": "{\"customer_id\": \"C-465\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_uU2qy2yJ2DTM1ZcpBmeZ6032",
+          "name": "list_lines",
+          "content": "[{\"label\": \"personal\", \"line_id\": \"L-255\"}, {\"label\": \"work\", \"line_id\": \"L-other-15\"}]"
+        }
+      ],
+      "prompt_tokens": 2214,
+      "completion_tokens": 46,
+      "estimated": false,
+      "cached_tokens": 2176,
+      "response": {
+        "content": "",
+        "actions": [
+          {
+            "name": "get_line",
+            "arguments": {
+              "line_id": "L-255"
+            }
+          }
+        ]
+      },
+      "seconds": 0.5115879999939352
+    },
+    {
+      "request_id": "8879bd87-5",
+      "role": "actor",
+      "started_seconds": 1.7997299000853673,
+      "messages": [
+        {
+          "role": "system",
+          "content": "You operate a sandbox telecom support system. Resolve only the user's request.\nUse one tool call per turn, with concrete arguments from the user or tool results.\nFirst look up the customer, list their lines, and inspect the line matching the requested label.\nInspect the device before changing device settings. Inspect usage before buying data.\nInspect the current plan and available plans before a plan change. Choose the cheapest plan/addon\nthat meets the user's requirement. Never invent identifiers or touch a different line.\nTool observations are authoritative. A successful mutation still requires check_service on the\ntarget line. Once the request is satisfied and checked, give a brief final answer mentioning the\ncustomer and the outcome. Do not repeat successful work. Do not ask for confirmation: all changes\nare expressly authorized, and this system is an isolated simulation."
+        },
+        {
+          "role": "user",
+          "content": "For Customer-015, use the personal line. I am abroad. Enable data roaming and confirm connectivity."
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_jm4Wtb9us7ISSAR6R0zZ0582",
+              "type": "function",
+              "function": {
+                "name": "lookup_customer",
+                "arguments": "{\"customer_name\": \"Customer-015\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_jm4Wtb9us7ISSAR6R0zZ0582",
+          "name": "lookup_customer",
+          "content": "{\"customer_id\": \"C-465\", \"customer_name\": \"Customer-015\"}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_2UcQA8Dg2pSm8ym0YpOW9992",
+              "type": "function",
+              "function": {
+                "name": "list_lines",
+                "arguments": "{\"customer_id\": \"C-465\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_2UcQA8Dg2pSm8ym0YpOW9992",
+          "name": "list_lines",
+          "content": "[{\"label\": \"personal\", \"line_id\": \"L-255\"}, {\"label\": \"work\", \"line_id\": \"L-other-15\"}]"
+        }
+      ],
+      "prompt_tokens": 1538,
+      "completion_tokens": 46,
+      "estimated": false,
+      "cached_tokens": 1536,
+      "response": {
+        "content": "",
+        "actions": [
+          {
+            "name": "get_line",
+            "arguments": {
+              "line_id": "L-255"
+            }
+          }
+        ]
+      },
+      "seconds": 0.8793347999453545
+    },
+    {
+      "request_id": "8879bd87-6",
+      "role": "drafter",
+      "started_seconds": 1.8358864000765607,
+      "messages": [
+        {
+          "role": "system",
+          "content": "You operate a sandbox telecom support system. Resolve only the user's request.\nUse one tool call per turn, with concrete arguments from the user or tool results.\nFirst look up the customer, list their lines, and inspect the line matching the requested label.\nInspect the device before changing device settings. Inspect usage before buying data.\nInspect the current plan and available plans before a plan change. Choose the cheapest plan/addon\nthat meets the user's requirement. Never invent identifiers or touch a different line.\nTool observations are authoritative. A successful mutation still requires check_service on the\ntarget line. Once the request is satisfied and checked, give a brief final answer mentioning the\ncustomer and the outcome. Do not repeat successful work. Do not ask for confirmation: all changes\nare expressly authorized, and this system is an isolated simulation.\n\nReference trajectories from other tasks (adapt IDs; follow actual observations):\n[{\"task_id\":\"reference-roaming-1\",\"user\":\"For Customer-011, use the personal line. I am abroad. Enable data roaming and confirm connectivity.\",\"trajectory\":[{\"name\":\"lookup_customer\",\"arguments\":{\"customer_name\":\"Customer-011\"},\"observation\":\"{\\\"customer_id\\\": \\\"C-341\\\", \\\"customer_name\\\": \\\"Customer-011\\\"}\"},{\"name\":\"list_lines\",\"arguments\":{\"customer_id\":\"C-341\"},\"observation\":\"[{\\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-187\\\"}, {\\\"label\\\": \\\"work\\\", \\\"line_id\\\": \\\"L-other-11\\\"}]\"},{\"name\":\"get_line\",\"arguments\":{\"line_id\":\"L-187\"},\"observation\":\"{\\\"abroad\\\": true, \\\"addon_gb\\\": 0, \\\"device_id\\\": \\\"D-253\\\", \\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-187\\\", \\\"plan_id\\\": \\\"P-basic\\\", \\\"used_gb\\\": 3}\"},{\"name\":\"inspect_device\",\"arguments\":{\"device_id\":\"D-253\"},\"observation\":\"{\\\"device_id\\\": \\\"D-253\\\", \\\"mobile_data\\\": true, \\\"roaming\\\": false, \\\"sim_locked\\\": false}\"},{\"name\":\"set_roaming\",\"arguments\":{\"device_id\":\"D-253\",\"enabled\":true},\"observation\":\"{\\\"ok\\\": true}\"},{\"name\":\"check_service\",\"arguments\":{\"line_id\":\"L-187\"},\"observation\":\"{\\\"connected\\\": true, \\\"plan_id\\\": \\\"P-basic\\\", \\\"remaining_gb\\\": 7}\"}]},{\"task_id\":\"reference-roaming-3\",\"user\":\"For Customer-013, use the personal line. I am abroad. Enable data roaming and confirm connectivity.\",\"trajectory\":[{\"name\":\"lookup_customer\",\"arguments\":{\"customer_name\":\"Customer-013\"},\"observation\":\"{\\\"customer_id\\\": \\\"C-403\\\", \\\"customer_name\\\": \\\"Customer-013\\\"}\"},{\"name\":\"list_lines\",\"arguments\":{\"customer_id\":\"C-403\"},\"observation\":\"[{\\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-221\\\"}, {\\\"label\\\": \\\"work\\\", \\\"line_id\\\": \\\"L-other-13\\\"}]\"},{\"name\":\"get_line\",\"arguments\":{\"line_id\":\"L-221\"},\"observation\":\"{\\\"abroad\\\": true, \\\"addon_gb\\\": 0, \\\"device_id\\\": \\\"D-299\\\", \\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-221\\\", \\\"plan_id\\\": \\\"P-basic\\\", \\\"used_gb\\\": 3}\"},{\"name\":\"inspect_device\",\"arguments\":{\"device_id\":\"D-299\"},\"observation\":\"{\\\"device_id\\\": \\\"D-299\\\", \\\"mobile_data\\\": true, \\\"roaming\\\": false, \\\"sim_locked\\\": false}\"},{\"name\":\"set_roaming\",\"arguments\":{\"device_id\":\"D-299\",\"enabled\":true},\"observation\":\"{\\\"ok\\\": true}\"},{\"name\":\"check_service\",\"arguments\":{\"line_id\":\"L-221\"},\"observation\":\"{\\\"connected\\\": true, \\\"plan_id\\\": \\\"P-basic\\\", \\\"remaining_gb\\\": 7}\"}]}]"
+        },
+        {
+          "role": "user",
+          "content": "For Customer-015, use the personal line. I am abroad. Enable data roaming and confirm connectivity."
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_ZoWbHhEg4aMgtdhvU1VT2651",
+              "type": "function",
+              "function": {
+                "name": "lookup_customer",
+                "arguments": "{\"customer_name\": \"Customer-015\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_ZoWbHhEg4aMgtdhvU1VT2651",
+          "name": "lookup_customer",
+          "content": "{\"customer_id\": \"C-465\", \"customer_name\": \"Customer-015\"}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_uU2qy2yJ2DTM1ZcpBmeZ6032",
+              "type": "function",
+              "function": {
+                "name": "list_lines",
+                "arguments": "{\"customer_id\": \"C-465\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_uU2qy2yJ2DTM1ZcpBmeZ6032",
+          "name": "list_lines",
+          "content": "[{\"label\": \"personal\", \"line_id\": \"L-255\"}, {\"label\": \"work\", \"line_id\": \"L-other-15\"}]"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_mN2Jmq2ELwIQXiFxEmF85299",
+              "type": "function",
+              "function": {
+                "name": "get_line",
+                "arguments": "{\"line_id\": \"L-255\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_mN2Jmq2ELwIQXiFxEmF85299",
+          "name": "get_line",
+          "content": "{\"abroad\": true, \"addon_gb\": 0, \"device_id\": \"D-345\", \"label\": \"personal\", \"line_id\": \"L-255\", \"plan_id\": \"P-basic\", \"used_gb\": 3}"
+        }
+      ],
+      "prompt_tokens": 2327,
+      "completion_tokens": 47,
+      "estimated": false,
+      "cached_tokens": 2304,
+      "response": {
+        "content": "",
+        "actions": [
+          {
+            "name": "inspect_device",
+            "arguments": {
+              "device_id": "D-345"
+            }
+          }
+        ]
+      },
+      "seconds": 0.48026610002852976
+    },
+    {
+      "request_id": "8879bd87-7",
+      "role": "drafter",
+      "started_seconds": 2.3176826999988407,
+      "messages": [
+        {
+          "role": "system",
+          "content": "You operate a sandbox telecom support system. Resolve only the user's request.\nUse one tool call per turn, with concrete arguments from the user or tool results.\nFirst look up the customer, list their lines, and inspect the line matching the requested label.\nInspect the device before changing device settings. Inspect usage before buying data.\nInspect the current plan and available plans before a plan change. Choose the cheapest plan/addon\nthat meets the user's requirement. Never invent identifiers or touch a different line.\nTool observations are authoritative. A successful mutation still requires check_service on the\ntarget line. Once the request is satisfied and checked, give a brief final answer mentioning the\ncustomer and the outcome. Do not repeat successful work. Do not ask for confirmation: all changes\nare expressly authorized, and this system is an isolated simulation.\n\nReference trajectories from other tasks (adapt IDs; follow actual observations):\n[{\"task_id\":\"reference-roaming-1\",\"user\":\"For Customer-011, use the personal line. I am abroad. Enable data roaming and confirm connectivity.\",\"trajectory\":[{\"name\":\"lookup_customer\",\"arguments\":{\"customer_name\":\"Customer-011\"},\"observation\":\"{\\\"customer_id\\\": \\\"C-341\\\", \\\"customer_name\\\": \\\"Customer-011\\\"}\"},{\"name\":\"list_lines\",\"arguments\":{\"customer_id\":\"C-341\"},\"observation\":\"[{\\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-187\\\"}, {\\\"label\\\": \\\"work\\\", \\\"line_id\\\": \\\"L-other-11\\\"}]\"},{\"name\":\"get_line\",\"arguments\":{\"line_id\":\"L-187\"},\"observation\":\"{\\\"abroad\\\": true, \\\"addon_gb\\\": 0, \\\"device_id\\\": \\\"D-253\\\", \\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-187\\\", \\\"plan_id\\\": \\\"P-basic\\\", \\\"used_gb\\\": 3}\"},{\"name\":\"inspect_device\",\"arguments\":{\"device_id\":\"D-253\"},\"observation\":\"{\\\"device_id\\\": \\\"D-253\\\", \\\"mobile_data\\\": true, \\\"roaming\\\": false, \\\"sim_locked\\\": false}\"},{\"name\":\"set_roaming\",\"arguments\":{\"device_id\":\"D-253\",\"enabled\":true},\"observation\":\"{\\\"ok\\\": true}\"},{\"name\":\"check_service\",\"arguments\":{\"line_id\":\"L-187\"},\"observation\":\"{\\\"connected\\\": true, \\\"plan_id\\\": \\\"P-basic\\\", \\\"remaining_gb\\\": 7}\"}]},{\"task_id\":\"reference-roaming-3\",\"user\":\"For Customer-013, use the personal line. I am abroad. Enable data roaming and confirm connectivity.\",\"trajectory\":[{\"name\":\"lookup_customer\",\"arguments\":{\"customer_name\":\"Customer-013\"},\"observation\":\"{\\\"customer_id\\\": \\\"C-403\\\", \\\"customer_name\\\": \\\"Customer-013\\\"}\"},{\"name\":\"list_lines\",\"arguments\":{\"customer_id\":\"C-403\"},\"observation\":\"[{\\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-221\\\"}, {\\\"label\\\": \\\"work\\\", \\\"line_id\\\": \\\"L-other-13\\\"}]\"},{\"name\":\"get_line\",\"arguments\":{\"line_id\":\"L-221\"},\"observation\":\"{\\\"abroad\\\": true, \\\"addon_gb\\\": 0, \\\"device_id\\\": \\\"D-299\\\", \\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-221\\\", \\\"plan_id\\\": \\\"P-basic\\\", \\\"used_gb\\\": 3}\"},{\"name\":\"inspect_device\",\"arguments\":{\"device_id\":\"D-299\"},\"observation\":\"{\\\"device_id\\\": \\\"D-299\\\", \\\"mobile_data\\\": true, \\\"roaming\\\": false, \\\"sim_locked\\\": false}\"},{\"name\":\"set_roaming\",\"arguments\":{\"device_id\":\"D-299\",\"enabled\":true},\"observation\":\"{\\\"ok\\\": true}\"},{\"name\":\"check_service\",\"arguments\":{\"line_id\":\"L-221\"},\"observation\":\"{\\\"connected\\\": true, \\\"plan_id\\\": \\\"P-basic\\\", \\\"remaining_gb\\\": 7}\"}]}]"
+        },
+        {
+          "role": "user",
+          "content": "For Customer-015, use the personal line. I am abroad. Enable data roaming and confirm connectivity."
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_ZoWbHhEg4aMgtdhvU1VT2651",
+              "type": "function",
+              "function": {
+                "name": "lookup_customer",
+                "arguments": "{\"customer_name\": \"Customer-015\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_ZoWbHhEg4aMgtdhvU1VT2651",
+          "name": "lookup_customer",
+          "content": "{\"customer_id\": \"C-465\", \"customer_name\": \"Customer-015\"}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_uU2qy2yJ2DTM1ZcpBmeZ6032",
+              "type": "function",
+              "function": {
+                "name": "list_lines",
+                "arguments": "{\"customer_id\": \"C-465\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_uU2qy2yJ2DTM1ZcpBmeZ6032",
+          "name": "list_lines",
+          "content": "[{\"label\": \"personal\", \"line_id\": \"L-255\"}, {\"label\": \"work\", \"line_id\": \"L-other-15\"}]"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_mN2Jmq2ELwIQXiFxEmF85299",
+              "type": "function",
+              "function": {
+                "name": "get_line",
+                "arguments": "{\"line_id\": \"L-255\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_mN2Jmq2ELwIQXiFxEmF85299",
+          "name": "get_line",
+          "content": "{\"abroad\": true, \"addon_gb\": 0, \"device_id\": \"D-345\", \"label\": \"personal\", \"line_id\": \"L-255\", \"plan_id\": \"P-basic\", \"used_gb\": 3}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_gEnkQfTqDrkJwzls8lJM8635",
+              "type": "function",
+              "function": {
+                "name": "inspect_device",
+                "arguments": "{\"device_id\": \"D-345\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_gEnkQfTqDrkJwzls8lJM8635",
+          "name": "inspect_device",
+          "content": "{\"device_id\": \"D-345\", \"mobile_data\": true, \"roaming\": false, \"sim_locked\": false}"
+        }
+      ],
+      "prompt_tokens": 2413,
+      "completion_tokens": 80,
+      "estimated": false,
+      "cached_tokens": 2304,
+      "response": {
+        "content": "The device has mobile data enabled but roaming is off. Let me enable roaming.",
+        "actions": [
+          {
+            "name": "set_roaming",
+            "arguments": {
+              "device_id": "D-345",
+              "enabled": true
+            }
+          }
+        ]
+      },
+      "seconds": 0.9431300999131054
+    },
+    {
+      "request_id": "8879bd87-8",
+      "role": "actor",
+      "started_seconds": 2.6799078000476584,
+      "messages": [
+        {
+          "role": "system",
+          "content": "You operate a sandbox telecom support system. Resolve only the user's request.\nUse one tool call per turn, with concrete arguments from the user or tool results.\nFirst look up the customer, list their lines, and inspect the line matching the requested label.\nInspect the device before changing device settings. Inspect usage before buying data.\nInspect the current plan and available plans before a plan change. Choose the cheapest plan/addon\nthat meets the user's requirement. Never invent identifiers or touch a different line.\nTool observations are authoritative. A successful mutation still requires check_service on the\ntarget line. Once the request is satisfied and checked, give a brief final answer mentioning the\ncustomer and the outcome. Do not repeat successful work. Do not ask for confirmation: all changes\nare expressly authorized, and this system is an isolated simulation."
+        },
+        {
+          "role": "user",
+          "content": "For Customer-015, use the personal line. I am abroad. Enable data roaming and confirm connectivity."
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_jm4Wtb9us7ISSAR6R0zZ0582",
+              "type": "function",
+              "function": {
+                "name": "lookup_customer",
+                "arguments": "{\"customer_name\": \"Customer-015\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_jm4Wtb9us7ISSAR6R0zZ0582",
+          "name": "lookup_customer",
+          "content": "{\"customer_id\": \"C-465\", \"customer_name\": \"Customer-015\"}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_2UcQA8Dg2pSm8ym0YpOW9992",
+              "type": "function",
+              "function": {
+                "name": "list_lines",
+                "arguments": "{\"customer_id\": \"C-465\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_2UcQA8Dg2pSm8ym0YpOW9992",
+          "name": "list_lines",
+          "content": "[{\"label\": \"personal\", \"line_id\": \"L-255\"}, {\"label\": \"work\", \"line_id\": \"L-other-15\"}]"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_GVmUJDUzWI05CD7jrT9K8886",
+              "type": "function",
+              "function": {
+                "name": "get_line",
+                "arguments": "{\"line_id\": \"L-255\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_GVmUJDUzWI05CD7jrT9K8886",
+          "name": "get_line",
+          "content": "{\"abroad\": true, \"addon_gb\": 0, \"device_id\": \"D-345\", \"label\": \"personal\", \"line_id\": \"L-255\", \"plan_id\": \"P-basic\", \"used_gb\": 3}"
+        }
+      ],
+      "prompt_tokens": 1651,
+      "completion_tokens": 47,
+      "estimated": false,
+      "cached_tokens": 1536,
+      "response": {
+        "content": "",
+        "actions": [
+          {
+            "name": "inspect_device",
+            "arguments": {
+              "device_id": "D-345"
+            }
+          }
+        ]
+      },
+      "seconds": 0.6586739999474958
+    },
+    {
+      "request_id": "8879bd87-9",
+      "role": "drafter",
+      "started_seconds": 3.2624167000176385,
+      "messages": [
+        {
+          "role": "system",
+          "content": "You operate a sandbox telecom support system. Resolve only the user's request.\nUse one tool call per turn, with concrete arguments from the user or tool results.\nFirst look up the customer, list their lines, and inspect the line matching the requested label.\nInspect the device before changing device settings. Inspect usage before buying data.\nInspect the current plan and available plans before a plan change. Choose the cheapest plan/addon\nthat meets the user's requirement. Never invent identifiers or touch a different line.\nTool observations are authoritative. A successful mutation still requires check_service on the\ntarget line. Once the request is satisfied and checked, give a brief final answer mentioning the\ncustomer and the outcome. Do not repeat successful work. Do not ask for confirmation: all changes\nare expressly authorized, and this system is an isolated simulation.\n\nReference trajectories from other tasks (adapt IDs; follow actual observations):\n[{\"task_id\":\"reference-roaming-1\",\"user\":\"For Customer-011, use the personal line. I am abroad. Enable data roaming and confirm connectivity.\",\"trajectory\":[{\"name\":\"lookup_customer\",\"arguments\":{\"customer_name\":\"Customer-011\"},\"observation\":\"{\\\"customer_id\\\": \\\"C-341\\\", \\\"customer_name\\\": \\\"Customer-011\\\"}\"},{\"name\":\"list_lines\",\"arguments\":{\"customer_id\":\"C-341\"},\"observation\":\"[{\\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-187\\\"}, {\\\"label\\\": \\\"work\\\", \\\"line_id\\\": \\\"L-other-11\\\"}]\"},{\"name\":\"get_line\",\"arguments\":{\"line_id\":\"L-187\"},\"observation\":\"{\\\"abroad\\\": true, \\\"addon_gb\\\": 0, \\\"device_id\\\": \\\"D-253\\\", \\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-187\\\", \\\"plan_id\\\": \\\"P-basic\\\", \\\"used_gb\\\": 3}\"},{\"name\":\"inspect_device\",\"arguments\":{\"device_id\":\"D-253\"},\"observation\":\"{\\\"device_id\\\": \\\"D-253\\\", \\\"mobile_data\\\": true, \\\"roaming\\\": false, \\\"sim_locked\\\": false}\"},{\"name\":\"set_roaming\",\"arguments\":{\"device_id\":\"D-253\",\"enabled\":true},\"observation\":\"{\\\"ok\\\": true}\"},{\"name\":\"check_service\",\"arguments\":{\"line_id\":\"L-187\"},\"observation\":\"{\\\"connected\\\": true, \\\"plan_id\\\": \\\"P-basic\\\", \\\"remaining_gb\\\": 7}\"}]},{\"task_id\":\"reference-roaming-3\",\"user\":\"For Customer-013, use the personal line. I am abroad. Enable data roaming and confirm connectivity.\",\"trajectory\":[{\"name\":\"lookup_customer\",\"arguments\":{\"customer_name\":\"Customer-013\"},\"observation\":\"{\\\"customer_id\\\": \\\"C-403\\\", \\\"customer_name\\\": \\\"Customer-013\\\"}\"},{\"name\":\"list_lines\",\"arguments\":{\"customer_id\":\"C-403\"},\"observation\":\"[{\\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-221\\\"}, {\\\"label\\\": \\\"work\\\", \\\"line_id\\\": \\\"L-other-13\\\"}]\"},{\"name\":\"get_line\",\"arguments\":{\"line_id\":\"L-221\"},\"observation\":\"{\\\"abroad\\\": true, \\\"addon_gb\\\": 0, \\\"device_id\\\": \\\"D-299\\\", \\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-221\\\", \\\"plan_id\\\": \\\"P-basic\\\", \\\"used_gb\\\": 3}\"},{\"name\":\"inspect_device\",\"arguments\":{\"device_id\":\"D-299\"},\"observation\":\"{\\\"device_id\\\": \\\"D-299\\\", \\\"mobile_data\\\": true, \\\"roaming\\\": false, \\\"sim_locked\\\": false}\"},{\"name\":\"set_roaming\",\"arguments\":{\"device_id\":\"D-299\",\"enabled\":true},\"observation\":\"{\\\"ok\\\": true}\"},{\"name\":\"check_service\",\"arguments\":{\"line_id\":\"L-221\"},\"observation\":\"{\\\"connected\\\": true, \\\"plan_id\\\": \\\"P-basic\\\", \\\"remaining_gb\\\": 7}\"}]}]"
+        },
+        {
+          "role": "user",
+          "content": "For Customer-015, use the personal line. I am abroad. Enable data roaming and confirm connectivity."
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_ZoWbHhEg4aMgtdhvU1VT2651",
+              "type": "function",
+              "function": {
+                "name": "lookup_customer",
+                "arguments": "{\"customer_name\": \"Customer-015\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_ZoWbHhEg4aMgtdhvU1VT2651",
+          "name": "lookup_customer",
+          "content": "{\"customer_id\": \"C-465\", \"customer_name\": \"Customer-015\"}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_uU2qy2yJ2DTM1ZcpBmeZ6032",
+              "type": "function",
+              "function": {
+                "name": "list_lines",
+                "arguments": "{\"customer_id\": \"C-465\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_uU2qy2yJ2DTM1ZcpBmeZ6032",
+          "name": "list_lines",
+          "content": "[{\"label\": \"personal\", \"line_id\": \"L-255\"}, {\"label\": \"work\", \"line_id\": \"L-other-15\"}]"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_mN2Jmq2ELwIQXiFxEmF85299",
+              "type": "function",
+              "function": {
+                "name": "get_line",
+                "arguments": "{\"line_id\": \"L-255\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_mN2Jmq2ELwIQXiFxEmF85299",
+          "name": "get_line",
+          "content": "{\"abroad\": true, \"addon_gb\": 0, \"device_id\": \"D-345\", \"label\": \"personal\", \"line_id\": \"L-255\", \"plan_id\": \"P-basic\", \"used_gb\": 3}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_gEnkQfTqDrkJwzls8lJM8635",
+              "type": "function",
+              "function": {
+                "name": "inspect_device",
+                "arguments": "{\"device_id\": \"D-345\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_gEnkQfTqDrkJwzls8lJM8635",
+          "name": "inspect_device",
+          "content": "{\"device_id\": \"D-345\", \"mobile_data\": true, \"roaming\": false, \"sim_locked\": false}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_O58vF3PDWPXE0ae02HCN1565",
+              "type": "function",
+              "function": {
+                "name": "set_roaming",
+                "arguments": "{\"device_id\": \"D-345\", \"enabled\": true}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_O58vF3PDWPXE0ae02HCN1565",
+          "name": "set_roaming",
+          "content": "{\"ok\": true}"
+        }
+      ],
+      "prompt_tokens": 2494,
+      "completion_tokens": 46,
+      "estimated": false,
+      "cached_tokens": 2432,
+      "response": {
+        "content": "",
+        "actions": [
+          {
+            "name": "check_service",
+            "arguments": {
+              "line_id": "L-255"
+            }
+          }
+        ]
+      },
+      "seconds": 0.9079760999884456
+    },
+    {
+      "request_id": "8879bd87-10",
+      "role": "actor",
+      "started_seconds": 3.3395104000810534,
+      "messages": [
+        {
+          "role": "system",
+          "content": "You operate a sandbox telecom support system. Resolve only the user's request.\nUse one tool call per turn, with concrete arguments from the user or tool results.\nFirst look up the customer, list their lines, and inspect the line matching the requested label.\nInspect the device before changing device settings. Inspect usage before buying data.\nInspect the current plan and available plans before a plan change. Choose the cheapest plan/addon\nthat meets the user's requirement. Never invent identifiers or touch a different line.\nTool observations are authoritative. A successful mutation still requires check_service on the\ntarget line. Once the request is satisfied and checked, give a brief final answer mentioning the\ncustomer and the outcome. Do not repeat successful work. Do not ask for confirmation: all changes\nare expressly authorized, and this system is an isolated simulation."
+        },
+        {
+          "role": "user",
+          "content": "For Customer-015, use the personal line. I am abroad. Enable data roaming and confirm connectivity."
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_jm4Wtb9us7ISSAR6R0zZ0582",
+              "type": "function",
+              "function": {
+                "name": "lookup_customer",
+                "arguments": "{\"customer_name\": \"Customer-015\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_jm4Wtb9us7ISSAR6R0zZ0582",
+          "name": "lookup_customer",
+          "content": "{\"customer_id\": \"C-465\", \"customer_name\": \"Customer-015\"}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_2UcQA8Dg2pSm8ym0YpOW9992",
+              "type": "function",
+              "function": {
+                "name": "list_lines",
+                "arguments": "{\"customer_id\": \"C-465\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_2UcQA8Dg2pSm8ym0YpOW9992",
+          "name": "list_lines",
+          "content": "[{\"label\": \"personal\", \"line_id\": \"L-255\"}, {\"label\": \"work\", \"line_id\": \"L-other-15\"}]"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_GVmUJDUzWI05CD7jrT9K8886",
+              "type": "function",
+              "function": {
+                "name": "get_line",
+                "arguments": "{\"line_id\": \"L-255\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_GVmUJDUzWI05CD7jrT9K8886",
+          "name": "get_line",
+          "content": "{\"abroad\": true, \"addon_gb\": 0, \"device_id\": \"D-345\", \"label\": \"personal\", \"line_id\": \"L-255\", \"plan_id\": \"P-basic\", \"used_gb\": 3}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_D32tuo9Z4W2JJ9JRSyj20009",
+              "type": "function",
+              "function": {
+                "name": "inspect_device",
+                "arguments": "{\"device_id\": \"D-345\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_D32tuo9Z4W2JJ9JRSyj20009",
+          "name": "inspect_device",
+          "content": "{\"device_id\": \"D-345\", \"mobile_data\": true, \"roaming\": false, \"sim_locked\": false}"
+        }
+      ],
+      "prompt_tokens": 1737,
+      "completion_tokens": 75,
+      "estimated": false,
+      "cached_tokens": 1664,
+      "response": {
+        "content": "Roaming is currently disabled. Let me enable it.",
+        "actions": [
+          {
+            "name": "set_roaming",
+            "arguments": {
+              "device_id": "D-345",
+              "enabled": true
+            }
+          }
+        ]
+      },
+      "seconds": 0.6961987999966368
+    },
+    {
+      "request_id": "8879bd87-11",
+      "role": "actor",
+      "started_seconds": 4.036487700068392,
+      "messages": [
+        {
+          "role": "system",
+          "content": "You operate a sandbox telecom support system. Resolve only the user's request.\nUse one tool call per turn, with concrete arguments from the user or tool results.\nFirst look up the customer, list their lines, and inspect the line matching the requested label.\nInspect the device before changing device settings. Inspect usage before buying data.\nInspect the current plan and available plans before a plan change. Choose the cheapest plan/addon\nthat meets the user's requirement. Never invent identifiers or touch a different line.\nTool observations are authoritative. A successful mutation still requires check_service on the\ntarget line. Once the request is satisfied and checked, give a brief final answer mentioning the\ncustomer and the outcome. Do not repeat successful work. Do not ask for confirmation: all changes\nare expressly authorized, and this system is an isolated simulation."
+        },
+        {
+          "role": "user",
+          "content": "For Customer-015, use the personal line. I am abroad. Enable data roaming and confirm connectivity."
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_jm4Wtb9us7ISSAR6R0zZ0582",
+              "type": "function",
+              "function": {
+                "name": "lookup_customer",
+                "arguments": "{\"customer_name\": \"Customer-015\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_jm4Wtb9us7ISSAR6R0zZ0582",
+          "name": "lookup_customer",
+          "content": "{\"customer_id\": \"C-465\", \"customer_name\": \"Customer-015\"}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_2UcQA8Dg2pSm8ym0YpOW9992",
+              "type": "function",
+              "function": {
+                "name": "list_lines",
+                "arguments": "{\"customer_id\": \"C-465\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_2UcQA8Dg2pSm8ym0YpOW9992",
+          "name": "list_lines",
+          "content": "[{\"label\": \"personal\", \"line_id\": \"L-255\"}, {\"label\": \"work\", \"line_id\": \"L-other-15\"}]"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_GVmUJDUzWI05CD7jrT9K8886",
+              "type": "function",
+              "function": {
+                "name": "get_line",
+                "arguments": "{\"line_id\": \"L-255\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_GVmUJDUzWI05CD7jrT9K8886",
+          "name": "get_line",
+          "content": "{\"abroad\": true, \"addon_gb\": 0, \"device_id\": \"D-345\", \"label\": \"personal\", \"line_id\": \"L-255\", \"plan_id\": \"P-basic\", \"used_gb\": 3}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_D32tuo9Z4W2JJ9JRSyj20009",
+              "type": "function",
+              "function": {
+                "name": "inspect_device",
+                "arguments": "{\"device_id\": \"D-345\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_D32tuo9Z4W2JJ9JRSyj20009",
+          "name": "inspect_device",
+          "content": "{\"device_id\": \"D-345\", \"mobile_data\": true, \"roaming\": false, \"sim_locked\": false}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_iNrMk8BJRWWerM5dW54H5196",
+              "type": "function",
+              "function": {
+                "name": "set_roaming",
+                "arguments": "{\"device_id\": \"D-345\", \"enabled\": true}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_iNrMk8BJRWWerM5dW54H5196",
+          "name": "set_roaming",
+          "content": "{\"ok\": true}"
+        }
+      ],
+      "prompt_tokens": 1818,
+      "completion_tokens": 46,
+      "estimated": false,
+      "cached_tokens": 1792,
+      "response": {
+        "content": "",
+        "actions": [
+          {
+            "name": "check_service",
+            "arguments": {
+              "line_id": "L-255"
+            }
+          }
+        ]
+      },
+      "seconds": 0.4947648000670597
+    },
+    {
+      "request_id": "8879bd87-12",
+      "role": "drafter",
+      "started_seconds": 4.171931900084019,
+      "messages": [
+        {
+          "role": "system",
+          "content": "You operate a sandbox telecom support system. Resolve only the user's request.\nUse one tool call per turn, with concrete arguments from the user or tool results.\nFirst look up the customer, list their lines, and inspect the line matching the requested label.\nInspect the device before changing device settings. Inspect usage before buying data.\nInspect the current plan and available plans before a plan change. Choose the cheapest plan/addon\nthat meets the user's requirement. Never invent identifiers or touch a different line.\nTool observations are authoritative. A successful mutation still requires check_service on the\ntarget line. Once the request is satisfied and checked, give a brief final answer mentioning the\ncustomer and the outcome. Do not repeat successful work. Do not ask for confirmation: all changes\nare expressly authorized, and this system is an isolated simulation.\n\nReference trajectories from other tasks (adapt IDs; follow actual observations):\n[{\"task_id\":\"reference-roaming-1\",\"user\":\"For Customer-011, use the personal line. I am abroad. Enable data roaming and confirm connectivity.\",\"trajectory\":[{\"name\":\"lookup_customer\",\"arguments\":{\"customer_name\":\"Customer-011\"},\"observation\":\"{\\\"customer_id\\\": \\\"C-341\\\", \\\"customer_name\\\": \\\"Customer-011\\\"}\"},{\"name\":\"list_lines\",\"arguments\":{\"customer_id\":\"C-341\"},\"observation\":\"[{\\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-187\\\"}, {\\\"label\\\": \\\"work\\\", \\\"line_id\\\": \\\"L-other-11\\\"}]\"},{\"name\":\"get_line\",\"arguments\":{\"line_id\":\"L-187\"},\"observation\":\"{\\\"abroad\\\": true, \\\"addon_gb\\\": 0, \\\"device_id\\\": \\\"D-253\\\", \\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-187\\\", \\\"plan_id\\\": \\\"P-basic\\\", \\\"used_gb\\\": 3}\"},{\"name\":\"inspect_device\",\"arguments\":{\"device_id\":\"D-253\"},\"observation\":\"{\\\"device_id\\\": \\\"D-253\\\", \\\"mobile_data\\\": true, \\\"roaming\\\": false, \\\"sim_locked\\\": false}\"},{\"name\":\"set_roaming\",\"arguments\":{\"device_id\":\"D-253\",\"enabled\":true},\"observation\":\"{\\\"ok\\\": true}\"},{\"name\":\"check_service\",\"arguments\":{\"line_id\":\"L-187\"},\"observation\":\"{\\\"connected\\\": true, \\\"plan_id\\\": \\\"P-basic\\\", \\\"remaining_gb\\\": 7}\"}]},{\"task_id\":\"reference-roaming-3\",\"user\":\"For Customer-013, use the personal line. I am abroad. Enable data roaming and confirm connectivity.\",\"trajectory\":[{\"name\":\"lookup_customer\",\"arguments\":{\"customer_name\":\"Customer-013\"},\"observation\":\"{\\\"customer_id\\\": \\\"C-403\\\", \\\"customer_name\\\": \\\"Customer-013\\\"}\"},{\"name\":\"list_lines\",\"arguments\":{\"customer_id\":\"C-403\"},\"observation\":\"[{\\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-221\\\"}, {\\\"label\\\": \\\"work\\\", \\\"line_id\\\": \\\"L-other-13\\\"}]\"},{\"name\":\"get_line\",\"arguments\":{\"line_id\":\"L-221\"},\"observation\":\"{\\\"abroad\\\": true, \\\"addon_gb\\\": 0, \\\"device_id\\\": \\\"D-299\\\", \\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-221\\\", \\\"plan_id\\\": \\\"P-basic\\\", \\\"used_gb\\\": 3}\"},{\"name\":\"inspect_device\",\"arguments\":{\"device_id\":\"D-299\"},\"observation\":\"{\\\"device_id\\\": \\\"D-299\\\", \\\"mobile_data\\\": true, \\\"roaming\\\": false, \\\"sim_locked\\\": false}\"},{\"name\":\"set_roaming\",\"arguments\":{\"device_id\":\"D-299\",\"enabled\":true},\"observation\":\"{\\\"ok\\\": true}\"},{\"name\":\"check_service\",\"arguments\":{\"line_id\":\"L-221\"},\"observation\":\"{\\\"connected\\\": true, \\\"plan_id\\\": \\\"P-basic\\\", \\\"remaining_gb\\\": 7}\"}]}]"
+        },
+        {
+          "role": "user",
+          "content": "For Customer-015, use the personal line. I am abroad. Enable data roaming and confirm connectivity."
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_ZoWbHhEg4aMgtdhvU1VT2651",
+              "type": "function",
+              "function": {
+                "name": "lookup_customer",
+                "arguments": "{\"customer_name\": \"Customer-015\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_ZoWbHhEg4aMgtdhvU1VT2651",
+          "name": "lookup_customer",
+          "content": "{\"customer_id\": \"C-465\", \"customer_name\": \"Customer-015\"}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_uU2qy2yJ2DTM1ZcpBmeZ6032",
+              "type": "function",
+              "function": {
+                "name": "list_lines",
+                "arguments": "{\"customer_id\": \"C-465\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_uU2qy2yJ2DTM1ZcpBmeZ6032",
+          "name": "list_lines",
+          "content": "[{\"label\": \"personal\", \"line_id\": \"L-255\"}, {\"label\": \"work\", \"line_id\": \"L-other-15\"}]"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_mN2Jmq2ELwIQXiFxEmF85299",
+              "type": "function",
+              "function": {
+                "name": "get_line",
+                "arguments": "{\"line_id\": \"L-255\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_mN2Jmq2ELwIQXiFxEmF85299",
+          "name": "get_line",
+          "content": "{\"abroad\": true, \"addon_gb\": 0, \"device_id\": \"D-345\", \"label\": \"personal\", \"line_id\": \"L-255\", \"plan_id\": \"P-basic\", \"used_gb\": 3}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_gEnkQfTqDrkJwzls8lJM8635",
+              "type": "function",
+              "function": {
+                "name": "inspect_device",
+                "arguments": "{\"device_id\": \"D-345\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_gEnkQfTqDrkJwzls8lJM8635",
+          "name": "inspect_device",
+          "content": "{\"device_id\": \"D-345\", \"mobile_data\": true, \"roaming\": false, \"sim_locked\": false}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_O58vF3PDWPXE0ae02HCN1565",
+              "type": "function",
+              "function": {
+                "name": "set_roaming",
+                "arguments": "{\"device_id\": \"D-345\", \"enabled\": true}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_O58vF3PDWPXE0ae02HCN1565",
+          "name": "set_roaming",
+          "content": "{\"ok\": true}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_dqirtAsZuVUMCq29gc2i0720",
+              "type": "function",
+              "function": {
+                "name": "check_service",
+                "arguments": "{\"line_id\": \"L-255\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_dqirtAsZuVUMCq29gc2i0720",
+          "name": "check_service",
+          "content": "{\"connected\": true, \"plan_id\": \"P-basic\", \"remaining_gb\": 7}"
+        }
+      ],
+      "prompt_tokens": 2573,
+      "completion_tokens": 47,
+      "estimated": false,
+      "cached_tokens": 2560,
+      "response": {
+        "content": "For Customer-015 (C-465), I enabled data roaming on the personal line (L-255) device D-345. The line is now connected while abroad, with 7 GB remaining on the P-basic plan.",
+        "actions": []
+      },
+      "seconds": 0.7870921000139788
+    },
+    {
+      "request_id": "8879bd87-13",
+      "role": "actor",
+      "started_seconds": 4.532045600004494,
+      "messages": [
+        {
+          "role": "system",
+          "content": "You operate a sandbox telecom support system. Resolve only the user's request.\nUse one tool call per turn, with concrete arguments from the user or tool results.\nFirst look up the customer, list their lines, and inspect the line matching the requested label.\nInspect the device before changing device settings. Inspect usage before buying data.\nInspect the current plan and available plans before a plan change. Choose the cheapest plan/addon\nthat meets the user's requirement. Never invent identifiers or touch a different line.\nTool observations are authoritative. A successful mutation still requires check_service on the\ntarget line. Once the request is satisfied and checked, give a brief final answer mentioning the\ncustomer and the outcome. Do not repeat successful work. Do not ask for confirmation: all changes\nare expressly authorized, and this system is an isolated simulation."
+        },
+        {
+          "role": "user",
+          "content": "For Customer-015, use the personal line. I am abroad. Enable data roaming and confirm connectivity."
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_jm4Wtb9us7ISSAR6R0zZ0582",
+              "type": "function",
+              "function": {
+                "name": "lookup_customer",
+                "arguments": "{\"customer_name\": \"Customer-015\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_jm4Wtb9us7ISSAR6R0zZ0582",
+          "name": "lookup_customer",
+          "content": "{\"customer_id\": \"C-465\", \"customer_name\": \"Customer-015\"}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_2UcQA8Dg2pSm8ym0YpOW9992",
+              "type": "function",
+              "function": {
+                "name": "list_lines",
+                "arguments": "{\"customer_id\": \"C-465\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_2UcQA8Dg2pSm8ym0YpOW9992",
+          "name": "list_lines",
+          "content": "[{\"label\": \"personal\", \"line_id\": \"L-255\"}, {\"label\": \"work\", \"line_id\": \"L-other-15\"}]"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_GVmUJDUzWI05CD7jrT9K8886",
+              "type": "function",
+              "function": {
+                "name": "get_line",
+                "arguments": "{\"line_id\": \"L-255\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_GVmUJDUzWI05CD7jrT9K8886",
+          "name": "get_line",
+          "content": "{\"abroad\": true, \"addon_gb\": 0, \"device_id\": \"D-345\", \"label\": \"personal\", \"line_id\": \"L-255\", \"plan_id\": \"P-basic\", \"used_gb\": 3}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_D32tuo9Z4W2JJ9JRSyj20009",
+              "type": "function",
+              "function": {
+                "name": "inspect_device",
+                "arguments": "{\"device_id\": \"D-345\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_D32tuo9Z4W2JJ9JRSyj20009",
+          "name": "inspect_device",
+          "content": "{\"device_id\": \"D-345\", \"mobile_data\": true, \"roaming\": false, \"sim_locked\": false}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_iNrMk8BJRWWerM5dW54H5196",
+              "type": "function",
+              "function": {
+                "name": "set_roaming",
+                "arguments": "{\"device_id\": \"D-345\", \"enabled\": true}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_iNrMk8BJRWWerM5dW54H5196",
+          "name": "set_roaming",
+          "content": "{\"ok\": true}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_7KHIq5YVb9NocrnAg3qe0808",
+              "type": "function",
+              "function": {
+                "name": "check_service",
+                "arguments": "{\"line_id\": \"L-255\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_7KHIq5YVb9NocrnAg3qe0808",
+          "name": "check_service",
+          "content": "{\"connected\": true, \"plan_id\": \"P-basic\", \"remaining_gb\": 7}"
+        }
+      ],
+      "prompt_tokens": 1897,
+      "completion_tokens": 36,
+      "estimated": false,
+      "cached_tokens": 1792,
+      "response": {
+        "content": "Data roaming has been enabled on the personal line (L-255) for Customer-015. Connectivity is confirmed while abroad, with the line connected on the P-basic plan.",
+        "actions": []
+      },
+      "seconds": 0.582858799956739
+    }
+  ],
+  "events": [],
+  "messages": [
+    {
+      "role": "system",
+      "content": "You operate a sandbox telecom support system. Resolve only the user's request.\nUse one tool call per turn, with concrete arguments from the user or tool results.\nFirst look up the customer, list their lines, and inspect the line matching the requested label.\nInspect the device before changing device settings. Inspect usage before buying data.\nInspect the current plan and available plans before a plan change. Choose the cheapest plan/addon\nthat meets the user's requirement. Never invent identifiers or touch a different line.\nTool observations are authoritative. A successful mutation still requires check_service on the\ntarget line. Once the request is satisfied and checked, give a brief final answer mentioning the\ncustomer and the outcome. Do not repeat successful work. Do not ask for confirmation: all changes\nare expressly authorized, and this system is an isolated simulation."
+    },
+    {
+      "role": "user",
+      "content": "For Customer-015, use the personal line. I am abroad. Enable data roaming and confirm connectivity."
+    },
+    {
+      "role": "assistant",
+      "content": null,
+      "tool_calls": [
+        {
+          "id": "call_00_jm4Wtb9us7ISSAR6R0zZ0582",
+          "type": "function",
+          "function": {
+            "name": "lookup_customer",
+            "arguments": "{\"customer_name\": \"Customer-015\"}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_00_jm4Wtb9us7ISSAR6R0zZ0582",
+      "name": "lookup_customer",
+      "content": "{\"customer_id\": \"C-465\", \"customer_name\": \"Customer-015\"}"
+    },
+    {
+      "role": "assistant",
+      "content": null,
+      "tool_calls": [
+        {
+          "id": "call_00_2UcQA8Dg2pSm8ym0YpOW9992",
+          "type": "function",
+          "function": {
+            "name": "list_lines",
+            "arguments": "{\"customer_id\": \"C-465\"}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_00_2UcQA8Dg2pSm8ym0YpOW9992",
+      "name": "list_lines",
+      "content": "[{\"label\": \"personal\", \"line_id\": \"L-255\"}, {\"label\": \"work\", \"line_id\": \"L-other-15\"}]"
+    },
+    {
+      "role": "assistant",
+      "content": null,
+      "tool_calls": [
+        {
+          "id": "call_00_GVmUJDUzWI05CD7jrT9K8886",
+          "type": "function",
+          "function": {
+            "name": "get_line",
+            "arguments": "{\"line_id\": \"L-255\"}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_00_GVmUJDUzWI05CD7jrT9K8886",
+      "name": "get_line",
+      "content": "{\"abroad\": true, \"addon_gb\": 0, \"device_id\": \"D-345\", \"label\": \"personal\", \"line_id\": \"L-255\", \"plan_id\": \"P-basic\", \"used_gb\": 3}"
+    },
+    {
+      "role": "assistant",
+      "content": null,
+      "tool_calls": [
+        {
+          "id": "call_00_D32tuo9Z4W2JJ9JRSyj20009",
+          "type": "function",
+          "function": {
+            "name": "inspect_device",
+            "arguments": "{\"device_id\": \"D-345\"}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_00_D32tuo9Z4W2JJ9JRSyj20009",
+      "name": "inspect_device",
+      "content": "{\"device_id\": \"D-345\", \"mobile_data\": true, \"roaming\": false, \"sim_locked\": false}"
+    },
+    {
+      "role": "assistant",
+      "content": null,
+      "tool_calls": [
+        {
+          "id": "call_00_iNrMk8BJRWWerM5dW54H5196",
+          "type": "function",
+          "function": {
+            "name": "set_roaming",
+            "arguments": "{\"device_id\": \"D-345\", \"enabled\": true}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_00_iNrMk8BJRWWerM5dW54H5196",
+      "name": "set_roaming",
+      "content": "{\"ok\": true}"
+    },
+    {
+      "role": "assistant",
+      "content": null,
+      "tool_calls": [
+        {
+          "id": "call_00_7KHIq5YVb9NocrnAg3qe0808",
+          "type": "function",
+          "function": {
+            "name": "check_service",
+            "arguments": "{\"line_id\": \"L-255\"}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_00_7KHIq5YVb9NocrnAg3qe0808",
+      "name": "check_service",
+      "content": "{\"connected\": true, \"plan_id\": \"P-basic\", \"remaining_gb\": 7}"
+    },
+    {
+      "role": "assistant",
+      "content": "Data roaming has been enabled on the personal line (L-255) for Customer-015. Connectivity is confirmed while abroad, with the line connected on the P-basic plan."
+    }
+  ],
+  "skipped_actor_calls": 0,
+  "anchor_hits": 6,
+  "success": true,
+  "grade_reasons": [],
+  "reference_task_ids": [
+    "reference-roaming-1",
+    "reference-roaming-3"
+  ],
+  "final_state": {
+    "customer": {
+      "customer_name": "Customer-015",
+      "customer_id": "C-465"
+    },
+    "lines": {
+      "L-255": {
+        "line_id": "L-255",
+        "label": "personal",
+        "device_id": "D-345",
+        "plan_id": "P-basic",
+        "used_gb": 3,
+        "addon_gb": 0,
+        "abroad": true
+      },
+      "L-other-15": {
+        "line_id": "L-other-15",
+        "label": "work",
+        "device_id": "D-other-15",
+        "plan_id": "P-basic",
+        "used_gb": 3,
+        "addon_gb": 0,
+        "abroad": false
+      }
+    },
+    "devices": {
+      "D-345": {
+        "device_id": "D-345",
+        "mobile_data": true,
+        "roaming": true,
+        "sim_locked": false
+      },
+      "D-other-15": {
+        "device_id": "D-other-15",
+        "mobile_data": true,
+        "roaming": false,
+        "sim_locked": false
+      }
+    },
+    "plans": [
+      {
+        "plan_id": "P-basic",
+        "gb": 10,
+        "price": 15
+      },
+      {
+        "plan_id": "P-mid",
+        "gb": 30,
+        "price": 25
+      },
+      {
+        "plan_id": "P-plus",
+        "gb": 60,
+        "price": 40
+      },
+      {
+        "plan_id": "P-large",
+        "gb": 100,
+        "price": 65
+      }
+    ],
+    "addons": [
+      {
+        "addon_id": "A-2",
+        "gb": 2,
+        "price": 3
+      },
+      {
+        "addon_id": "A-4",
+        "gb": 4,
+        "price": 5
+      },
+      {
+        "addon_id": "A-8",
+        "gb": 8,
+        "price": 8
+      }
+    ],
+    "unlock_code": "100285",
+    "audit": [
+      {
+        "name": "lookup_customer",
+        "arguments": {
+          "customer_name": "Customer-015"
+        }
+      },
+      {
+        "name": "list_lines",
+        "arguments": {
+          "customer_id": "C-465"
+        }
+      },
+      {
+        "name": "get_line",
+        "arguments": {
+          "line_id": "L-255"
+        }
+      },
+      {
+        "name": "inspect_device",
+        "arguments": {
+          "device_id": "D-345"
+        }
+      },
+      {
+        "name": "set_roaming",
+        "arguments": {
+          "device_id": "D-345",
+          "enabled": true
+        }
+      },
+      {
+        "name": "check_service",
+        "arguments": {
+          "line_id": "L-255"
+        }
+      }
+    ],
+    "purchases": []
+  },
+  "repeat": 2
+}

@@ -1,0 +1,1026 @@
+{
+  "task_id": "reference-mobile_data-4",
+  "split": "reference",
+  "family": "mobile_data",
+  "variant": 3,
+  "number": 4,
+  "customer_name": "Customer-004",
+  "label": "work",
+  "prompt": "For Customer-004, use the work line. Mobile internet is off. Enable mobile data and confirm connectivity.",
+  "run_id": "d993aecd",
+  "mode": "sequential",
+  "answer": "Mobile data has been enabled on the work line (L-68) for Customer-004. Connectivity is confirmed on the P-basic plan with 7 GB remaining.",
+  "error": null,
+  "wall_seconds": 5.491405499982648,
+  "answer_seconds": 5.491395000019111,
+  "drain_seconds": 1.0499963536858559e-05,
+  "usage": {
+    "actor": {
+      "calls": 7,
+      "prompt_tokens": 11464,
+      "completion_tokens": 355,
+      "model_seconds": 5.48334850021638,
+      "total_tokens": 11819
+    },
+    "drafter": {
+      "calls": 0,
+      "prompt_tokens": 0,
+      "completion_tokens": 0,
+      "model_seconds": 0,
+      "total_tokens": 0
+    },
+    "total_tokens": 11819,
+    "discarded_draft_tokens": 0,
+    "estimated": false,
+    "unknown_calls": 0
+  },
+  "budget": {
+    "max_total_tokens": 150000,
+    "output_reserve_tokens": 256,
+    "spent_tokens": 11819,
+    "estimated_tokens": 0,
+    "reserved_tokens": 0,
+    "uncertain_tokens": 0,
+    "total_tokens": 11819,
+    "remaining_tokens": 138181,
+    "pending_requests": 0,
+    "unknown_requests": 0,
+    "reservation_overruns": 0,
+    "over_budget": false,
+    "usage_complete": true
+  },
+  "actions": [
+    {
+      "name": "lookup_customer",
+      "arguments": {
+        "customer_name": "Customer-004"
+      },
+      "observation": "{\"customer_id\": \"C-124\", \"customer_name\": \"Customer-004\"}",
+      "source": "actor",
+      "request_id": "d993aecd-0",
+      "macro_id": null,
+      "committed_seconds": 0.9288538000546396,
+      "tool_seconds": 0.0010821999749168754,
+      "state_hash": "8dc947f55bacd8e26660503962285589532f9f759f18ccc5623f6e5489afd5d6"
+    },
+    {
+      "name": "list_lines",
+      "arguments": {
+        "customer_id": "C-124"
+      },
+      "observation": "[{\"label\": \"work\", \"line_id\": \"L-68\"}, {\"label\": \"personal\", \"line_id\": \"L-other-4\"}]",
+      "source": "actor",
+      "request_id": "d993aecd-1",
+      "macro_id": null,
+      "committed_seconds": 1.8941460000351071,
+      "tool_seconds": 0.0006444000173360109,
+      "state_hash": "d9ba39b166c20b979e16524bab5532db7b657c0dd959efab7a21a78e9259998d"
+    },
+    {
+      "name": "get_line",
+      "arguments": {
+        "line_id": "L-68"
+      },
+      "observation": "{\"abroad\": false, \"addon_gb\": 0, \"device_id\": \"D-92\", \"label\": \"work\", \"line_id\": \"L-68\", \"plan_id\": \"P-basic\", \"used_gb\": 3}",
+      "source": "actor",
+      "request_id": "d993aecd-2",
+      "macro_id": null,
+      "committed_seconds": 2.5186904999427497,
+      "tool_seconds": 0.0009998999303206801,
+      "state_hash": "79e4fab0a326cde544e9d06f3b6e21b9912f2fa782c5a661168a3fa6bac4254b"
+    },
+    {
+      "name": "inspect_device",
+      "arguments": {
+        "device_id": "D-92"
+      },
+      "observation": "{\"device_id\": \"D-92\", \"mobile_data\": false, \"roaming\": false, \"sim_locked\": false}",
+      "source": "actor",
+      "request_id": "d993aecd-3",
+      "macro_id": null,
+      "committed_seconds": 3.4599249999737367,
+      "tool_seconds": 0.0013048999244347215,
+      "state_hash": "14a17297ccfd42f14db4853736eca406e54877802d0f4656c9e3c702c8a25f60"
+    },
+    {
+      "name": "set_mobile_data",
+      "arguments": {
+        "device_id": "D-92",
+        "enabled": true
+      },
+      "observation": "{\"ok\": true}",
+      "source": "actor",
+      "request_id": "d993aecd-4",
+      "macro_id": null,
+      "committed_seconds": 4.392798900022171,
+      "tool_seconds": 0.0007998000364750624,
+      "state_hash": "80f49dda00e8e05488d21f7696c5c30d1f12729fee6aec6a24f321baa41a3aa1"
+    },
+    {
+      "name": "check_service",
+      "arguments": {
+        "line_id": "L-68"
+      },
+      "observation": "{\"connected\": true, \"plan_id\": \"P-basic\", \"remaining_gb\": 7}",
+      "source": "actor",
+      "request_id": "d993aecd-5",
+      "macro_id": null,
+      "committed_seconds": 4.896914400043897,
+      "tool_seconds": 0.0012052999809384346,
+      "state_hash": "3133ca63fb64ab28185e7f10723dc0c5e40bd459f6dd48735be1fc178306d342"
+    }
+  ],
+  "calls": [
+    {
+      "request_id": "d993aecd-0",
+      "role": "actor",
+      "started_seconds": 0.0010592000326141715,
+      "messages": [
+        {
+          "role": "system",
+          "content": "You operate a sandbox telecom support system. Resolve only the user's request.\nUse one tool call per turn, with concrete arguments from the user or tool results.\nFirst look up the customer, list their lines, and inspect the line matching the requested label.\nInspect the device before changing device settings. Inspect usage before buying data.\nInspect the current plan and available plans before a plan change. Choose the cheapest plan/addon\nthat meets the user's requirement. Never invent identifiers or touch a different line.\nTool observations are authoritative. A successful mutation still requires check_service on the\ntarget line. Once the request is satisfied and checked, give a brief final answer mentioning the\ncustomer and the outcome. Do not repeat successful work. Do not ask for confirmation: all changes\nare expressly authorized, and this system is an isolated simulation."
+        },
+        {
+          "role": "user",
+          "content": "For Customer-004, use the work line. Mobile internet is off. Enable mobile data and confirm connectivity."
+        }
+      ],
+      "prompt_tokens": 1370,
+      "completion_tokens": 60,
+      "estimated": false,
+      "cached_tokens": 1280,
+      "response": {
+        "content": "I'll start by looking up the customer and their lines.",
+        "actions": [
+          {
+            "name": "lookup_customer",
+            "arguments": {
+              "customer_name": "Customer-004"
+            }
+          }
+        ]
+      },
+      "seconds": 0.9266755999997258
+    },
+    {
+      "request_id": "d993aecd-1",
+      "role": "actor",
+      "started_seconds": 0.9289203999796882,
+      "messages": [
+        {
+          "role": "system",
+          "content": "You operate a sandbox telecom support system. Resolve only the user's request.\nUse one tool call per turn, with concrete arguments from the user or tool results.\nFirst look up the customer, list their lines, and inspect the line matching the requested label.\nInspect the device before changing device settings. Inspect usage before buying data.\nInspect the current plan and available plans before a plan change. Choose the cheapest plan/addon\nthat meets the user's requirement. Never invent identifiers or touch a different line.\nTool observations are authoritative. A successful mutation still requires check_service on the\ntarget line. Once the request is satisfied and checked, give a brief final answer mentioning the\ncustomer and the outcome. Do not repeat successful work. Do not ask for confirmation: all changes\nare expressly authorized, and this system is an isolated simulation."
+        },
+        {
+          "role": "user",
+          "content": "For Customer-004, use the work line. Mobile internet is off. Enable mobile data and confirm connectivity."
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_qQ3ZGa3p0PmYS4MJVZWy2670",
+              "type": "function",
+              "function": {
+                "name": "lookup_customer",
+                "arguments": "{\"customer_name\": \"Customer-004\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_qQ3ZGa3p0PmYS4MJVZWy2670",
+          "name": "lookup_customer",
+          "content": "{\"customer_id\": \"C-124\", \"customer_name\": \"Customer-004\"}"
+        }
+      ],
+      "prompt_tokens": 1448,
+      "completion_tokens": 46,
+      "estimated": false,
+      "cached_tokens": 1408,
+      "response": {
+        "content": "",
+        "actions": [
+          {
+            "name": "list_lines",
+            "arguments": {
+              "customer_id": "C-124"
+            }
+          }
+        ]
+      },
+      "seconds": 0.9645487000234425
+    },
+    {
+      "request_id": "d993aecd-2",
+      "role": "actor",
+      "started_seconds": 1.894195899949409,
+      "messages": [
+        {
+          "role": "system",
+          "content": "You operate a sandbox telecom support system. Resolve only the user's request.\nUse one tool call per turn, with concrete arguments from the user or tool results.\nFirst look up the customer, list their lines, and inspect the line matching the requested label.\nInspect the device before changing device settings. Inspect usage before buying data.\nInspect the current plan and available plans before a plan change. Choose the cheapest plan/addon\nthat meets the user's requirement. Never invent identifiers or touch a different line.\nTool observations are authoritative. A successful mutation still requires check_service on the\ntarget line. Once the request is satisfied and checked, give a brief final answer mentioning the\ncustomer and the outcome. Do not repeat successful work. Do not ask for confirmation: all changes\nare expressly authorized, and this system is an isolated simulation."
+        },
+        {
+          "role": "user",
+          "content": "For Customer-004, use the work line. Mobile internet is off. Enable mobile data and confirm connectivity."
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_qQ3ZGa3p0PmYS4MJVZWy2670",
+              "type": "function",
+              "function": {
+                "name": "lookup_customer",
+                "arguments": "{\"customer_name\": \"Customer-004\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_qQ3ZGa3p0PmYS4MJVZWy2670",
+          "name": "lookup_customer",
+          "content": "{\"customer_id\": \"C-124\", \"customer_name\": \"Customer-004\"}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_F2PfOUwAhLAEbeckorDR1496",
+              "type": "function",
+              "function": {
+                "name": "list_lines",
+                "arguments": "{\"customer_id\": \"C-124\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_F2PfOUwAhLAEbeckorDR1496",
+          "name": "list_lines",
+          "content": "[{\"label\": \"work\", \"line_id\": \"L-68\"}, {\"label\": \"personal\", \"line_id\": \"L-other-4\"}]"
+        }
+      ],
+      "prompt_tokens": 1539,
+      "completion_tokens": 46,
+      "estimated": false,
+      "cached_tokens": 1536,
+      "response": {
+        "content": "",
+        "actions": [
+          {
+            "name": "get_line",
+            "arguments": {
+              "line_id": "L-68"
+            }
+          }
+        ]
+      },
+      "seconds": 0.623448499944061
+    },
+    {
+      "request_id": "d993aecd-3",
+      "role": "actor",
+      "started_seconds": 2.5187913000117987,
+      "messages": [
+        {
+          "role": "system",
+          "content": "You operate a sandbox telecom support system. Resolve only the user's request.\nUse one tool call per turn, with concrete arguments from the user or tool results.\nFirst look up the customer, list their lines, and inspect the line matching the requested label.\nInspect the device before changing device settings. Inspect usage before buying data.\nInspect the current plan and available plans before a plan change. Choose the cheapest plan/addon\nthat meets the user's requirement. Never invent identifiers or touch a different line.\nTool observations are authoritative. A successful mutation still requires check_service on the\ntarget line. Once the request is satisfied and checked, give a brief final answer mentioning the\ncustomer and the outcome. Do not repeat successful work. Do not ask for confirmation: all changes\nare expressly authorized, and this system is an isolated simulation."
+        },
+        {
+          "role": "user",
+          "content": "For Customer-004, use the work line. Mobile internet is off. Enable mobile data and confirm connectivity."
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_qQ3ZGa3p0PmYS4MJVZWy2670",
+              "type": "function",
+              "function": {
+                "name": "lookup_customer",
+                "arguments": "{\"customer_name\": \"Customer-004\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_qQ3ZGa3p0PmYS4MJVZWy2670",
+          "name": "lookup_customer",
+          "content": "{\"customer_id\": \"C-124\", \"customer_name\": \"Customer-004\"}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_F2PfOUwAhLAEbeckorDR1496",
+              "type": "function",
+              "function": {
+                "name": "list_lines",
+                "arguments": "{\"customer_id\": \"C-124\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_F2PfOUwAhLAEbeckorDR1496",
+          "name": "list_lines",
+          "content": "[{\"label\": \"work\", \"line_id\": \"L-68\"}, {\"label\": \"personal\", \"line_id\": \"L-other-4\"}]"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_45cfVOSh5yyVYwcXHhjH7836",
+              "type": "function",
+              "function": {
+                "name": "get_line",
+                "arguments": "{\"line_id\": \"L-68\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_45cfVOSh5yyVYwcXHhjH7836",
+          "name": "get_line",
+          "content": "{\"abroad\": false, \"addon_gb\": 0, \"device_id\": \"D-92\", \"label\": \"work\", \"line_id\": \"L-68\", \"plan_id\": \"P-basic\", \"used_gb\": 3}"
+        }
+      ],
+      "prompt_tokens": 1652,
+      "completion_tokens": 47,
+      "estimated": false,
+      "cached_tokens": 1536,
+      "response": {
+        "content": "",
+        "actions": [
+          {
+            "name": "inspect_device",
+            "arguments": {
+              "device_id": "D-92"
+            }
+          }
+        ]
+      },
+      "seconds": 0.9397579000797123
+    },
+    {
+      "request_id": "d993aecd-4",
+      "role": "actor",
+      "started_seconds": 3.4600720000453293,
+      "messages": [
+        {
+          "role": "system",
+          "content": "You operate a sandbox telecom support system. Resolve only the user's request.\nUse one tool call per turn, with concrete arguments from the user or tool results.\nFirst look up the customer, list their lines, and inspect the line matching the requested label.\nInspect the device before changing device settings. Inspect usage before buying data.\nInspect the current plan and available plans before a plan change. Choose the cheapest plan/addon\nthat meets the user's requirement. Never invent identifiers or touch a different line.\nTool observations are authoritative. A successful mutation still requires check_service on the\ntarget line. Once the request is satisfied and checked, give a brief final answer mentioning the\ncustomer and the outcome. Do not repeat successful work. Do not ask for confirmation: all changes\nare expressly authorized, and this system is an isolated simulation."
+        },
+        {
+          "role": "user",
+          "content": "For Customer-004, use the work line. Mobile internet is off. Enable mobile data and confirm connectivity."
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_qQ3ZGa3p0PmYS4MJVZWy2670",
+              "type": "function",
+              "function": {
+                "name": "lookup_customer",
+                "arguments": "{\"customer_name\": \"Customer-004\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_qQ3ZGa3p0PmYS4MJVZWy2670",
+          "name": "lookup_customer",
+          "content": "{\"customer_id\": \"C-124\", \"customer_name\": \"Customer-004\"}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_F2PfOUwAhLAEbeckorDR1496",
+              "type": "function",
+              "function": {
+                "name": "list_lines",
+                "arguments": "{\"customer_id\": \"C-124\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_F2PfOUwAhLAEbeckorDR1496",
+          "name": "list_lines",
+          "content": "[{\"label\": \"work\", \"line_id\": \"L-68\"}, {\"label\": \"personal\", \"line_id\": \"L-other-4\"}]"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_45cfVOSh5yyVYwcXHhjH7836",
+              "type": "function",
+              "function": {
+                "name": "get_line",
+                "arguments": "{\"line_id\": \"L-68\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_45cfVOSh5yyVYwcXHhjH7836",
+          "name": "get_line",
+          "content": "{\"abroad\": false, \"addon_gb\": 0, \"device_id\": \"D-92\", \"label\": \"work\", \"line_id\": \"L-68\", \"plan_id\": \"P-basic\", \"used_gb\": 3}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_sUAmumKplJsuHAwY3oyw4408",
+              "type": "function",
+              "function": {
+                "name": "inspect_device",
+                "arguments": "{\"device_id\": \"D-92\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_sUAmumKplJsuHAwY3oyw4408",
+          "name": "inspect_device",
+          "content": "{\"device_id\": \"D-92\", \"mobile_data\": false, \"roaming\": false, \"sim_locked\": false}"
+        }
+      ],
+      "prompt_tokens": 1738,
+      "completion_tokens": 76,
+      "estimated": false,
+      "cached_tokens": 1664,
+      "response": {
+        "content": "Mobile data is off as stated. Let me enable it.",
+        "actions": [
+          {
+            "name": "set_mobile_data",
+            "arguments": {
+              "device_id": "D-92",
+              "enabled": true
+            }
+          }
+        ]
+      },
+      "seconds": 0.9318654000526294
+    },
+    {
+      "request_id": "d993aecd-5",
+      "role": "actor",
+      "started_seconds": 4.392904300009832,
+      "messages": [
+        {
+          "role": "system",
+          "content": "You operate a sandbox telecom support system. Resolve only the user's request.\nUse one tool call per turn, with concrete arguments from the user or tool results.\nFirst look up the customer, list their lines, and inspect the line matching the requested label.\nInspect the device before changing device settings. Inspect usage before buying data.\nInspect the current plan and available plans before a plan change. Choose the cheapest plan/addon\nthat meets the user's requirement. Never invent identifiers or touch a different line.\nTool observations are authoritative. A successful mutation still requires check_service on the\ntarget line. Once the request is satisfied and checked, give a brief final answer mentioning the\ncustomer and the outcome. Do not repeat successful work. Do not ask for confirmation: all changes\nare expressly authorized, and this system is an isolated simulation."
+        },
+        {
+          "role": "user",
+          "content": "For Customer-004, use the work line. Mobile internet is off. Enable mobile data and confirm connectivity."
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_qQ3ZGa3p0PmYS4MJVZWy2670",
+              "type": "function",
+              "function": {
+                "name": "lookup_customer",
+                "arguments": "{\"customer_name\": \"Customer-004\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_qQ3ZGa3p0PmYS4MJVZWy2670",
+          "name": "lookup_customer",
+          "content": "{\"customer_id\": \"C-124\", \"customer_name\": \"Customer-004\"}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_F2PfOUwAhLAEbeckorDR1496",
+              "type": "function",
+              "function": {
+                "name": "list_lines",
+                "arguments": "{\"customer_id\": \"C-124\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_F2PfOUwAhLAEbeckorDR1496",
+          "name": "list_lines",
+          "content": "[{\"label\": \"work\", \"line_id\": \"L-68\"}, {\"label\": \"personal\", \"line_id\": \"L-other-4\"}]"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_45cfVOSh5yyVYwcXHhjH7836",
+              "type": "function",
+              "function": {
+                "name": "get_line",
+                "arguments": "{\"line_id\": \"L-68\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_45cfVOSh5yyVYwcXHhjH7836",
+          "name": "get_line",
+          "content": "{\"abroad\": false, \"addon_gb\": 0, \"device_id\": \"D-92\", \"label\": \"work\", \"line_id\": \"L-68\", \"plan_id\": \"P-basic\", \"used_gb\": 3}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_sUAmumKplJsuHAwY3oyw4408",
+              "type": "function",
+              "function": {
+                "name": "inspect_device",
+                "arguments": "{\"device_id\": \"D-92\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_sUAmumKplJsuHAwY3oyw4408",
+          "name": "inspect_device",
+          "content": "{\"device_id\": \"D-92\", \"mobile_data\": false, \"roaming\": false, \"sim_locked\": false}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_L3Uwj4MsSZRd3n85irfz3239",
+              "type": "function",
+              "function": {
+                "name": "set_mobile_data",
+                "arguments": "{\"device_id\": \"D-92\", \"enabled\": true}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_L3Uwj4MsSZRd3n85irfz3239",
+          "name": "set_mobile_data",
+          "content": "{\"ok\": true}"
+        }
+      ],
+      "prompt_tokens": 1819,
+      "completion_tokens": 46,
+      "estimated": false,
+      "cached_tokens": 1792,
+      "response": {
+        "content": "",
+        "actions": [
+          {
+            "name": "check_service",
+            "arguments": {
+              "line_id": "L-68"
+            }
+          }
+        ]
+      },
+      "seconds": 0.5027425000444055
+    },
+    {
+      "request_id": "d993aecd-6",
+      "role": "actor",
+      "started_seconds": 4.897039399947971,
+      "messages": [
+        {
+          "role": "system",
+          "content": "You operate a sandbox telecom support system. Resolve only the user's request.\nUse one tool call per turn, with concrete arguments from the user or tool results.\nFirst look up the customer, list their lines, and inspect the line matching the requested label.\nInspect the device before changing device settings. Inspect usage before buying data.\nInspect the current plan and available plans before a plan change. Choose the cheapest plan/addon\nthat meets the user's requirement. Never invent identifiers or touch a different line.\nTool observations are authoritative. A successful mutation still requires check_service on the\ntarget line. Once the request is satisfied and checked, give a brief final answer mentioning the\ncustomer and the outcome. Do not repeat successful work. Do not ask for confirmation: all changes\nare expressly authorized, and this system is an isolated simulation."
+        },
+        {
+          "role": "user",
+          "content": "For Customer-004, use the work line. Mobile internet is off. Enable mobile data and confirm connectivity."
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_qQ3ZGa3p0PmYS4MJVZWy2670",
+              "type": "function",
+              "function": {
+                "name": "lookup_customer",
+                "arguments": "{\"customer_name\": \"Customer-004\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_qQ3ZGa3p0PmYS4MJVZWy2670",
+          "name": "lookup_customer",
+          "content": "{\"customer_id\": \"C-124\", \"customer_name\": \"Customer-004\"}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_F2PfOUwAhLAEbeckorDR1496",
+              "type": "function",
+              "function": {
+                "name": "list_lines",
+                "arguments": "{\"customer_id\": \"C-124\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_F2PfOUwAhLAEbeckorDR1496",
+          "name": "list_lines",
+          "content": "[{\"label\": \"work\", \"line_id\": \"L-68\"}, {\"label\": \"personal\", \"line_id\": \"L-other-4\"}]"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_45cfVOSh5yyVYwcXHhjH7836",
+              "type": "function",
+              "function": {
+                "name": "get_line",
+                "arguments": "{\"line_id\": \"L-68\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_45cfVOSh5yyVYwcXHhjH7836",
+          "name": "get_line",
+          "content": "{\"abroad\": false, \"addon_gb\": 0, \"device_id\": \"D-92\", \"label\": \"work\", \"line_id\": \"L-68\", \"plan_id\": \"P-basic\", \"used_gb\": 3}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_sUAmumKplJsuHAwY3oyw4408",
+              "type": "function",
+              "function": {
+                "name": "inspect_device",
+                "arguments": "{\"device_id\": \"D-92\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_sUAmumKplJsuHAwY3oyw4408",
+          "name": "inspect_device",
+          "content": "{\"device_id\": \"D-92\", \"mobile_data\": false, \"roaming\": false, \"sim_locked\": false}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_L3Uwj4MsSZRd3n85irfz3239",
+              "type": "function",
+              "function": {
+                "name": "set_mobile_data",
+                "arguments": "{\"device_id\": \"D-92\", \"enabled\": true}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_L3Uwj4MsSZRd3n85irfz3239",
+          "name": "set_mobile_data",
+          "content": "{\"ok\": true}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_8Ge2xeIBUbNjwddB2RU34060",
+              "type": "function",
+              "function": {
+                "name": "check_service",
+                "arguments": "{\"line_id\": \"L-68\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_8Ge2xeIBUbNjwddB2RU34060",
+          "name": "check_service",
+          "content": "{\"connected\": true, \"plan_id\": \"P-basic\", \"remaining_gb\": 7}"
+        }
+      ],
+      "prompt_tokens": 1898,
+      "completion_tokens": 34,
+      "estimated": false,
+      "cached_tokens": 1792,
+      "response": {
+        "content": "Mobile data has been enabled on the work line (L-68) for Customer-004. Connectivity is confirmed on the P-basic plan with 7 GB remaining.",
+        "actions": []
+      },
+      "seconds": 0.5943099000724033
+    }
+  ],
+  "events": [],
+  "messages": [
+    {
+      "role": "system",
+      "content": "You operate a sandbox telecom support system. Resolve only the user's request.\nUse one tool call per turn, with concrete arguments from the user or tool results.\nFirst look up the customer, list their lines, and inspect the line matching the requested label.\nInspect the device before changing device settings. Inspect usage before buying data.\nInspect the current plan and available plans before a plan change. Choose the cheapest plan/addon\nthat meets the user's requirement. Never invent identifiers or touch a different line.\nTool observations are authoritative. A successful mutation still requires check_service on the\ntarget line. Once the request is satisfied and checked, give a brief final answer mentioning the\ncustomer and the outcome. Do not repeat successful work. Do not ask for confirmation: all changes\nare expressly authorized, and this system is an isolated simulation."
+    },
+    {
+      "role": "user",
+      "content": "For Customer-004, use the work line. Mobile internet is off. Enable mobile data and confirm connectivity."
+    },
+    {
+      "role": "assistant",
+      "content": null,
+      "tool_calls": [
+        {
+          "id": "call_00_qQ3ZGa3p0PmYS4MJVZWy2670",
+          "type": "function",
+          "function": {
+            "name": "lookup_customer",
+            "arguments": "{\"customer_name\": \"Customer-004\"}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_00_qQ3ZGa3p0PmYS4MJVZWy2670",
+      "name": "lookup_customer",
+      "content": "{\"customer_id\": \"C-124\", \"customer_name\": \"Customer-004\"}"
+    },
+    {
+      "role": "assistant",
+      "content": null,
+      "tool_calls": [
+        {
+          "id": "call_00_F2PfOUwAhLAEbeckorDR1496",
+          "type": "function",
+          "function": {
+            "name": "list_lines",
+            "arguments": "{\"customer_id\": \"C-124\"}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_00_F2PfOUwAhLAEbeckorDR1496",
+      "name": "list_lines",
+      "content": "[{\"label\": \"work\", \"line_id\": \"L-68\"}, {\"label\": \"personal\", \"line_id\": \"L-other-4\"}]"
+    },
+    {
+      "role": "assistant",
+      "content": null,
+      "tool_calls": [
+        {
+          "id": "call_00_45cfVOSh5yyVYwcXHhjH7836",
+          "type": "function",
+          "function": {
+            "name": "get_line",
+            "arguments": "{\"line_id\": \"L-68\"}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_00_45cfVOSh5yyVYwcXHhjH7836",
+      "name": "get_line",
+      "content": "{\"abroad\": false, \"addon_gb\": 0, \"device_id\": \"D-92\", \"label\": \"work\", \"line_id\": \"L-68\", \"plan_id\": \"P-basic\", \"used_gb\": 3}"
+    },
+    {
+      "role": "assistant",
+      "content": null,
+      "tool_calls": [
+        {
+          "id": "call_00_sUAmumKplJsuHAwY3oyw4408",
+          "type": "function",
+          "function": {
+            "name": "inspect_device",
+            "arguments": "{\"device_id\": \"D-92\"}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_00_sUAmumKplJsuHAwY3oyw4408",
+      "name": "inspect_device",
+      "content": "{\"device_id\": \"D-92\", \"mobile_data\": false, \"roaming\": false, \"sim_locked\": false}"
+    },
+    {
+      "role": "assistant",
+      "content": null,
+      "tool_calls": [
+        {
+          "id": "call_00_L3Uwj4MsSZRd3n85irfz3239",
+          "type": "function",
+          "function": {
+            "name": "set_mobile_data",
+            "arguments": "{\"device_id\": \"D-92\", \"enabled\": true}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_00_L3Uwj4MsSZRd3n85irfz3239",
+      "name": "set_mobile_data",
+      "content": "{\"ok\": true}"
+    },
+    {
+      "role": "assistant",
+      "content": null,
+      "tool_calls": [
+        {
+          "id": "call_00_8Ge2xeIBUbNjwddB2RU34060",
+          "type": "function",
+          "function": {
+            "name": "check_service",
+            "arguments": "{\"line_id\": \"L-68\"}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_00_8Ge2xeIBUbNjwddB2RU34060",
+      "name": "check_service",
+      "content": "{\"connected\": true, \"plan_id\": \"P-basic\", \"remaining_gb\": 7}"
+    },
+    {
+      "role": "assistant",
+      "content": "Mobile data has been enabled on the work line (L-68) for Customer-004. Connectivity is confirmed on the P-basic plan with 7 GB remaining."
+    }
+  ],
+  "skipped_actor_calls": 0,
+  "anchor_hits": 0,
+  "success": true,
+  "grade_reasons": [],
+  "reference_task_ids": [],
+  "final_state": {
+    "customer": {
+      "customer_name": "Customer-004",
+      "customer_id": "C-124"
+    },
+    "lines": {
+      "L-68": {
+        "line_id": "L-68",
+        "label": "work",
+        "device_id": "D-92",
+        "plan_id": "P-basic",
+        "used_gb": 3,
+        "addon_gb": 0,
+        "abroad": false
+      },
+      "L-other-4": {
+        "line_id": "L-other-4",
+        "label": "personal",
+        "device_id": "D-other-4",
+        "plan_id": "P-basic",
+        "used_gb": 3,
+        "addon_gb": 0,
+        "abroad": false
+      }
+    },
+    "devices": {
+      "D-92": {
+        "device_id": "D-92",
+        "mobile_data": true,
+        "roaming": false,
+        "sim_locked": false
+      },
+      "D-other-4": {
+        "device_id": "D-other-4",
+        "mobile_data": true,
+        "roaming": false,
+        "sim_locked": false
+      }
+    },
+    "plans": [
+      {
+        "plan_id": "P-basic",
+        "gb": 10,
+        "price": 15
+      },
+      {
+        "plan_id": "P-mid",
+        "gb": 30,
+        "price": 25
+      },
+      {
+        "plan_id": "P-plus",
+        "gb": 60,
+        "price": 40
+      },
+      {
+        "plan_id": "P-large",
+        "gb": 100,
+        "price": 65
+      }
+    ],
+    "addons": [
+      {
+        "addon_id": "A-2",
+        "gb": 2,
+        "price": 3
+      },
+      {
+        "addon_id": "A-4",
+        "gb": 4,
+        "price": 5
+      },
+      {
+        "addon_id": "A-8",
+        "gb": 8,
+        "price": 8
+      }
+    ],
+    "unlock_code": "100076",
+    "audit": [
+      {
+        "name": "lookup_customer",
+        "arguments": {
+          "customer_name": "Customer-004"
+        }
+      },
+      {
+        "name": "list_lines",
+        "arguments": {
+          "customer_id": "C-124"
+        }
+      },
+      {
+        "name": "get_line",
+        "arguments": {
+          "line_id": "L-68"
+        }
+      },
+      {
+        "name": "inspect_device",
+        "arguments": {
+          "device_id": "D-92"
+        }
+      },
+      {
+        "name": "set_mobile_data",
+        "arguments": {
+          "device_id": "D-92",
+          "enabled": true
+        }
+      },
+      {
+        "name": "check_service",
+        "arguments": {
+          "line_id": "L-68"
+        }
+      }
+    ],
+    "purchases": []
+  }
+}

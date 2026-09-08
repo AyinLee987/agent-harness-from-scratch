@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 from enum import Enum
+import math
 from typing import Any, Dict, List, Optional
 
 from ..trigger.dispatch import is_failure_observation
@@ -18,6 +20,15 @@ class TaskStatus(str, Enum):
     FAILED = "failed"
     CANCELLED = "cancelled"
     TIMED_OUT = "timed_out"
+
+
+class ExecutionState(str, Enum):
+    """Whether a Worker's execution resources have actually stopped."""
+
+    QUEUED = "queued"
+    RUNNING = "running"
+    STOPPING = "stopping"
+    STOPPED = "stopped"
 
 
 TERMINAL_TASK_STATUSES = {
@@ -35,12 +46,42 @@ class AgentSpec:
     name: str
     description: str
     can_delegate: bool = False
+    capabilities: List[str] = field(default_factory=list)
+    aliases: List[str] = field(default_factory=list)
+    tool_names: Optional[List[str]] = None
+    output_formats: List[str] = field(default_factory=lambda: ["text", "json"])
+    enabled: bool = True
+    capability_tools: Dict[str, List[str]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not self.name.strip():
             raise ValueError("AgentSpec.name must be non-empty.")
         if not self.description.strip():
             raise ValueError("AgentSpec.description must be non-empty.")
+        if self.name == "auto":
+            raise ValueError("AgentSpec.name 'auto' is reserved for capability selection.")
+        for name in ("capabilities", "aliases", "output_formats", "tool_names"):
+            values = getattr(self, name)
+            if values is not None and (
+                not isinstance(values, list)
+                or any(not isinstance(value, str) or not value.strip() for value in values)
+            ):
+                raise ValueError(f"AgentSpec.{name} must contain non-empty strings.")
+        if not self.output_formats or not set(self.output_formats) <= {"text", "json"}:
+            raise ValueError("AgentSpec.output_formats must contain text and/or json.")
+        if not isinstance(self.enabled, bool):
+            raise ValueError("AgentSpec.enabled must be a boolean.")
+        if not isinstance(self.capability_tools, dict) or any(
+            capability not in self.capabilities
+            or not isinstance(tools, list)
+            or any(not isinstance(tool, str) or not tool.strip() for tool in tools)
+            for capability, tools in self.capability_tools.items()
+        ):
+            raise ValueError("AgentSpec.capability_tools must map declared capabilities to tool names.")
+        if self.tool_names is not None and any(
+            not set(tools) <= set(self.tool_names) for tools in self.capability_tools.values()
+        ):
+            raise ValueError("Capability dependencies must be included in tool_names.")
 
 
 @dataclass(frozen=True)
@@ -63,8 +104,13 @@ class RunBudget:
             raise ValueError("max_depth must be at least 1.")
         if self.max_repeated_task < 1:
             raise ValueError("max_repeated_task must be at least 1.")
-        if self.subagent_timeout_seconds <= 0:
-            raise ValueError("subagent_timeout_seconds must be positive.")
+        if (
+            isinstance(self.subagent_timeout_seconds, bool)
+            or not isinstance(self.subagent_timeout_seconds, (int, float))
+            or not math.isfinite(self.subagent_timeout_seconds)
+            or self.subagent_timeout_seconds <= 0
+        ):
+            raise ValueError("subagent_timeout_seconds must be finite and positive.")
         if self.max_total_tokens is not None and (
             isinstance(self.max_total_tokens, bool)
             or not isinstance(self.max_total_tokens, int)
@@ -87,10 +133,15 @@ class SubagentTask:
     created_at: float
     started_at: Optional[float] = None
     finished_at: Optional[float] = None
+    execution_state: ExecutionState = ExecutionState.QUEUED
+    cancel_requested_at: Optional[float] = None
+    stopped_at: Optional[float] = None
+    selection_reason: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         data = dict(self.__dict__)
         data["status"] = self.status.value
+        data["execution_state"] = self.execution_state.value
         return data
 
 
@@ -107,6 +158,17 @@ class SubagentResult:
     trajectory: List[Dict[str, Any]] = field(default_factory=list)
     steps: int = 0
     tokens: int = 0
+    data: Optional[Any] = None
+    validation: Dict[str, Any] = field(default_factory=lambda: {
+        "status": "not_requested", "errors": [], "unverified_criteria": [],
+    })
+    execution_success: Optional[bool] = None
+    execution_state: ExecutionState = ExecutionState.STOPPED
+    cancel_requested_at: Optional[float] = None
+    stopped_at: Optional[float] = None
+    selection_reason: str = ""
+    rag_results: List[Dict[str, Any]] = field(default_factory=list)
+    rag_trace_truncated: bool = False
 
     def to_dict(self, include_trajectory: bool = False) -> Dict[str, Any]:
         data: Dict[str, Any] = {
@@ -119,9 +181,20 @@ class SubagentResult:
             "steps": self.steps,
             "tokens": self.tokens,
             "tool_calls": self.tool_call_summary(),
+            "data": self.data,
+            "validation": dict(self.validation),
+            "execution_success": (
+                self.success if self.execution_success is None else self.execution_success
+            ),
+            "execution_state": self.execution_state.value,
+            "cancel_requested_at": self.cancel_requested_at,
+            "stopped_at": self.stopped_at,
+            "selection_reason": self.selection_reason,
         }
         if include_trajectory:
             data["trajectory"] = list(self.trajectory)
+            data["rag_results"] = copy.deepcopy(self.rag_results)
+            data["rag_trace_truncated"] = self.rag_trace_truncated
         return data
 
     def tool_call_summary(self) -> List[Dict[str, Any]]:
@@ -191,4 +264,8 @@ class MultiAgentRunResult:
     checkpoint: Optional[Dict[str, Any]] = None
     pending_job_ids: List[str] = field(default_factory=list)
     token_budget: Optional[Dict[str, Any]] = None
+    usage_complete: bool = True
+    preparation_failed: bool = False
+    rag_results: List[Dict[str, Any]] = field(default_factory=list)
+    rag_trace_truncated: bool = False
 

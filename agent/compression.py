@@ -173,7 +173,8 @@ class ContextCompressor:
         for i, msg in enumerate(messages):
             content = msg.get("content")
             if (
-                msg.get("role") in ("system", "tool", "assistant")
+                msg.get("role") in ("tool", "assistant")
+                and not msg.get("_protected_context")
                 and i != last_user_idx
                 and isinstance(content, str)
                 and estimate_tokens(content) >= self.min_tokens

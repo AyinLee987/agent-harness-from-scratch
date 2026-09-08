@@ -156,3 +156,15 @@ def test_llm_reranker_truncates_long_passages_before_prompting():
         if line.startswith("["):
             passage_text = line.split("] ", 1)[1]
             assert len(passage_text) <= 10
+
+
+def test_llm_reranker_does_not_spend_a_model_call_on_empty_candidates():
+    llm = _ScoringLLM("[]")
+    assert LLMReranker(llm)._score("asthma", []) == []
+    assert llm.calls == 0
+
+
+@pytest.mark.parametrize("limit", [0, -1, True, 1.5])
+def test_llm_reranker_rejects_invalid_passage_limits(limit):
+    with pytest.raises(ValueError, match="positive integer"):
+        LLMReranker(MockLLM(), max_passage_chars=limit)

@@ -85,6 +85,23 @@ def test_hybrid_retrieval_filters_and_citations():
     assert blocked.status == EvidenceStatus.INSUFFICIENT
 
 
+def test_evidence_context_exposes_region_and_summary_review_status():
+    from agent.rag import format_evidence_context
+
+    repository, bm25, dense, ingestion = _runtime()
+    ingestion.ingest_text(
+        logical_id="nlm/asthma", title="Asthma", content="Wheezing can occur in asthma.",
+        publisher="NLM", jurisdiction="US", language="en", document_type="health_topic",
+        metadata={"summary_only": True, "review_required": True},
+    )
+    context = format_evidence_context(RAGPipeline(repository, bm25, dense).retrieve("asthma"))
+    assert "适用地区: US" in context
+    assert "原文语言: en" in context
+    assert "资料类型: health_topic" in context
+    assert "仅摘要: True" in context
+    assert "需专业复核: True" in context
+
+
 def test_one_retriever_can_fail_without_losing_available_evidence():
     repository, bm25, dense, ingestion = _runtime()
     ingestion.ingest_text(logical_id="g", title="G", content=TEXT)

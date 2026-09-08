@@ -384,7 +384,7 @@ def jobs_server(monkeypatch):
     monkeypatch.setattr(server, "CHECKPOINT_STORE", InMemoryCheckpointStore())
     monkeypatch.setattr(server, "REGISTRY", ToolRegistry([slow_analysis]))
     monkeypatch.setattr(server, "_build_llm", lambda: llm)
-    monkeypatch.setattr(server, "_build_fast_llm", lambda: llm)
+    monkeypatch.setattr(server, "_build_fast_llm", MockLLM)
     monkeypatch.setattr(
         server,
         "CONFIG",

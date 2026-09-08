@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import threading
-from typing import Callable, Dict, List
+from typing import Callable, Dict, List, Optional
 
 from ..agent import ReActAgent
+from ..errors import RecoverableToolError
+from ..tools import ToolRegistry
+from .contracts import DelegationContract
 from .models import AgentSpec
+from .selection import AgentSelection, eligibility_errors, select_agent
 
 AgentFactory = Callable[[], ReActAgent]
 
@@ -41,7 +45,7 @@ class AgentRegistry:
         with self._lock:
             return list(self._specs.values())
 
-    def get(self, name: str) -> AgentSpec | None:
+    def get(self, name: str) -> Optional[AgentSpec]:
         with self._lock:
             return self._specs.get(name)
 
@@ -58,9 +62,44 @@ class AgentRegistry:
             )
         return agent
 
+    def select(
+        self, role: str, task: str, contract: Optional[DelegationContract] = None,
+    ) -> AgentSelection:
+        return select_agent(self.specs(), role, task, contract)
+
+    def prepare(self, name: str, contract: Optional[DelegationContract] = None) -> ReActAgent:
+        """Check the constructed inventory and narrow it; a request cannot add tools."""
+
+        spec = self.get(name)
+        if spec is None:
+            raise RecoverableToolError(f"Unknown subagent role {name!r}.")
+        errors = eligibility_errors(spec, contract)
+        if errors:
+            raise RecoverableToolError(f"Worker {name!r} is unavailable: " + "; ".join(errors))
+        agent = self.create(name)
+        actual = set(agent.tools.names())
+        if spec.tool_names is not None:
+            missing = set(spec.tool_names) - actual
+            if missing:
+                raise RecoverableToolError(
+                    f"Worker {name!r} tool availability changed: " + ", ".join(sorted(missing))
+                )
+            actual.intersection_update(spec.tool_names)
+        if contract is not None and contract.allowed_tools is not None:
+            actual.intersection_update(contract.allowed_tools)
+        if contract is not None and not set(contract.required_tools) <= actual:
+            raise RecoverableToolError(f"Worker {name!r} cannot provide required tools within its permissions.")
+        agent.tools = ToolRegistry([
+            tool for tool_name in agent.tools.names()
+            if tool_name in actual and (tool := agent.tools.get(tool_name)) is not None
+        ])
+        return agent
+
     def role_summary(self) -> str:
         with self._lock:
             return "; ".join(
-                f"{spec.name}: {spec.description}" for spec in self._specs.values()
+                f"{spec.name}: {spec.description}"
+                + (f" Capabilities: {', '.join(spec.capabilities)}." if spec.capabilities else "")
+                + (f" Tools: {', '.join(spec.tool_names) or '(none)'}." if spec.tool_names is not None else "")
+                for spec in self._specs.values() if spec.enabled
             )
-

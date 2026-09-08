@@ -1,0 +1,937 @@
+{
+  "task_id": "reference-change_plan-3",
+  "split": "reference",
+  "family": "change_plan",
+  "variant": 2,
+  "number": 43,
+  "customer_name": "Customer-043",
+  "label": "personal",
+  "prompt": "For Customer-043, use the personal line. Switch to the cheapest plan with at least 40 GB, then verify service.",
+  "run_id": "cb548b8a",
+  "mode": "sequential",
+  "answer": "For Customer-043 (C-1333), I switched the personal line (L-731) to the P-plus plan, which is the cheapest plan offering at least 40 GB (60 GB for $40). Service is verified and connected with 57 GB remaining.",
+  "error": null,
+  "wall_seconds": 4.022235800046474,
+  "answer_seconds": 4.02222519996576,
+  "drain_seconds": 1.0600080713629723e-05,
+  "usage": {
+    "actor": {
+      "calls": 6,
+      "prompt_tokens": 9955,
+      "completion_tokens": 360,
+      "model_seconds": 4.015278100268915,
+      "total_tokens": 10315
+    },
+    "drafter": {
+      "calls": 0,
+      "prompt_tokens": 0,
+      "completion_tokens": 0,
+      "model_seconds": 0,
+      "total_tokens": 0
+    },
+    "total_tokens": 10315,
+    "discarded_draft_tokens": 0,
+    "estimated": false,
+    "unknown_calls": 0
+  },
+  "budget": {
+    "max_total_tokens": 150000,
+    "output_reserve_tokens": 256,
+    "spent_tokens": 10315,
+    "estimated_tokens": 0,
+    "reserved_tokens": 0,
+    "uncertain_tokens": 0,
+    "total_tokens": 10315,
+    "remaining_tokens": 139685,
+    "pending_requests": 0,
+    "unknown_requests": 0,
+    "reservation_overruns": 0,
+    "over_budget": false,
+    "usage_complete": true
+  },
+  "actions": [
+    {
+      "name": "lookup_customer",
+      "arguments": {
+        "customer_name": "Customer-043"
+      },
+      "observation": "{\"customer_id\": \"C-1333\", \"customer_name\": \"Customer-043\"}",
+      "source": "actor",
+      "request_id": "cb548b8a-0",
+      "macro_id": null,
+      "committed_seconds": 0.8537694000406191,
+      "tool_seconds": 0.0006283000111579895,
+      "state_hash": "091d35aacec137bba30411e9115cf2974fccd6f43595818e6ec7dde2fa1749d3"
+    },
+    {
+      "name": "list_lines",
+      "arguments": {
+        "customer_id": "C-1333"
+      },
+      "observation": "[{\"label\": \"personal\", \"line_id\": \"L-731\"}, {\"label\": \"work\", \"line_id\": \"L-other-43\"}]",
+      "source": "actor",
+      "request_id": "cb548b8a-1",
+      "macro_id": null,
+      "committed_seconds": 1.4027973000193015,
+      "tool_seconds": 0.0010249000042676926,
+      "state_hash": "169b3635077c372b35f7e9211ceae95557d053a728cecc7e4213d2c56ad8e078"
+    },
+    {
+      "name": "get_line",
+      "arguments": {
+        "line_id": "L-731"
+      },
+      "observation": "{\"abroad\": false, \"addon_gb\": 0, \"device_id\": \"D-989\", \"label\": \"personal\", \"line_id\": \"L-731\", \"plan_id\": \"P-basic\", \"used_gb\": 3}",
+      "source": "actor",
+      "request_id": "cb548b8a-2",
+      "macro_id": null,
+      "committed_seconds": 1.9670641999691725,
+      "tool_seconds": 0.0011602999875321984,
+      "state_hash": "ee685df85271543d1bd81e74874251fdf17a5a1cdb489b234dbe839510c66c84"
+    },
+    {
+      "name": "list_plans",
+      "arguments": {},
+      "observation": "[{\"gb\": 10, \"plan_id\": \"P-basic\", \"price\": 15}, {\"gb\": 30, \"plan_id\": \"P-mid\", \"price\": 25}, {\"gb\": 60, \"plan_id\": \"P-plus\", \"price\": 40}, {\"gb\": 100, \"plan_id\": \"P-large\", \"price\": 65}]",
+      "source": "actor",
+      "request_id": "cb548b8a-2",
+      "macro_id": null,
+      "committed_seconds": 1.9677322000497952,
+      "tool_seconds": 0.0005993000231683254,
+      "state_hash": "2b37490742b0e33ac443bf2ce02ddac1a94fa4bd7d73a772200c508dcc874d5a"
+    },
+    {
+      "name": "change_plan",
+      "arguments": {
+        "line_id": "L-731",
+        "plan_id": "P-plus"
+      },
+      "observation": "{\"ok\": true}",
+      "source": "actor",
+      "request_id": "cb548b8a-3",
+      "macro_id": null,
+      "committed_seconds": 2.7989158000564203,
+      "tool_seconds": 0.0011280999751761556,
+      "state_hash": "78f5be378520cc0c9e6d4dc09ecf18ba3d317f00f90a732f2650d01a142b569a"
+    },
+    {
+      "name": "check_service",
+      "arguments": {
+        "line_id": "L-731"
+      },
+      "observation": "{\"connected\": true, \"plan_id\": \"P-plus\", \"remaining_gb\": 57}",
+      "source": "actor",
+      "request_id": "cb548b8a-4",
+      "macro_id": null,
+      "committed_seconds": 3.3544450000626966,
+      "tool_seconds": 0.0008012000471353531,
+      "state_hash": "1060302a8bf658f7159666010ec26af7e2d0f7257914a3acbce14dcbb4931e1f"
+    }
+  ],
+  "calls": [
+    {
+      "request_id": "cb548b8a-0",
+      "role": "actor",
+      "started_seconds": 0.000876000034622848,
+      "messages": [
+        {
+          "role": "system",
+          "content": "You operate a sandbox telecom support system. Resolve only the user's request.\nUse one tool call per turn, with concrete arguments from the user or tool results.\nFirst look up the customer, list their lines, and inspect the line matching the requested label.\nInspect the device before changing device settings. Inspect usage before buying data.\nInspect the current plan and available plans before a plan change. Choose the cheapest plan/addon\nthat meets the user's requirement. Never invent identifiers or touch a different line.\nTool observations are authoritative. A successful mutation still requires check_service on the\ntarget line. Once the request is satisfied and checked, give a brief final answer mentioning the\ncustomer and the outcome. Do not repeat successful work. Do not ask for confirmation: all changes\nare expressly authorized, and this system is an isolated simulation."
+        },
+        {
+          "role": "user",
+          "content": "For Customer-043, use the personal line. Switch to the cheapest plan with at least 40 GB, then verify service."
+        }
+      ],
+      "prompt_tokens": 1374,
+      "completion_tokens": 59,
+      "estimated": false,
+      "cached_tokens": 1280,
+      "response": {
+        "content": "I'll start by looking up the customer and their lines.",
+        "actions": [
+          {
+            "name": "lookup_customer",
+            "arguments": {
+              "customer_name": "Customer-043"
+            }
+          }
+        ]
+      },
+      "seconds": 0.8522449000738561
+    },
+    {
+      "request_id": "cb548b8a-1",
+      "role": "actor",
+      "started_seconds": 0.8538155000424013,
+      "messages": [
+        {
+          "role": "system",
+          "content": "You operate a sandbox telecom support system. Resolve only the user's request.\nUse one tool call per turn, with concrete arguments from the user or tool results.\nFirst look up the customer, list their lines, and inspect the line matching the requested label.\nInspect the device before changing device settings. Inspect usage before buying data.\nInspect the current plan and available plans before a plan change. Choose the cheapest plan/addon\nthat meets the user's requirement. Never invent identifiers or touch a different line.\nTool observations are authoritative. A successful mutation still requires check_service on the\ntarget line. Once the request is satisfied and checked, give a brief final answer mentioning the\ncustomer and the outcome. Do not repeat successful work. Do not ask for confirmation: all changes\nare expressly authorized, and this system is an isolated simulation."
+        },
+        {
+          "role": "user",
+          "content": "For Customer-043, use the personal line. Switch to the cheapest plan with at least 40 GB, then verify service."
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_vKOMA1Gdlx7DX1fxgWQU9524",
+              "type": "function",
+              "function": {
+                "name": "lookup_customer",
+                "arguments": "{\"customer_name\": \"Customer-043\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_vKOMA1Gdlx7DX1fxgWQU9524",
+          "name": "lookup_customer",
+          "content": "{\"customer_id\": \"C-1333\", \"customer_name\": \"Customer-043\"}"
+        }
+      ],
+      "prompt_tokens": 1453,
+      "completion_tokens": 47,
+      "estimated": false,
+      "cached_tokens": 1408,
+      "response": {
+        "content": "",
+        "actions": [
+          {
+            "name": "list_lines",
+            "arguments": {
+              "customer_id": "C-1333"
+            }
+          }
+        ]
+      },
+      "seconds": 0.5479319000151008
+    },
+    {
+      "request_id": "cb548b8a-2",
+      "role": "actor",
+      "started_seconds": 1.4028592000249773,
+      "messages": [
+        {
+          "role": "system",
+          "content": "You operate a sandbox telecom support system. Resolve only the user's request.\nUse one tool call per turn, with concrete arguments from the user or tool results.\nFirst look up the customer, list their lines, and inspect the line matching the requested label.\nInspect the device before changing device settings. Inspect usage before buying data.\nInspect the current plan and available plans before a plan change. Choose the cheapest plan/addon\nthat meets the user's requirement. Never invent identifiers or touch a different line.\nTool observations are authoritative. A successful mutation still requires check_service on the\ntarget line. Once the request is satisfied and checked, give a brief final answer mentioning the\ncustomer and the outcome. Do not repeat successful work. Do not ask for confirmation: all changes\nare expressly authorized, and this system is an isolated simulation."
+        },
+        {
+          "role": "user",
+          "content": "For Customer-043, use the personal line. Switch to the cheapest plan with at least 40 GB, then verify service."
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_vKOMA1Gdlx7DX1fxgWQU9524",
+              "type": "function",
+              "function": {
+                "name": "lookup_customer",
+                "arguments": "{\"customer_name\": \"Customer-043\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_vKOMA1Gdlx7DX1fxgWQU9524",
+          "name": "lookup_customer",
+          "content": "{\"customer_id\": \"C-1333\", \"customer_name\": \"Customer-043\"}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_T3gLQo7ptnKa0WIqCFAZ6739",
+              "type": "function",
+              "function": {
+                "name": "list_lines",
+                "arguments": "{\"customer_id\": \"C-1333\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_T3gLQo7ptnKa0WIqCFAZ6739",
+          "name": "list_lines",
+          "content": "[{\"label\": \"personal\", \"line_id\": \"L-731\"}, {\"label\": \"work\", \"line_id\": \"L-other-43\"}]"
+        }
+      ],
+      "prompt_tokens": 1545,
+      "completion_tokens": 62,
+      "estimated": false,
+      "cached_tokens": 1536,
+      "response": {
+        "content": "",
+        "actions": [
+          {
+            "name": "get_line",
+            "arguments": {
+              "line_id": "L-731"
+            }
+          },
+          {
+            "name": "list_plans",
+            "arguments": {}
+          }
+        ]
+      },
+      "seconds": 0.5629912000149488
+    },
+    {
+      "request_id": "cb548b8a-3",
+      "role": "actor",
+      "started_seconds": 1.9677945000585169,
+      "messages": [
+        {
+          "role": "system",
+          "content": "You operate a sandbox telecom support system. Resolve only the user's request.\nUse one tool call per turn, with concrete arguments from the user or tool results.\nFirst look up the customer, list their lines, and inspect the line matching the requested label.\nInspect the device before changing device settings. Inspect usage before buying data.\nInspect the current plan and available plans before a plan change. Choose the cheapest plan/addon\nthat meets the user's requirement. Never invent identifiers or touch a different line.\nTool observations are authoritative. A successful mutation still requires check_service on the\ntarget line. Once the request is satisfied and checked, give a brief final answer mentioning the\ncustomer and the outcome. Do not repeat successful work. Do not ask for confirmation: all changes\nare expressly authorized, and this system is an isolated simulation."
+        },
+        {
+          "role": "user",
+          "content": "For Customer-043, use the personal line. Switch to the cheapest plan with at least 40 GB, then verify service."
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_vKOMA1Gdlx7DX1fxgWQU9524",
+              "type": "function",
+              "function": {
+                "name": "lookup_customer",
+                "arguments": "{\"customer_name\": \"Customer-043\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_vKOMA1Gdlx7DX1fxgWQU9524",
+          "name": "lookup_customer",
+          "content": "{\"customer_id\": \"C-1333\", \"customer_name\": \"Customer-043\"}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_T3gLQo7ptnKa0WIqCFAZ6739",
+              "type": "function",
+              "function": {
+                "name": "list_lines",
+                "arguments": "{\"customer_id\": \"C-1333\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_T3gLQo7ptnKa0WIqCFAZ6739",
+          "name": "list_lines",
+          "content": "[{\"label\": \"personal\", \"line_id\": \"L-731\"}, {\"label\": \"work\", \"line_id\": \"L-other-43\"}]"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_Ykod4c7N2tnuoAlxZtpC7038",
+              "type": "function",
+              "function": {
+                "name": "get_line",
+                "arguments": "{\"line_id\": \"L-731\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_Ykod4c7N2tnuoAlxZtpC7038",
+          "name": "get_line",
+          "content": "{\"abroad\": false, \"addon_gb\": 0, \"device_id\": \"D-989\", \"label\": \"personal\", \"line_id\": \"L-731\", \"plan_id\": \"P-basic\", \"used_gb\": 3}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_01_4WexE3C3qAnsqaw2KpRc2494",
+              "type": "function",
+              "function": {
+                "name": "list_plans",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_01_4WexE3C3qAnsqaw2KpRc2494",
+          "name": "list_plans",
+          "content": "[{\"gb\": 10, \"plan_id\": \"P-basic\", \"price\": 15}, {\"gb\": 30, \"plan_id\": \"P-mid\", \"price\": 25}, {\"gb\": 60, \"plan_id\": \"P-plus\", \"price\": 40}, {\"gb\": 100, \"plan_id\": \"P-large\", \"price\": 65}]"
+        }
+      ],
+      "prompt_tokens": 1781,
+      "completion_tokens": 91,
+      "estimated": false,
+      "cached_tokens": 1664,
+      "response": {
+        "content": "The cheapest plan with at least 40 GB is P-plus (60 GB, $40). Let me change the plan and verify.",
+        "actions": [
+          {
+            "name": "change_plan",
+            "arguments": {
+              "line_id": "L-731",
+              "plan_id": "P-plus"
+            }
+          }
+        ]
+      },
+      "seconds": 0.8299319000216201
+    },
+    {
+      "request_id": "cb548b8a-4",
+      "role": "actor",
+      "started_seconds": 2.7990029000211507,
+      "messages": [
+        {
+          "role": "system",
+          "content": "You operate a sandbox telecom support system. Resolve only the user's request.\nUse one tool call per turn, with concrete arguments from the user or tool results.\nFirst look up the customer, list their lines, and inspect the line matching the requested label.\nInspect the device before changing device settings. Inspect usage before buying data.\nInspect the current plan and available plans before a plan change. Choose the cheapest plan/addon\nthat meets the user's requirement. Never invent identifiers or touch a different line.\nTool observations are authoritative. A successful mutation still requires check_service on the\ntarget line. Once the request is satisfied and checked, give a brief final answer mentioning the\ncustomer and the outcome. Do not repeat successful work. Do not ask for confirmation: all changes\nare expressly authorized, and this system is an isolated simulation."
+        },
+        {
+          "role": "user",
+          "content": "For Customer-043, use the personal line. Switch to the cheapest plan with at least 40 GB, then verify service."
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_vKOMA1Gdlx7DX1fxgWQU9524",
+              "type": "function",
+              "function": {
+                "name": "lookup_customer",
+                "arguments": "{\"customer_name\": \"Customer-043\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_vKOMA1Gdlx7DX1fxgWQU9524",
+          "name": "lookup_customer",
+          "content": "{\"customer_id\": \"C-1333\", \"customer_name\": \"Customer-043\"}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_T3gLQo7ptnKa0WIqCFAZ6739",
+              "type": "function",
+              "function": {
+                "name": "list_lines",
+                "arguments": "{\"customer_id\": \"C-1333\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_T3gLQo7ptnKa0WIqCFAZ6739",
+          "name": "list_lines",
+          "content": "[{\"label\": \"personal\", \"line_id\": \"L-731\"}, {\"label\": \"work\", \"line_id\": \"L-other-43\"}]"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_Ykod4c7N2tnuoAlxZtpC7038",
+              "type": "function",
+              "function": {
+                "name": "get_line",
+                "arguments": "{\"line_id\": \"L-731\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_Ykod4c7N2tnuoAlxZtpC7038",
+          "name": "get_line",
+          "content": "{\"abroad\": false, \"addon_gb\": 0, \"device_id\": \"D-989\", \"label\": \"personal\", \"line_id\": \"L-731\", \"plan_id\": \"P-basic\", \"used_gb\": 3}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_01_4WexE3C3qAnsqaw2KpRc2494",
+              "type": "function",
+              "function": {
+                "name": "list_plans",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_01_4WexE3C3qAnsqaw2KpRc2494",
+          "name": "list_plans",
+          "content": "[{\"gb\": 10, \"plan_id\": \"P-basic\", \"price\": 15}, {\"gb\": 30, \"plan_id\": \"P-mid\", \"price\": 25}, {\"gb\": 60, \"plan_id\": \"P-plus\", \"price\": 40}, {\"gb\": 100, \"plan_id\": \"P-large\", \"price\": 65}]"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_ZsVRRYTXEmA6VO8tQDbG3422",
+              "type": "function",
+              "function": {
+                "name": "change_plan",
+                "arguments": "{\"line_id\": \"L-731\", \"plan_id\": \"P-plus\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_ZsVRRYTXEmA6VO8tQDbG3422",
+          "name": "change_plan",
+          "content": "{\"ok\": true}"
+        }
+      ],
+      "prompt_tokens": 1862,
+      "completion_tokens": 46,
+      "estimated": false,
+      "cached_tokens": 1792,
+      "response": {
+        "content": "",
+        "actions": [
+          {
+            "name": "check_service",
+            "arguments": {
+              "line_id": "L-731"
+            }
+          }
+        ]
+      },
+      "seconds": 0.554571200045757
+    },
+    {
+      "request_id": "cb548b8a-5",
+      "role": "actor",
+      "started_seconds": 3.3545563999796286,
+      "messages": [
+        {
+          "role": "system",
+          "content": "You operate a sandbox telecom support system. Resolve only the user's request.\nUse one tool call per turn, with concrete arguments from the user or tool results.\nFirst look up the customer, list their lines, and inspect the line matching the requested label.\nInspect the device before changing device settings. Inspect usage before buying data.\nInspect the current plan and available plans before a plan change. Choose the cheapest plan/addon\nthat meets the user's requirement. Never invent identifiers or touch a different line.\nTool observations are authoritative. A successful mutation still requires check_service on the\ntarget line. Once the request is satisfied and checked, give a brief final answer mentioning the\ncustomer and the outcome. Do not repeat successful work. Do not ask for confirmation: all changes\nare expressly authorized, and this system is an isolated simulation."
+        },
+        {
+          "role": "user",
+          "content": "For Customer-043, use the personal line. Switch to the cheapest plan with at least 40 GB, then verify service."
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_vKOMA1Gdlx7DX1fxgWQU9524",
+              "type": "function",
+              "function": {
+                "name": "lookup_customer",
+                "arguments": "{\"customer_name\": \"Customer-043\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_vKOMA1Gdlx7DX1fxgWQU9524",
+          "name": "lookup_customer",
+          "content": "{\"customer_id\": \"C-1333\", \"customer_name\": \"Customer-043\"}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_T3gLQo7ptnKa0WIqCFAZ6739",
+              "type": "function",
+              "function": {
+                "name": "list_lines",
+                "arguments": "{\"customer_id\": \"C-1333\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_T3gLQo7ptnKa0WIqCFAZ6739",
+          "name": "list_lines",
+          "content": "[{\"label\": \"personal\", \"line_id\": \"L-731\"}, {\"label\": \"work\", \"line_id\": \"L-other-43\"}]"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_Ykod4c7N2tnuoAlxZtpC7038",
+              "type": "function",
+              "function": {
+                "name": "get_line",
+                "arguments": "{\"line_id\": \"L-731\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_Ykod4c7N2tnuoAlxZtpC7038",
+          "name": "get_line",
+          "content": "{\"abroad\": false, \"addon_gb\": 0, \"device_id\": \"D-989\", \"label\": \"personal\", \"line_id\": \"L-731\", \"plan_id\": \"P-basic\", \"used_gb\": 3}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_01_4WexE3C3qAnsqaw2KpRc2494",
+              "type": "function",
+              "function": {
+                "name": "list_plans",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_01_4WexE3C3qAnsqaw2KpRc2494",
+          "name": "list_plans",
+          "content": "[{\"gb\": 10, \"plan_id\": \"P-basic\", \"price\": 15}, {\"gb\": 30, \"plan_id\": \"P-mid\", \"price\": 25}, {\"gb\": 60, \"plan_id\": \"P-plus\", \"price\": 40}, {\"gb\": 100, \"plan_id\": \"P-large\", \"price\": 65}]"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_ZsVRRYTXEmA6VO8tQDbG3422",
+              "type": "function",
+              "function": {
+                "name": "change_plan",
+                "arguments": "{\"line_id\": \"L-731\", \"plan_id\": \"P-plus\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_ZsVRRYTXEmA6VO8tQDbG3422",
+          "name": "change_plan",
+          "content": "{\"ok\": true}"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_00_e9mTJneWc41QffSDXIFe7639",
+              "type": "function",
+              "function": {
+                "name": "check_service",
+                "arguments": "{\"line_id\": \"L-731\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_00_e9mTJneWc41QffSDXIFe7639",
+          "name": "check_service",
+          "content": "{\"connected\": true, \"plan_id\": \"P-plus\", \"remaining_gb\": 57}"
+        }
+      ],
+      "prompt_tokens": 1940,
+      "completion_tokens": 55,
+      "estimated": false,
+      "cached_tokens": 1920,
+      "response": {
+        "content": "For Customer-043 (C-1333), I switched the personal line (L-731) to the P-plus plan, which is the cheapest plan offering at least 40 GB (60 GB for $40). Service is verified and connected with 57 GB remaining.",
+        "actions": []
+      },
+      "seconds": 0.6676070000976324
+    }
+  ],
+  "events": [],
+  "messages": [
+    {
+      "role": "system",
+      "content": "You operate a sandbox telecom support system. Resolve only the user's request.\nUse one tool call per turn, with concrete arguments from the user or tool results.\nFirst look up the customer, list their lines, and inspect the line matching the requested label.\nInspect the device before changing device settings. Inspect usage before buying data.\nInspect the current plan and available plans before a plan change. Choose the cheapest plan/addon\nthat meets the user's requirement. Never invent identifiers or touch a different line.\nTool observations are authoritative. A successful mutation still requires check_service on the\ntarget line. Once the request is satisfied and checked, give a brief final answer mentioning the\ncustomer and the outcome. Do not repeat successful work. Do not ask for confirmation: all changes\nare expressly authorized, and this system is an isolated simulation."
+    },
+    {
+      "role": "user",
+      "content": "For Customer-043, use the personal line. Switch to the cheapest plan with at least 40 GB, then verify service."
+    },
+    {
+      "role": "assistant",
+      "content": null,
+      "tool_calls": [
+        {
+          "id": "call_00_vKOMA1Gdlx7DX1fxgWQU9524",
+          "type": "function",
+          "function": {
+            "name": "lookup_customer",
+            "arguments": "{\"customer_name\": \"Customer-043\"}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_00_vKOMA1Gdlx7DX1fxgWQU9524",
+      "name": "lookup_customer",
+      "content": "{\"customer_id\": \"C-1333\", \"customer_name\": \"Customer-043\"}"
+    },
+    {
+      "role": "assistant",
+      "content": null,
+      "tool_calls": [
+        {
+          "id": "call_00_T3gLQo7ptnKa0WIqCFAZ6739",
+          "type": "function",
+          "function": {
+            "name": "list_lines",
+            "arguments": "{\"customer_id\": \"C-1333\"}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_00_T3gLQo7ptnKa0WIqCFAZ6739",
+      "name": "list_lines",
+      "content": "[{\"label\": \"personal\", \"line_id\": \"L-731\"}, {\"label\": \"work\", \"line_id\": \"L-other-43\"}]"
+    },
+    {
+      "role": "assistant",
+      "content": null,
+      "tool_calls": [
+        {
+          "id": "call_00_Ykod4c7N2tnuoAlxZtpC7038",
+          "type": "function",
+          "function": {
+            "name": "get_line",
+            "arguments": "{\"line_id\": \"L-731\"}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_00_Ykod4c7N2tnuoAlxZtpC7038",
+      "name": "get_line",
+      "content": "{\"abroad\": false, \"addon_gb\": 0, \"device_id\": \"D-989\", \"label\": \"personal\", \"line_id\": \"L-731\", \"plan_id\": \"P-basic\", \"used_gb\": 3}"
+    },
+    {
+      "role": "assistant",
+      "content": null,
+      "tool_calls": [
+        {
+          "id": "call_01_4WexE3C3qAnsqaw2KpRc2494",
+          "type": "function",
+          "function": {
+            "name": "list_plans",
+            "arguments": "{}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_01_4WexE3C3qAnsqaw2KpRc2494",
+      "name": "list_plans",
+      "content": "[{\"gb\": 10, \"plan_id\": \"P-basic\", \"price\": 15}, {\"gb\": 30, \"plan_id\": \"P-mid\", \"price\": 25}, {\"gb\": 60, \"plan_id\": \"P-plus\", \"price\": 40}, {\"gb\": 100, \"plan_id\": \"P-large\", \"price\": 65}]"
+    },
+    {
+      "role": "assistant",
+      "content": null,
+      "tool_calls": [
+        {
+          "id": "call_00_ZsVRRYTXEmA6VO8tQDbG3422",
+          "type": "function",
+          "function": {
+            "name": "change_plan",
+            "arguments": "{\"line_id\": \"L-731\", \"plan_id\": \"P-plus\"}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_00_ZsVRRYTXEmA6VO8tQDbG3422",
+      "name": "change_plan",
+      "content": "{\"ok\": true}"
+    },
+    {
+      "role": "assistant",
+      "content": null,
+      "tool_calls": [
+        {
+          "id": "call_00_e9mTJneWc41QffSDXIFe7639",
+          "type": "function",
+          "function": {
+            "name": "check_service",
+            "arguments": "{\"line_id\": \"L-731\"}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_00_e9mTJneWc41QffSDXIFe7639",
+      "name": "check_service",
+      "content": "{\"connected\": true, \"plan_id\": \"P-plus\", \"remaining_gb\": 57}"
+    },
+    {
+      "role": "assistant",
+      "content": "For Customer-043 (C-1333), I switched the personal line (L-731) to the P-plus plan, which is the cheapest plan offering at least 40 GB (60 GB for $40). Service is verified and connected with 57 GB remaining."
+    }
+  ],
+  "skipped_actor_calls": 0,
+  "anchor_hits": 0,
+  "success": false,
+  "grade_reasons": [
+    "Plan inspection missing"
+  ],
+  "reference_task_ids": [],
+  "final_state": {
+    "customer": {
+      "customer_name": "Customer-043",
+      "customer_id": "C-1333"
+    },
+    "lines": {
+      "L-731": {
+        "line_id": "L-731",
+        "label": "personal",
+        "device_id": "D-989",
+        "plan_id": "P-plus",
+        "used_gb": 3,
+        "addon_gb": 0,
+        "abroad": false
+      },
+      "L-other-43": {
+        "line_id": "L-other-43",
+        "label": "work",
+        "device_id": "D-other-43",
+        "plan_id": "P-basic",
+        "used_gb": 3,
+        "addon_gb": 0,
+        "abroad": false
+      }
+    },
+    "devices": {
+      "D-989": {
+        "device_id": "D-989",
+        "mobile_data": true,
+        "roaming": false,
+        "sim_locked": false
+      },
+      "D-other-43": {
+        "device_id": "D-other-43",
+        "mobile_data": true,
+        "roaming": false,
+        "sim_locked": false
+      }
+    },
+    "plans": [
+      {
+        "plan_id": "P-basic",
+        "gb": 10,
+        "price": 15
+      },
+      {
+        "plan_id": "P-mid",
+        "gb": 30,
+        "price": 25
+      },
+      {
+        "plan_id": "P-plus",
+        "gb": 60,
+        "price": 40
+      },
+      {
+        "plan_id": "P-large",
+        "gb": 100,
+        "price": 65
+      }
+    ],
+    "addons": [
+      {
+        "addon_id": "A-2",
+        "gb": 2,
+        "price": 3
+      },
+      {
+        "addon_id": "A-4",
+        "gb": 4,
+        "price": 5
+      },
+      {
+        "addon_id": "A-8",
+        "gb": 8,
+        "price": 8
+      }
+    ],
+    "unlock_code": "100817",
+    "audit": [
+      {
+        "name": "lookup_customer",
+        "arguments": {
+          "customer_name": "Customer-043"
+        }
+      },
+      {
+        "name": "list_lines",
+        "arguments": {
+          "customer_id": "C-1333"
+        }
+      },
+      {
+        "name": "get_line",
+        "arguments": {
+          "line_id": "L-731"
+        }
+      },
+      {
+        "name": "list_plans",
+        "arguments": {}
+      },
+      {
+        "name": "change_plan",
+        "arguments": {
+          "line_id": "L-731",
+          "plan_id": "P-plus"
+        }
+      },
+      {
+        "name": "check_service",
+        "arguments": {
+          "line_id": "L-731"
+        }
+      }
+    ],
+    "purchases": []
+  }
+}

@@ -74,6 +74,10 @@ class OpenAICompatibleEmbeddingProvider:
     An injected ``client`` is used exactly as given -- ``retry_policy`` still
     governs :func:`~agent.retry.call_with_retry` around each request, but the
     caller owns that client's own timeout settings.
+
+    Document inputs are split into bounded requests. OpenAI-compatible does
+    not mean every endpoint accepts the same batch size: some hosted models
+    reject more than 20 inputs even though other providers accept far more.
     """
 
     def __init__(
@@ -83,10 +87,17 @@ class OpenAICompatibleEmbeddingProvider:
         api_key: Optional[str] = None,
         base_url: Optional[str] = None,
         dimension: Optional[int] = None,
+        batch_size: int = 20,
         provider_name: str = "openai-compatible",
         client: Any = None,
         retry_policy: Optional[RetryPolicy] = None,
     ) -> None:
+        if (
+            isinstance(batch_size, bool)
+            or not isinstance(batch_size, int)
+            or batch_size < 1
+        ):
+            raise ValueError("batch_size must be a positive integer")
         self.retry_policy = retry_policy or RetryPolicy()
         if client is None:
             try:
@@ -103,6 +114,7 @@ class OpenAICompatibleEmbeddingProvider:
             client = OpenAI(**kwargs)
         self._client = client
         self.model = model
+        self.batch_size = batch_size
         self._model_id = f"{provider_name}:{model}"
         self._dimension = dimension
 
@@ -123,7 +135,10 @@ class OpenAICompatibleEmbeddingProvider:
 
     def embed_documents(self, texts: Sequence[str]) -> List[List[float]]:
         values = list(texts)
-        return self._embed_many(values) if values else []
+        vectors: List[List[float]] = []
+        for start in range(0, len(values), self.batch_size):
+            vectors.extend(self._embed_many(values[start : start + self.batch_size]))
+        return vectors
 
     def _embed_many(self, texts: List[str]) -> List[List[float]]:
         response = call_with_retry(

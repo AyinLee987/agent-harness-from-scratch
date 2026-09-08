@@ -76,6 +76,23 @@ class SessionConfig:
 
 
 @dataclass(frozen=True)
+class SkillsConfig:
+    """Bound the instruction and reference material one run may load."""
+
+    max_selected: int = 3
+    max_catalog_chars: int = 16384
+    max_active_chars: int = 49152
+    max_resource_reads: int = 8
+    max_resource_chars: int = 131072
+
+    def __post_init__(self) -> None:
+        for item in fields(self):
+            value = getattr(self, item.name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"skills.{item.name} must be a positive integer.")
+
+
+@dataclass(frozen=True)
 class ModelConfig:
     """One model tier: which endpoint, which model, whose key.
 
@@ -229,6 +246,7 @@ class AgentConfig:
     router: RouterConfig = field(default_factory=RouterConfig)
     tool_router: ToolRouterConfig = field(default_factory=ToolRouterConfig)
     jobs: JobsConfig = field(default_factory=JobsConfig)
+    skills: SkillsConfig = field(default_factory=SkillsConfig)
 
 
 def _build(cls: Type[T], data: Optional[Dict[str, Any]]) -> T:
@@ -271,6 +289,7 @@ def load_agent_config(path: Optional[os.PathLike] = None) -> AgentConfig:
         router=_build(RouterConfig, raw.get("router")),
         tool_router=_build(ToolRouterConfig, raw.get("tool_router")),
         jobs=_build(JobsConfig, raw.get("jobs")),
+        skills=_build(SkillsConfig, raw.get("skills")),
     )
 
 

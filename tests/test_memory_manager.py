@@ -9,6 +9,7 @@ from agent import (
     InMemorySessionStore,
     LongTermMemory,
     MemoryCandidate,
+    MemoryConfigurationError,
     MemoryKind,
     MemoryManager,
     MemoryProtectedError,
@@ -225,6 +226,8 @@ def test_chat_model_and_embedding_provider_are_decoupled():
 
 
 def test_openai_compatible_embedding_provider_is_independent_and_batched():
+    calls = []
+
     class Item:
         def __init__(self, index, embedding):
             self.index = index
@@ -233,24 +236,82 @@ def test_openai_compatible_embedding_provider_is_independent_and_batched():
     class Embeddings:
         def create(self, *, model, input, timeout=None):
             assert model == "medical-embedding"
+            assert len(input) <= 2
+            calls.append(list(input))
             # call_with_retry hands each attempt its own deadline; the
             # provider must actually receive it.
             assert timeout is not None and timeout > 0
             return type(
                 "Response",
                 (),
-                {"data": [Item(i, [float(len(text)), 1.0]) for i, text in enumerate(input)]},
+                {"data": list(reversed([
+                    Item(i, [float(len(text)), 1.0]) for i, text in enumerate(input)
+                ]))},
             )()
 
     fake_client = type("Client", (), {"embeddings": Embeddings()})()
     provider = OpenAICompatibleEmbeddingProvider(
         model="medical-embedding",
+        batch_size=2,
         provider_name="bailian",
         client=fake_client,
     )
-    assert provider.embed_documents(["a", "abcd"]) == [[1.0, 1.0], [4.0, 1.0]]
+    assert provider.embed_documents(["a", "abcd", "xy", "end", "z"]) == [
+        [1.0, 1.0], [4.0, 1.0], [2.0, 1.0], [3.0, 1.0], [1.0, 1.0],
+    ]
+    assert calls == [["a", "abcd"], ["xy", "end"], ["z"]]
     assert provider.model_id == "bailian:medical-embedding"
     assert provider.dimension == 2
+
+
+def test_openai_compatible_embedding_provider_default_stays_within_twenty_inputs():
+    calls = []
+
+    class Embeddings:
+        def create(self, *, model, input, timeout=None):
+            if len(input) > 20:
+                raise AssertionError("Endpoint accepts at most 20 inputs.")
+            calls.append(list(input))
+            items = [
+                type("Item", (), {"index": i, "embedding": [float(i), 1.0]})()
+                for i, _text in enumerate(input)
+            ]
+            return type("Response", (), {"data": items})()
+
+    fake_client = type("Client", (), {"embeddings": Embeddings()})()
+    provider = OpenAICompatibleEmbeddingProvider(
+        model="medical-embedding", client=fake_client
+    )
+
+    assert len(provider.embed_documents([f"text-{i}" for i in range(21)])) == 21
+    assert [len(call) for call in calls] == [20, 1]
+
+
+def test_openai_compatible_embedding_provider_rejects_cross_batch_dimension_change():
+    class Embeddings:
+        calls = 0
+
+        def create(self, *, model, input, timeout=None):
+            self.calls += 1
+            dimension = 2 if self.calls == 1 else 3
+            item = type("Item", (), {"index": 0, "embedding": [1.0] * dimension})()
+            return type("Response", (), {"data": [item]})()
+
+    fake_client = type("Client", (), {"embeddings": Embeddings()})()
+    provider = OpenAICompatibleEmbeddingProvider(
+        model="medical-embedding", batch_size=1, client=fake_client
+    )
+
+    with pytest.raises(MemoryConfigurationError, match="dimension changed"):
+        provider.embed_documents(["first", "second"])
+
+
+@pytest.mark.parametrize("batch_size", [0, -1, True, 1.5])
+def test_openai_compatible_embedding_provider_rejects_invalid_batch_size(batch_size):
+    with pytest.raises(ValueError, match="batch_size must be a positive integer"):
+        OpenAICompatibleEmbeddingProvider(
+            model="medical-embedding", batch_size=batch_size, client=object()
+        )
 
 
 def test_legacy_long_term_memory_is_no_longer_auto_written_by_agent():

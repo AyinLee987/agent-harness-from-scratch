@@ -1,0 +1,559 @@
+{
+  "task_id": "reference-data_addon-4",
+  "start": 2,
+  "reference": [
+    {
+      "name": "get_line",
+      "arguments": {
+        "line_id": "L-578"
+      },
+      "observation": "{\"abroad\": false, \"addon_gb\": 0, \"device_id\": \"D-782\", \"label\": \"work\", \"line_id\": \"L-578\", \"plan_id\": \"P-basic\", \"used_gb\": 10}",
+      "source": "actor",
+      "request_id": "8f0de9ca-2",
+      "macro_id": null,
+      "committed_seconds": 2.3653500999789685,
+      "tool_seconds": 0.0008258000016212463,
+      "state_hash": "fcaf49c15a5ad6c94c3f2dbfcc8d4b6804866105d801401c04978d0bcd901b74"
+    },
+    {
+      "name": "get_usage",
+      "arguments": {
+        "line_id": "L-578"
+      },
+      "observation": "{\"remaining_gb\": 0}",
+      "source": "actor",
+      "request_id": "8f0de9ca-2",
+      "macro_id": null,
+      "committed_seconds": 2.366018999950029,
+      "tool_seconds": 0.0006199999479576945,
+      "state_hash": "937d4e64662cc774785db607f4f61dd32579e00a34043944214fc55b86ada4e3"
+    },
+    {
+      "name": "list_addons",
+      "arguments": {},
+      "observation": "[{\"addon_id\": \"A-2\", \"gb\": 2, \"price\": 3}, {\"addon_id\": \"A-4\", \"gb\": 4, \"price\": 5}, {\"addon_id\": \"A-8\", \"gb\": 8, \"price\": 8}]",
+      "source": "actor",
+      "request_id": "8f0de9ca-2",
+      "macro_id": null,
+      "committed_seconds": 2.366525399964303,
+      "tool_seconds": 0.0004737999988719821,
+      "state_hash": "e9fde9383d98ffdec573e2ebbbfa08826f6e3c58257a6fbcdf4d87fd32948ca9"
+    },
+    {
+      "name": "buy_addon",
+      "arguments": {
+        "line_id": "L-578",
+        "addon_id": "A-8"
+      },
+      "observation": "{\"ok\": true}",
+      "source": "actor",
+      "request_id": "8f0de9ca-3",
+      "macro_id": null,
+      "committed_seconds": 3.5036988999927416,
+      "tool_seconds": 0.001091900048777461,
+      "state_hash": "b364dcf1635d123e162e6ac9a583275dde506e75766c33e8d4eb231564c6f8ca"
+    }
+  ],
+  "predicted": [
+    {
+      "name": "get_line",
+      "arguments": {
+        "line_id": "L-578"
+      },
+      "observation": "{\"abroad\": false, \"addon_gb\": 0, \"device_id\": \"D-782\", \"label\": \"work\", \"line_id\": \"L-578\", \"plan_id\": \"P-basic\", \"used_gb\": 10}",
+      "source": "actor",
+      "request_id": "79c15d4e-0",
+      "macro_id": null,
+      "committed_seconds": 0.6952858000295237,
+      "tool_seconds": 0.0009548000525683165,
+      "state_hash": "fcaf49c15a5ad6c94c3f2dbfcc8d4b6804866105d801401c04978d0bcd901b74"
+    },
+    {
+      "name": "get_usage",
+      "arguments": {
+        "line_id": "L-578"
+      },
+      "observation": "{\"remaining_gb\": 0}",
+      "source": "actor",
+      "request_id": "79c15d4e-0",
+      "macro_id": null,
+      "committed_seconds": 0.695834800018929,
+      "tool_seconds": 0.0004962000530213118,
+      "state_hash": "937d4e64662cc774785db607f4f61dd32579e00a34043944214fc55b86ada4e3"
+    },
+    {
+      "name": "list_addons",
+      "arguments": {},
+      "observation": "[{\"addon_id\": \"A-2\", \"gb\": 2, \"price\": 3}, {\"addon_id\": \"A-4\", \"gb\": 4, \"price\": 5}, {\"addon_id\": \"A-8\", \"gb\": 8, \"price\": 8}]",
+      "source": "actor",
+      "request_id": "79c15d4e-0",
+      "macro_id": null,
+      "committed_seconds": 0.6963445000583306,
+      "tool_seconds": 0.00047930004075169563,
+      "state_hash": "e9fde9383d98ffdec573e2ebbbfa08826f6e3c58257a6fbcdf4d87fd32948ca9"
+    },
+    {
+      "name": "buy_addon",
+      "arguments": {
+        "line_id": "L-578",
+        "addon_id": "A-8"
+      },
+      "observation": "{\"ok\": true}",
+      "source": "actor",
+      "request_id": "79c15d4e-1",
+      "macro_id": null,
+      "committed_seconds": 1.805002999957651,
+      "tool_seconds": 0.0008963000727817416,
+      "state_hash": "b364dcf1635d123e162e6ac9a583275dde506e75766c33e8d4eb231564c6f8ca"
+    }
+  ],
+  "reference_task_ids": [
+    "reference-data_addon-2",
+    "reference-data_addon-1"
+  ],
+  "run": {
+    "run_id": "79c15d4e",
+    "mode": "sequential",
+    "answer": "",
+    "error": "No final answer before the step limit",
+    "wall_seconds": 1.8050769000547007,
+    "answer_seconds": 1.8050665999762714,
+    "drain_seconds": 1.0300078429281712e-05,
+    "usage": {
+      "actor": {
+        "calls": 2,
+        "prompt_tokens": 5039,
+        "completion_tokens": 187,
+        "model_seconds": 1.8009561999933794,
+        "total_tokens": 5226
+      },
+      "drafter": {
+        "calls": 0,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "model_seconds": 0,
+        "total_tokens": 0
+      },
+      "total_tokens": 5226,
+      "discarded_draft_tokens": 0,
+      "estimated": false,
+      "unknown_calls": 0
+    },
+    "budget": {
+      "max_total_tokens": 150000,
+      "output_reserve_tokens": 256,
+      "spent_tokens": 5226,
+      "estimated_tokens": 0,
+      "reserved_tokens": 0,
+      "uncertain_tokens": 0,
+      "total_tokens": 5226,
+      "remaining_tokens": 144774,
+      "pending_requests": 0,
+      "unknown_requests": 0,
+      "reservation_overruns": 0,
+      "over_budget": false,
+      "usage_complete": true
+    },
+    "actions": [
+      {
+        "name": "get_line",
+        "arguments": {
+          "line_id": "L-578"
+        },
+        "observation": "{\"abroad\": false, \"addon_gb\": 0, \"device_id\": \"D-782\", \"label\": \"work\", \"line_id\": \"L-578\", \"plan_id\": \"P-basic\", \"used_gb\": 10}",
+        "source": "actor",
+        "request_id": "79c15d4e-0",
+        "macro_id": null,
+        "committed_seconds": 0.6952858000295237,
+        "tool_seconds": 0.0009548000525683165,
+        "state_hash": "fcaf49c15a5ad6c94c3f2dbfcc8d4b6804866105d801401c04978d0bcd901b74"
+      },
+      {
+        "name": "get_usage",
+        "arguments": {
+          "line_id": "L-578"
+        },
+        "observation": "{\"remaining_gb\": 0}",
+        "source": "actor",
+        "request_id": "79c15d4e-0",
+        "macro_id": null,
+        "committed_seconds": 0.695834800018929,
+        "tool_seconds": 0.0004962000530213118,
+        "state_hash": "937d4e64662cc774785db607f4f61dd32579e00a34043944214fc55b86ada4e3"
+      },
+      {
+        "name": "list_addons",
+        "arguments": {},
+        "observation": "[{\"addon_id\": \"A-2\", \"gb\": 2, \"price\": 3}, {\"addon_id\": \"A-4\", \"gb\": 4, \"price\": 5}, {\"addon_id\": \"A-8\", \"gb\": 8, \"price\": 8}]",
+        "source": "actor",
+        "request_id": "79c15d4e-0",
+        "macro_id": null,
+        "committed_seconds": 0.6963445000583306,
+        "tool_seconds": 0.00047930004075169563,
+        "state_hash": "e9fde9383d98ffdec573e2ebbbfa08826f6e3c58257a6fbcdf4d87fd32948ca9"
+      },
+      {
+        "name": "buy_addon",
+        "arguments": {
+          "line_id": "L-578",
+          "addon_id": "A-8"
+        },
+        "observation": "{\"ok\": true}",
+        "source": "actor",
+        "request_id": "79c15d4e-1",
+        "macro_id": null,
+        "committed_seconds": 1.805002999957651,
+        "tool_seconds": 0.0008963000727817416,
+        "state_hash": "b364dcf1635d123e162e6ac9a583275dde506e75766c33e8d4eb231564c6f8ca"
+      }
+    ],
+    "calls": [
+      {
+        "request_id": "79c15d4e-0",
+        "role": "actor",
+        "started_seconds": 0.0009783999994397163,
+        "messages": [
+          {
+            "role": "system",
+            "content": "You operate a sandbox telecom support system. Resolve only the user's request.\nUse one tool call per turn, with concrete arguments from the user or tool results.\nFirst look up the customer, list their lines, and inspect the line matching the requested label.\nInspect the device before changing device settings. Inspect usage before buying data.\nInspect the current plan and available plans before a plan change. Choose the cheapest plan/addon\nthat meets the user's requirement. Never invent identifiers or touch a different line.\nTool observations are authoritative. A successful mutation still requires check_service on the\ntarget line. Once the request is satisfied and checked, give a brief final answer mentioning the\ncustomer and the outcome. Do not repeat successful work. Do not ask for confirmation: all changes\nare expressly authorized, and this system is an isolated simulation.\n\nReference trajectories from other tasks (adapt IDs; follow actual observations):\n[{\"task_id\":\"reference-data_addon-2\",\"user\":\"For Customer-032, use the work line. My data is exhausted. Buy the cheapest addon with at least 3 GB and confirm connectivity.\",\"trajectory\":[{\"name\":\"lookup_customer\",\"arguments\":{\"customer_name\":\"Customer-032\"},\"observation\":\"{\\\"customer_id\\\": \\\"C-992\\\", \\\"customer_name\\\": \\\"Customer-032\\\"}\"},{\"name\":\"list_lines\",\"arguments\":{\"customer_id\":\"C-992\"},\"observation\":\"[{\\\"label\\\": \\\"work\\\", \\\"line_id\\\": \\\"L-544\\\"}, {\\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-other-32\\\"}]\"},{\"name\":\"get_line\",\"arguments\":{\"line_id\":\"L-544\"},\"observation\":\"{\\\"abroad\\\": false, \\\"addon_gb\\\": 0, \\\"device_id\\\": \\\"D-736\\\", \\\"label\\\": \\\"work\\\", \\\"line_id\\\": \\\"L-544\\\", \\\"plan_id\\\": \\\"P-basic\\\", \\\"used_gb\\\": 10}\"},{\"name\":\"get_usage\",\"arguments\":{\"line_id\":\"L-544\"},\"observation\":\"{\\\"remaining_gb\\\": 0}\"},{\"name\":\"list_addons\",\"arguments\":{},\"observation\":\"[{\\\"addon_id\\\": \\\"A-2\\\", \\\"gb\\\": 2, \\\"price\\\": 3}, {\\\"addon_id\\\": \\\"A-4\\\", \\\"gb\\\": 4, \\\"price\\\": 5}, {\\\"addon_id\\\": \\\"A-8\\\", \\\"gb\\\": 8, \\\"price\\\": 8}]\"},{\"name\":\"buy_addon\",\"arguments\":{\"line_id\":\"L-544\",\"addon_id\":\"A-4\"},\"observation\":\"{\\\"ok\\\": true}\"},{\"name\":\"check_service\",\"arguments\":{\"line_id\":\"L-544\"},\"observation\":\"{\\\"connected\\\": true, \\\"plan_id\\\": \\\"P-basic\\\", \\\"remaining_gb\\\": 4}\"}]},{\"task_id\":\"reference-data_addon-1\",\"user\":\"For Customer-031, use the personal line. My data is exhausted. Buy the cheapest addon with at least 2 GB and confirm connectivity.\",\"trajectory\":[{\"name\":\"lookup_customer\",\"arguments\":{\"customer_name\":\"Customer-031\"},\"observation\":\"{\\\"customer_id\\\": \\\"C-961\\\", \\\"customer_name\\\": \\\"Customer-031\\\"}\"},{\"name\":\"list_lines\",\"arguments\":{\"customer_id\":\"C-961\"},\"observation\":\"[{\\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-527\\\"}, {\\\"label\\\": \\\"work\\\", \\\"line_id\\\": \\\"L-other-31\\\"}]\"},{\"name\":\"get_line\",\"arguments\":{\"line_id\":\"L-527\"},\"observation\":\"{\\\"abroad\\\": false, \\\"addon_gb\\\": 0, \\\"device_id\\\": \\\"D-713\\\", \\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-527\\\", \\\"plan_id\\\": \\\"P-basic\\\", \\\"used_gb\\\": 10}\"},{\"name\":\"get_usage\",\"arguments\":{\"line_id\":\"L-527\"},\"observation\":\"{\\\"remaining_gb\\\": 0}\"},{\"name\":\"list_addons\",\"arguments\":{},\"observation\":\"[{\\\"addon_id\\\": \\\"A-2\\\", \\\"gb\\\": 2, \\\"price\\\": 3}, {\\\"addon_id\\\": \\\"A-4\\\", \\\"gb\\\": 4, \\\"price\\\": 5}, {\\\"addon_id\\\": \\\"A-8\\\", \\\"gb\\\": 8, \\\"price\\\": 8}]\"},{\"name\":\"buy_addon\",\"arguments\":{\"line_id\":\"L-527\",\"addon_id\":\"A-2\"},\"observation\":\"{\\\"ok\\\": true}\"},{\"name\":\"check_service\",\"arguments\":{\"line_id\":\"L-527\"},\"observation\":\"{\\\"connected\\\": true, \\\"plan_id\\\": \\\"P-basic\\\", \\\"remaining_gb\\\": 2}\"}]}]"
+          },
+          {
+            "role": "user",
+            "content": "For Customer-034, use the work line. My data is exhausted. Buy the cheapest addon with at least 5 GB and confirm connectivity."
+          },
+          {
+            "role": "assistant",
+            "content": null,
+            "tool_calls": [
+              {
+                "id": "prefix-0",
+                "type": "function",
+                "function": {
+                  "name": "lookup_customer",
+                  "arguments": "{\"customer_name\": \"Customer-034\"}"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "prefix-0",
+            "name": "lookup_customer",
+            "content": "{\"customer_id\": \"C-1054\", \"customer_name\": \"Customer-034\"}"
+          },
+          {
+            "role": "assistant",
+            "content": null,
+            "tool_calls": [
+              {
+                "id": "prefix-1",
+                "type": "function",
+                "function": {
+                  "name": "list_lines",
+                  "arguments": "{\"customer_id\": \"C-1054\"}"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "prefix-1",
+            "name": "list_lines",
+            "content": "[{\"label\": \"work\", \"line_id\": \"L-578\"}, {\"label\": \"personal\", \"line_id\": \"L-other-34\"}]"
+          }
+        ],
+        "prompt_tokens": 2377,
+        "completion_tokens": 95,
+        "estimated": false,
+        "cached_tokens": 512,
+        "response": {
+          "content": "",
+          "actions": [
+            {
+              "name": "get_line",
+              "arguments": {
+                "line_id": "L-578"
+              }
+            },
+            {
+              "name": "get_usage",
+              "arguments": {
+                "line_id": "L-578"
+              }
+            },
+            {
+              "name": "list_addons",
+              "arguments": {}
+            }
+          ]
+        },
+        "seconds": 0.6933108000084758
+      },
+      {
+        "request_id": "79c15d4e-1",
+        "role": "actor",
+        "started_seconds": 0.696403400041163,
+        "messages": [
+          {
+            "role": "system",
+            "content": "You operate a sandbox telecom support system. Resolve only the user's request.\nUse one tool call per turn, with concrete arguments from the user or tool results.\nFirst look up the customer, list their lines, and inspect the line matching the requested label.\nInspect the device before changing device settings. Inspect usage before buying data.\nInspect the current plan and available plans before a plan change. Choose the cheapest plan/addon\nthat meets the user's requirement. Never invent identifiers or touch a different line.\nTool observations are authoritative. A successful mutation still requires check_service on the\ntarget line. Once the request is satisfied and checked, give a brief final answer mentioning the\ncustomer and the outcome. Do not repeat successful work. Do not ask for confirmation: all changes\nare expressly authorized, and this system is an isolated simulation.\n\nReference trajectories from other tasks (adapt IDs; follow actual observations):\n[{\"task_id\":\"reference-data_addon-2\",\"user\":\"For Customer-032, use the work line. My data is exhausted. Buy the cheapest addon with at least 3 GB and confirm connectivity.\",\"trajectory\":[{\"name\":\"lookup_customer\",\"arguments\":{\"customer_name\":\"Customer-032\"},\"observation\":\"{\\\"customer_id\\\": \\\"C-992\\\", \\\"customer_name\\\": \\\"Customer-032\\\"}\"},{\"name\":\"list_lines\",\"arguments\":{\"customer_id\":\"C-992\"},\"observation\":\"[{\\\"label\\\": \\\"work\\\", \\\"line_id\\\": \\\"L-544\\\"}, {\\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-other-32\\\"}]\"},{\"name\":\"get_line\",\"arguments\":{\"line_id\":\"L-544\"},\"observation\":\"{\\\"abroad\\\": false, \\\"addon_gb\\\": 0, \\\"device_id\\\": \\\"D-736\\\", \\\"label\\\": \\\"work\\\", \\\"line_id\\\": \\\"L-544\\\", \\\"plan_id\\\": \\\"P-basic\\\", \\\"used_gb\\\": 10}\"},{\"name\":\"get_usage\",\"arguments\":{\"line_id\":\"L-544\"},\"observation\":\"{\\\"remaining_gb\\\": 0}\"},{\"name\":\"list_addons\",\"arguments\":{},\"observation\":\"[{\\\"addon_id\\\": \\\"A-2\\\", \\\"gb\\\": 2, \\\"price\\\": 3}, {\\\"addon_id\\\": \\\"A-4\\\", \\\"gb\\\": 4, \\\"price\\\": 5}, {\\\"addon_id\\\": \\\"A-8\\\", \\\"gb\\\": 8, \\\"price\\\": 8}]\"},{\"name\":\"buy_addon\",\"arguments\":{\"line_id\":\"L-544\",\"addon_id\":\"A-4\"},\"observation\":\"{\\\"ok\\\": true}\"},{\"name\":\"check_service\",\"arguments\":{\"line_id\":\"L-544\"},\"observation\":\"{\\\"connected\\\": true, \\\"plan_id\\\": \\\"P-basic\\\", \\\"remaining_gb\\\": 4}\"}]},{\"task_id\":\"reference-data_addon-1\",\"user\":\"For Customer-031, use the personal line. My data is exhausted. Buy the cheapest addon with at least 2 GB and confirm connectivity.\",\"trajectory\":[{\"name\":\"lookup_customer\",\"arguments\":{\"customer_name\":\"Customer-031\"},\"observation\":\"{\\\"customer_id\\\": \\\"C-961\\\", \\\"customer_name\\\": \\\"Customer-031\\\"}\"},{\"name\":\"list_lines\",\"arguments\":{\"customer_id\":\"C-961\"},\"observation\":\"[{\\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-527\\\"}, {\\\"label\\\": \\\"work\\\", \\\"line_id\\\": \\\"L-other-31\\\"}]\"},{\"name\":\"get_line\",\"arguments\":{\"line_id\":\"L-527\"},\"observation\":\"{\\\"abroad\\\": false, \\\"addon_gb\\\": 0, \\\"device_id\\\": \\\"D-713\\\", \\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-527\\\", \\\"plan_id\\\": \\\"P-basic\\\", \\\"used_gb\\\": 10}\"},{\"name\":\"get_usage\",\"arguments\":{\"line_id\":\"L-527\"},\"observation\":\"{\\\"remaining_gb\\\": 0}\"},{\"name\":\"list_addons\",\"arguments\":{},\"observation\":\"[{\\\"addon_id\\\": \\\"A-2\\\", \\\"gb\\\": 2, \\\"price\\\": 3}, {\\\"addon_id\\\": \\\"A-4\\\", \\\"gb\\\": 4, \\\"price\\\": 5}, {\\\"addon_id\\\": \\\"A-8\\\", \\\"gb\\\": 8, \\\"price\\\": 8}]\"},{\"name\":\"buy_addon\",\"arguments\":{\"line_id\":\"L-527\",\"addon_id\":\"A-2\"},\"observation\":\"{\\\"ok\\\": true}\"},{\"name\":\"check_service\",\"arguments\":{\"line_id\":\"L-527\"},\"observation\":\"{\\\"connected\\\": true, \\\"plan_id\\\": \\\"P-basic\\\", \\\"remaining_gb\\\": 2}\"}]}]"
+          },
+          {
+            "role": "user",
+            "content": "For Customer-034, use the work line. My data is exhausted. Buy the cheapest addon with at least 5 GB and confirm connectivity."
+          },
+          {
+            "role": "assistant",
+            "content": null,
+            "tool_calls": [
+              {
+                "id": "prefix-0",
+                "type": "function",
+                "function": {
+                  "name": "lookup_customer",
+                  "arguments": "{\"customer_name\": \"Customer-034\"}"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "prefix-0",
+            "name": "lookup_customer",
+            "content": "{\"customer_id\": \"C-1054\", \"customer_name\": \"Customer-034\"}"
+          },
+          {
+            "role": "assistant",
+            "content": null,
+            "tool_calls": [
+              {
+                "id": "prefix-1",
+                "type": "function",
+                "function": {
+                  "name": "list_lines",
+                  "arguments": "{\"customer_id\": \"C-1054\"}"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "prefix-1",
+            "name": "list_lines",
+            "content": "[{\"label\": \"work\", \"line_id\": \"L-578\"}, {\"label\": \"personal\", \"line_id\": \"L-other-34\"}]"
+          },
+          {
+            "role": "assistant",
+            "content": null,
+            "tool_calls": [
+              {
+                "id": "call_00_brGbx9VRFCR7DjElpuMV4366",
+                "type": "function",
+                "function": {
+                  "name": "get_line",
+                  "arguments": "{\"line_id\": \"L-578\"}"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_00_brGbx9VRFCR7DjElpuMV4366",
+            "name": "get_line",
+            "content": "{\"abroad\": false, \"addon_gb\": 0, \"device_id\": \"D-782\", \"label\": \"work\", \"line_id\": \"L-578\", \"plan_id\": \"P-basic\", \"used_gb\": 10}"
+          },
+          {
+            "role": "assistant",
+            "content": null,
+            "tool_calls": [
+              {
+                "id": "call_01_A7AJymhXot4m6vCXYUL60903",
+                "type": "function",
+                "function": {
+                  "name": "get_usage",
+                  "arguments": "{\"line_id\": \"L-578\"}"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_01_A7AJymhXot4m6vCXYUL60903",
+            "name": "get_usage",
+            "content": "{\"remaining_gb\": 0}"
+          },
+          {
+            "role": "assistant",
+            "content": null,
+            "tool_calls": [
+              {
+                "id": "call_02_byZKSuxfuGKVC4cBK9gc5453",
+                "type": "function",
+                "function": {
+                  "name": "list_addons",
+                  "arguments": "{}"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_02_byZKSuxfuGKVC4cBK9gc5453",
+            "name": "list_addons",
+            "content": "[{\"addon_id\": \"A-2\", \"gb\": 2, \"price\": 3}, {\"addon_id\": \"A-4\", \"gb\": 4, \"price\": 5}, {\"addon_id\": \"A-8\", \"gb\": 8, \"price\": 8}]"
+          }
+        ],
+        "prompt_tokens": 2662,
+        "completion_tokens": 92,
+        "estimated": false,
+        "cached_tokens": 2304,
+        "response": {
+          "content": "The cheapest addon with at least 5 GB is A-8 (8 GB for $8). Let me buy it.",
+          "actions": [
+            {
+              "name": "buy_addon",
+              "arguments": {
+                "line_id": "L-578",
+                "addon_id": "A-8"
+              }
+            }
+          ]
+        },
+        "seconds": 1.1076453999849036
+      }
+    ],
+    "events": [],
+    "messages": [
+      {
+        "role": "system",
+        "content": "You operate a sandbox telecom support system. Resolve only the user's request.\nUse one tool call per turn, with concrete arguments from the user or tool results.\nFirst look up the customer, list their lines, and inspect the line matching the requested label.\nInspect the device before changing device settings. Inspect usage before buying data.\nInspect the current plan and available plans before a plan change. Choose the cheapest plan/addon\nthat meets the user's requirement. Never invent identifiers or touch a different line.\nTool observations are authoritative. A successful mutation still requires check_service on the\ntarget line. Once the request is satisfied and checked, give a brief final answer mentioning the\ncustomer and the outcome. Do not repeat successful work. Do not ask for confirmation: all changes\nare expressly authorized, and this system is an isolated simulation.\n\nReference trajectories from other tasks (adapt IDs; follow actual observations):\n[{\"task_id\":\"reference-data_addon-2\",\"user\":\"For Customer-032, use the work line. My data is exhausted. Buy the cheapest addon with at least 3 GB and confirm connectivity.\",\"trajectory\":[{\"name\":\"lookup_customer\",\"arguments\":{\"customer_name\":\"Customer-032\"},\"observation\":\"{\\\"customer_id\\\": \\\"C-992\\\", \\\"customer_name\\\": \\\"Customer-032\\\"}\"},{\"name\":\"list_lines\",\"arguments\":{\"customer_id\":\"C-992\"},\"observation\":\"[{\\\"label\\\": \\\"work\\\", \\\"line_id\\\": \\\"L-544\\\"}, {\\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-other-32\\\"}]\"},{\"name\":\"get_line\",\"arguments\":{\"line_id\":\"L-544\"},\"observation\":\"{\\\"abroad\\\": false, \\\"addon_gb\\\": 0, \\\"device_id\\\": \\\"D-736\\\", \\\"label\\\": \\\"work\\\", \\\"line_id\\\": \\\"L-544\\\", \\\"plan_id\\\": \\\"P-basic\\\", \\\"used_gb\\\": 10}\"},{\"name\":\"get_usage\",\"arguments\":{\"line_id\":\"L-544\"},\"observation\":\"{\\\"remaining_gb\\\": 0}\"},{\"name\":\"list_addons\",\"arguments\":{},\"observation\":\"[{\\\"addon_id\\\": \\\"A-2\\\", \\\"gb\\\": 2, \\\"price\\\": 3}, {\\\"addon_id\\\": \\\"A-4\\\", \\\"gb\\\": 4, \\\"price\\\": 5}, {\\\"addon_id\\\": \\\"A-8\\\", \\\"gb\\\": 8, \\\"price\\\": 8}]\"},{\"name\":\"buy_addon\",\"arguments\":{\"line_id\":\"L-544\",\"addon_id\":\"A-4\"},\"observation\":\"{\\\"ok\\\": true}\"},{\"name\":\"check_service\",\"arguments\":{\"line_id\":\"L-544\"},\"observation\":\"{\\\"connected\\\": true, \\\"plan_id\\\": \\\"P-basic\\\", \\\"remaining_gb\\\": 4}\"}]},{\"task_id\":\"reference-data_addon-1\",\"user\":\"For Customer-031, use the personal line. My data is exhausted. Buy the cheapest addon with at least 2 GB and confirm connectivity.\",\"trajectory\":[{\"name\":\"lookup_customer\",\"arguments\":{\"customer_name\":\"Customer-031\"},\"observation\":\"{\\\"customer_id\\\": \\\"C-961\\\", \\\"customer_name\\\": \\\"Customer-031\\\"}\"},{\"name\":\"list_lines\",\"arguments\":{\"customer_id\":\"C-961\"},\"observation\":\"[{\\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-527\\\"}, {\\\"label\\\": \\\"work\\\", \\\"line_id\\\": \\\"L-other-31\\\"}]\"},{\"name\":\"get_line\",\"arguments\":{\"line_id\":\"L-527\"},\"observation\":\"{\\\"abroad\\\": false, \\\"addon_gb\\\": 0, \\\"device_id\\\": \\\"D-713\\\", \\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-527\\\", \\\"plan_id\\\": \\\"P-basic\\\", \\\"used_gb\\\": 10}\"},{\"name\":\"get_usage\",\"arguments\":{\"line_id\":\"L-527\"},\"observation\":\"{\\\"remaining_gb\\\": 0}\"},{\"name\":\"list_addons\",\"arguments\":{},\"observation\":\"[{\\\"addon_id\\\": \\\"A-2\\\", \\\"gb\\\": 2, \\\"price\\\": 3}, {\\\"addon_id\\\": \\\"A-4\\\", \\\"gb\\\": 4, \\\"price\\\": 5}, {\\\"addon_id\\\": \\\"A-8\\\", \\\"gb\\\": 8, \\\"price\\\": 8}]\"},{\"name\":\"buy_addon\",\"arguments\":{\"line_id\":\"L-527\",\"addon_id\":\"A-2\"},\"observation\":\"{\\\"ok\\\": true}\"},{\"name\":\"check_service\",\"arguments\":{\"line_id\":\"L-527\"},\"observation\":\"{\\\"connected\\\": true, \\\"plan_id\\\": \\\"P-basic\\\", \\\"remaining_gb\\\": 2}\"}]}]"
+      },
+      {
+        "role": "user",
+        "content": "For Customer-034, use the work line. My data is exhausted. Buy the cheapest addon with at least 5 GB and confirm connectivity."
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "prefix-0",
+            "type": "function",
+            "function": {
+              "name": "lookup_customer",
+              "arguments": "{\"customer_name\": \"Customer-034\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "prefix-0",
+        "name": "lookup_customer",
+        "content": "{\"customer_id\": \"C-1054\", \"customer_name\": \"Customer-034\"}"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "prefix-1",
+            "type": "function",
+            "function": {
+              "name": "list_lines",
+              "arguments": "{\"customer_id\": \"C-1054\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "prefix-1",
+        "name": "list_lines",
+        "content": "[{\"label\": \"work\", \"line_id\": \"L-578\"}, {\"label\": \"personal\", \"line_id\": \"L-other-34\"}]"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_00_brGbx9VRFCR7DjElpuMV4366",
+            "type": "function",
+            "function": {
+              "name": "get_line",
+              "arguments": "{\"line_id\": \"L-578\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_00_brGbx9VRFCR7DjElpuMV4366",
+        "name": "get_line",
+        "content": "{\"abroad\": false, \"addon_gb\": 0, \"device_id\": \"D-782\", \"label\": \"work\", \"line_id\": \"L-578\", \"plan_id\": \"P-basic\", \"used_gb\": 10}"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_01_A7AJymhXot4m6vCXYUL60903",
+            "type": "function",
+            "function": {
+              "name": "get_usage",
+              "arguments": "{\"line_id\": \"L-578\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_01_A7AJymhXot4m6vCXYUL60903",
+        "name": "get_usage",
+        "content": "{\"remaining_gb\": 0}"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_02_byZKSuxfuGKVC4cBK9gc5453",
+            "type": "function",
+            "function": {
+              "name": "list_addons",
+              "arguments": "{}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_02_byZKSuxfuGKVC4cBK9gc5453",
+        "name": "list_addons",
+        "content": "[{\"addon_id\": \"A-2\", \"gb\": 2, \"price\": 3}, {\"addon_id\": \"A-4\", \"gb\": 4, \"price\": 5}, {\"addon_id\": \"A-8\", \"gb\": 8, \"price\": 8}]"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_00_Cbgeg0owZkOmJldC7mdv9077",
+            "type": "function",
+            "function": {
+              "name": "buy_addon",
+              "arguments": "{\"line_id\": \"L-578\", \"addon_id\": \"A-8\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_00_Cbgeg0owZkOmJldC7mdv9077",
+        "name": "buy_addon",
+        "content": "{\"ok\": true}"
+      }
+    ],
+    "skipped_actor_calls": 0,
+    "anchor_hits": 0
+  }
+}

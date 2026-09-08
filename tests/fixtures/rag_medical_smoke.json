@@ -1,0 +1,9 @@
+[
+  {"query": "带状疱疹有哪些常见症状？", "expected_title": "Shingles"},
+  {"query": "偏头痛发作时可能有哪些症状？", "expected_title": "Migraine"},
+  {"query": "肾结石会出现什么症状？", "expected_title": "Kidney Stones"},
+  {"query": "胃食管反流病会有什么症状？", "expected_title": "GERD"},
+  {"query": "乳糖不耐受为什么喝牛奶后腹胀和腹泻？", "expected_title": "Lactose Intolerance"},
+  {"query": "糖化血红蛋白 HbA1c 反映多长时间的平均血糖？", "expected_title": "A1C"},
+  {"query": "Which heart surgery treats atrial fibrillation by redirecting electrical signals along a controlled path?", "expected_title": "Heart Surgery"}
+]

@@ -1,0 +1,301 @@
+{
+  "reference_count": 20,
+  "reference_successes": 15,
+  "label_count": 15,
+  "test_run_count": 45,
+  "modes": {
+    "sequential": {
+      "runs": 15,
+      "successes": 12,
+      "wall_mean_seconds": 4.984769760017904,
+      "wall_median_seconds": 4.983796800021082,
+      "answer_mean_seconds": 4.9847609533307455,
+      "total_tokens": 169704,
+      "actor_tokens": 169704,
+      "drafter_tokens": 0,
+      "discarded_draft_tokens": 0,
+      "actor_calls": 99,
+      "drafter_calls": 0,
+      "skipped_actor_calls": 0,
+      "anchor_hits": 0,
+      "unknown_calls": 0,
+      "latency_change_percent": 0.0,
+      "token_change_percent": 0.0
+    },
+    "sa": {
+      "runs": 15,
+      "successes": 11,
+      "wall_mean_seconds": 5.277234706662906,
+      "wall_median_seconds": 5.289052900043316,
+      "answer_mean_seconds": 5.0932171866763385,
+      "total_tokens": 415538,
+      "actor_tokens": 169359,
+      "drafter_tokens": 246179,
+      "discarded_draft_tokens": 182295,
+      "actor_calls": 99,
+      "drafter_calls": 100,
+      "skipped_actor_calls": 0,
+      "anchor_hits": 27,
+      "unknown_calls": 0,
+      "latency_change_percent": 5.867170616200168,
+      "token_change_percent": 144.86046292367885
+    },
+    "smc": {
+      "runs": 15,
+      "successes": 12,
+      "wall_mean_seconds": 5.19922415332403,
+      "wall_median_seconds": 5.315272600040771,
+      "answer_mean_seconds": 5.055613086652011,
+      "total_tokens": 414068,
+      "actor_tokens": 169693,
+      "drafter_tokens": 244375,
+      "discarded_draft_tokens": 186985,
+      "actor_calls": 99,
+      "drafter_calls": 99,
+      "skipped_actor_calls": 0,
+      "anchor_hits": 24,
+      "unknown_calls": 0,
+      "latency_change_percent": 4.302192551123074,
+      "token_change_percent": 143.99424880969212
+    }
+  },
+  "overlap": [
+    {
+      "task_id": "test-change_plan-5",
+      "length": 6,
+      "reference_task_id": "reference-change_plan-1",
+      "test_start": 0,
+      "reference_start": 0,
+      "tools": [
+        "lookup_customer",
+        "list_lines",
+        "get_line",
+        "list_plans",
+        "change_plan",
+        "check_service"
+      ]
+    },
+    {
+      "task_id": "test-change_plan-5",
+      "length": 6,
+      "reference_task_id": "reference-change_plan-1",
+      "test_start": 0,
+      "reference_start": 0,
+      "tools": [
+        "lookup_customer",
+        "list_lines",
+        "get_line",
+        "list_plans",
+        "change_plan",
+        "check_service"
+      ]
+    },
+    {
+      "task_id": "test-change_plan-5",
+      "length": 6,
+      "reference_task_id": "reference-change_plan-1",
+      "test_start": 0,
+      "reference_start": 0,
+      "tools": [
+        "lookup_customer",
+        "list_lines",
+        "get_line",
+        "list_plans",
+        "change_plan",
+        "check_service"
+      ]
+    },
+    {
+      "task_id": "test-data_addon-5",
+      "length": 7,
+      "reference_task_id": "reference-data_addon-1",
+      "test_start": 0,
+      "reference_start": 0,
+      "tools": [
+        "lookup_customer",
+        "list_lines",
+        "get_line",
+        "get_usage",
+        "list_addons",
+        "buy_addon",
+        "check_service"
+      ]
+    },
+    {
+      "task_id": "test-data_addon-5",
+      "length": 7,
+      "reference_task_id": "reference-data_addon-1",
+      "test_start": 0,
+      "reference_start": 0,
+      "tools": [
+        "lookup_customer",
+        "list_lines",
+        "get_line",
+        "get_usage",
+        "list_addons",
+        "buy_addon",
+        "check_service"
+      ]
+    },
+    {
+      "task_id": "test-data_addon-5",
+      "length": 7,
+      "reference_task_id": "reference-data_addon-1",
+      "test_start": 0,
+      "reference_start": 0,
+      "tools": [
+        "lookup_customer",
+        "list_lines",
+        "get_line",
+        "get_usage",
+        "list_addons",
+        "buy_addon",
+        "check_service"
+      ]
+    },
+    {
+      "task_id": "test-mobile_data-5",
+      "length": 6,
+      "reference_task_id": "reference-mobile_data-1",
+      "test_start": 0,
+      "reference_start": 0,
+      "tools": [
+        "lookup_customer",
+        "list_lines",
+        "get_line",
+        "inspect_device",
+        "set_mobile_data",
+        "check_service"
+      ]
+    },
+    {
+      "task_id": "test-mobile_data-5",
+      "length": 6,
+      "reference_task_id": "reference-mobile_data-1",
+      "test_start": 0,
+      "reference_start": 0,
+      "tools": [
+        "lookup_customer",
+        "list_lines",
+        "get_line",
+        "inspect_device",
+        "set_mobile_data",
+        "check_service"
+      ]
+    },
+    {
+      "task_id": "test-mobile_data-5",
+      "length": 6,
+      "reference_task_id": "reference-mobile_data-1",
+      "test_start": 0,
+      "reference_start": 0,
+      "tools": [
+        "lookup_customer",
+        "list_lines",
+        "get_line",
+        "inspect_device",
+        "set_mobile_data",
+        "check_service"
+      ]
+    },
+    {
+      "task_id": "test-roaming-5",
+      "length": 6,
+      "reference_task_id": "reference-roaming-1",
+      "test_start": 0,
+      "reference_start": 0,
+      "tools": [
+        "lookup_customer",
+        "list_lines",
+        "get_line",
+        "inspect_device",
+        "set_roaming",
+        "check_service"
+      ]
+    },
+    {
+      "task_id": "test-roaming-5",
+      "length": 6,
+      "reference_task_id": "reference-roaming-1",
+      "test_start": 0,
+      "reference_start": 0,
+      "tools": [
+        "lookup_customer",
+        "list_lines",
+        "get_line",
+        "inspect_device",
+        "set_roaming",
+        "check_service"
+      ]
+    },
+    {
+      "task_id": "test-roaming-5",
+      "length": 6,
+      "reference_task_id": "reference-roaming-1",
+      "test_start": 0,
+      "reference_start": 0,
+      "tools": [
+        "lookup_customer",
+        "list_lines",
+        "get_line",
+        "inspect_device",
+        "set_roaming",
+        "check_service"
+      ]
+    },
+    {
+      "task_id": "test-unlock_sim-5",
+      "length": 7,
+      "reference_task_id": "reference-unlock_sim-1",
+      "test_start": 0,
+      "reference_start": 0,
+      "tools": [
+        "lookup_customer",
+        "list_lines",
+        "get_line",
+        "inspect_device",
+        "get_unlock_code",
+        "unlock_sim",
+        "check_service"
+      ]
+    },
+    {
+      "task_id": "test-unlock_sim-5",
+      "length": 7,
+      "reference_task_id": "reference-unlock_sim-1",
+      "test_start": 0,
+      "reference_start": 0,
+      "tools": [
+        "lookup_customer",
+        "list_lines",
+        "get_line",
+        "inspect_device",
+        "get_unlock_code",
+        "unlock_sim",
+        "check_service"
+      ]
+    },
+    {
+      "task_id": "test-unlock_sim-5",
+      "length": 7,
+      "reference_task_id": "reference-unlock_sim-1",
+      "test_start": 0,
+      "reference_start": 0,
+      "tools": [
+        "lookup_customer",
+        "list_lines",
+        "get_line",
+        "inspect_device",
+        "get_unlock_code",
+        "unlock_sim",
+        "check_service"
+      ]
+    }
+  ],
+  "offline": {
+    "total_tokens": 351347,
+    "summed_wall_seconds": 135.7263491002377,
+    "reference_tokens": 225954,
+    "label_tokens": 125393
+  }
+}

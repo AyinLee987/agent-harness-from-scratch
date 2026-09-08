@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING, List
+from typing import Any, Dict, TYPE_CHECKING, List, Optional
 
 from ..tools import BaseTool, tool
+from .contracts import CONTRACT_SCHEMA
 
 if TYPE_CHECKING:
     from .orchestrator import MultiAgentOrchestrator
@@ -20,22 +21,34 @@ def create_leader_tools(orchestrator: "MultiAgentOrchestrator") -> List[BaseTool
 
     roles = orchestrator.registry.role_summary() or "(no worker roles registered)"
 
-    @tool
-    def spawn_subagent(role: str, task: str) -> str:
-        """Start a Worker task and immediately return its task id.
-
-        Available roles: ROLE_SUMMARY
-
-        Args:
-            role: Registered Worker role to use.
-            task: Self-contained instruction for the Worker.
-        """
-
-        return json.dumps(
-            orchestrator.spawn_subagent(role, task), ensure_ascii=False
+    class SpawnSubagentTool(BaseTool):
+        name = "spawn_subagent"
+        description = (
+            "Start a Worker task and immediately return its task id. "
+            "Choose an explicit role, or auto for capability selection; "
+            "ambiguous selection requires a more specific task or role. "
+            "An optional contract requests output structure and tighter limits. "
+            "Available roles: " + roles
         )
 
-    spawn_subagent.description = spawn_subagent.description.replace("ROLE_SUMMARY", roles)
+        def parameters_schema(self) -> Dict[str, Any]:
+            return {
+                "type": "object", "additionalProperties": False,
+                "properties": {
+                    "role": {"type": "string", "minLength": 1, "maxLength": 128},
+                    "task": {"type": "string", "minLength": 1, "maxLength": 32768},
+                    "contract": {"anyOf": [CONTRACT_SCHEMA, {"type": "null"}]},
+                },
+                "required": ["role", "task"],
+            }
+
+        def run(self, role: str, task: str, contract: Optional[Dict[str, Any]] = None) -> str:
+            self.validate_arguments({"role": role, "task": task, "contract": contract})
+            return json.dumps(
+                orchestrator.spawn_subagent(role, task, contract=contract), ensure_ascii=False,
+            )
+
+    spawn_subagent = SpawnSubagentTool()
 
     @tool
     def get_subagent_status(task_id: str) -> str:
@@ -81,4 +94,3 @@ def create_leader_tools(orchestrator: "MultiAgentOrchestrator") -> List[BaseTool
         wait_subagents,
         cancel_subagent,
     ]
-

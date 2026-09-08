@@ -6,6 +6,9 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Dict, List, Optional
 
+from ..errors import ControlSignal
+from ..execution_control import check_execution_control
+
 from .decomposition import QueryDecomposer, QueryDecomposition
 from .models import (
     Citation, Evidence, EvidenceBundle, EvidenceConflict, EvidenceStatus,
@@ -15,6 +18,7 @@ from .query import MedicalQueryPlanner
 from .rerank import HeuristicReranker, Reranker
 from .repository import RAGRepository
 from .retrieval import Retriever, reciprocal_rank_fusion
+from .trace import emit_retrieval_trace
 
 _SEQUENTIAL_HINT = (
     "这个问题看起来需要分步检索：下面这次检索只覆盖了整句话的字面意思，可能查不全。"
@@ -68,40 +72,57 @@ class RAGPipeline:
         a hint telling the model to chain ``medical_evidence_search`` calls,
         and any classification failure fails closed to plain single_hop.
         """
+        check_execution_control()
         decomposition: Optional[QueryDecomposition] = None
         if self.decomposer is not None:
             try:
                 decomposition = self.decomposer.decompose(text)
+            except ControlSignal:
+                raise
             except Exception:
                 decomposition = None
+            check_execution_control()
         if decomposition is not None and decomposition.mode == "parallel" and decomposition.subquestions:
-            return self._retrieve_parallel(text, decomposition, filters)
+            bundle = self._retrieve_parallel(text, decomposition, filters)
+            emit_retrieval_trace(bundle)
+            return bundle
         bundle = self._retrieve_single(text, filters)
         if decomposition is not None and decomposition.mode == "sequential":
             bundle.query.mode = "sequential"
             bundle.decomposition_hint = _SEQUENTIAL_HINT
+        emit_retrieval_trace(bundle)
         return bundle
 
     def _retrieve_parallel(
         self, original_text: str, decomposition: QueryDecomposition, filters: RetrievalFilters | None,
     ) -> EvidenceBundle:
-        sub_bundles = [self._retrieve_single(sq, filters) for sq in decomposition.subquestions]
+        sub_bundles = []
+        for subquestion in decomposition.subquestions:
+            check_execution_control()
+            sub_bundles.append(self._retrieve_single(subquestion, filters))
+        check_execution_control()
         query = self.query_planner.plan(original_text, filters)
         query.subquestions = list(decomposition.subquestions)
         query.mode = "parallel"
         return _merge_parallel_bundles(query, sub_bundles)
 
     def _retrieve_single(self, text: str, filters: RetrievalFilters | None) -> EvidenceBundle:
+        check_execution_control()
         query = self.query_planner.plan(text, filters)
+        check_execution_control()
         result_sets: Dict[str, list] = {}
         degraded: List[str] = []
         for retriever in (self.lexical, self.dense):
             if retriever is None:
                 continue
+            check_execution_control()
             try:
                 result_sets[retriever.name] = retriever.search(query, self.config.candidate_limit)
+            except ControlSignal:
+                raise
             except Exception:
                 degraded.append(retriever.name)
+            check_execution_control()
         if not result_sets:
             return EvidenceBundle(
                 EvidenceStatus.RETRIEVAL_FAILED, query,
@@ -114,6 +135,7 @@ class RAGPipeline:
         evidence: List[Evidence] = []
         seen_hashes: set[str] = set()
         for fused in reciprocal_rank_fusion(result_sets):
+            check_execution_control()
             chunk = self.repository.get_chunk(fused.chunk_id)
             document = self.repository.get_document(chunk.document_id) if chunk else None
             if not chunk or not document or chunk.content_hash in seen_hashes:
@@ -133,10 +155,15 @@ class RAGPipeline:
                 dense_score=source_scores.get("dense", {}).get(chunk.id),
                 rrf_score=fused.score,
             ))
+        candidates = list(evidence)
         try:
+            check_execution_control()
             evidence = self.reranker.rerank(query, evidence)
+        except ControlSignal:
+            raise
         except Exception:
             degraded.append("reranker")
+        check_execution_control()
         evidence = [
             item for item in evidence
             if (item.rerank_score if item.rerank_score is not None else item.rrf_score)
@@ -160,7 +187,8 @@ class RAGPipeline:
             missing = ["Matching evidence exists but is older than the configured review window."]
         else:
             missing = [] if enough else ["Not enough independently matching evidence was retrieved."]
-        return EvidenceBundle(status, query, evidence, conflicts, missing, degraded)
+        check_execution_control()
+        return EvidenceBundle(status, query, evidence, conflicts, missing, degraded, candidates=candidates)
 
     def _all_stale(self, evidence: List[Evidence]) -> bool:
         days = self.config.max_evidence_age_days
@@ -199,10 +227,17 @@ def _merge_parallel_bundles(query: MedicalQuery, sub_bundles: List[EvidenceBundl
     """
     evidence: List[Evidence] = []
     seen_hashes: set[str] = set()
+    candidates: List[Evidence] = []
+    seen_candidates: set[str] = set()
     conflicts: List[EvidenceConflict] = []
     degraded: List[str] = []
     missing: List[str] = []
     for sub in sub_bundles:
+        for item in sub.candidates:
+            key = item.chunk.content_hash or item.chunk.id
+            if key not in seen_candidates:
+                seen_candidates.add(key)
+                candidates.append(item)
         for item in sub.evidence:
             if item.chunk.content_hash in seen_hashes:
                 continue
@@ -227,7 +262,7 @@ def _merge_parallel_bundles(query: MedicalQuery, sub_bundles: List[EvidenceBundl
         status = EvidenceStatus.SUFFICIENT
     else:
         status = EvidenceStatus.INSUFFICIENT
-    return EvidenceBundle(status, query, evidence, conflicts, missing, degraded)
+    return EvidenceBundle(status, query, evidence, conflicts, missing, degraded, candidates=candidates)
 
 
 class CitationCounter:
@@ -291,6 +326,10 @@ def format_evidence_context(
         lines.extend([
             f"[E{index}] {citation.title} | {citation.publisher} | v{citation.version} | "
             f"{' > '.join(citation.section_path)} | document_id={citation.document_id} | chunk_id={citation.chunk_id}",
+            f"适用地区: {item.document.jurisdiction or '未标注'} | 原文语言: {item.document.language} | "
+            f"资料类型: {item.document.document_type} | "
+            f"仅摘要: {bool(item.document.metadata.get('summary_only') or item.document.metadata.get('curated_summary'))} | "
+            f"需专业复核: {bool(item.document.metadata.get('review_required'))}",
             item.chunk.text,
             f"来源: {citation.source_url or '未提供'}",
         ])

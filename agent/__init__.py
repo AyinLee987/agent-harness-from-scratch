@@ -22,13 +22,24 @@ Public surface:
 
 from .agent import AgentResult, ReActAgent
 from .compression import CompressionResult, ContextCompressor
-from .context import ContextProvider
+from .speculation import (
+    ExecutionMode, InMemoryToolEnvironment, Macro, MacroLibrary,
+    SpeculativeEnvironment, SpeculativeRunner,
+)
+from .context import ContextProvider, RunContextProvider
 from .errors import (
     ControlSignal,
     FatalToolError,
     RecoverableToolError,
     RespondToModel,
     ToolCallError,
+)
+from .execution_control import (
+    DeadlineExceeded,
+    ExecutionCancelled,
+    ExecutionControl,
+    get_execution_control,
+    use_execution_control,
 )
 from .jobs import (
     InMemoryJobStore,
@@ -90,7 +101,10 @@ from .memory import (
 )
 from .multi_agent import (
     AgentRegistry,
+    AgentSelection,
     AgentSpec,
+    DelegationContract,
+    ExecutionState,
     MultiAgentOrchestrator,
     MultiAgentRunResult,
     RunBudget,
@@ -119,7 +133,7 @@ from .retry import (
     call_with_retry,
 )
 from .rag import (
-    BM25Retriever, CallableReranker, Chunk, Citation, CitationCounter, DenseRetriever, Document,
+    BM25Retriever, CachedEmbeddingProvider, CallableReranker, Chunk, Citation, CitationCounter, DenseRetriever, Document,
     DocumentStatus, Evidence, EvidenceBundle, EvidenceConflict, EvidenceStatus,
     HeuristicReranker, InMemoryRAGRepository, LLMQueryDecomposer, LLMReranker, MedicalParentChildChunker,
     MedicalQueryPlanner, QueryDecomposer, QueryDecomposition, RAGConfig, RAGContextProvider,
@@ -127,9 +141,22 @@ from .rag import (
     create_rag_search_tool, format_evidence_context,
 )
 from .safety import ScanResult, ToolOutputGuard
+from .skills import (
+    FileSkillRepository,
+    InMemorySkillRepository,
+    Skill,
+    SkillContextProvider,
+    SkillRepository,
+    SkillSelectionError,
+    SkillToolExecution,
+    create_skill_tools,
+    resolve_skill_selection,
+)
 from .progress import ObservationProgress, Pagination
 from .token_budget import BudgetExceeded, TokenBudget, budget_scope
-from .tool_execution import InProcessToolExecution, ProcessToolExecution, ToolExecution
+from .tool_execution import (
+    BoundedToolExecution, InProcessToolExecution, ProcessToolExecution, ToolExecution,
+)
 from .state import (
     BaseVectorStore,
     CheckpointStore,
@@ -184,6 +211,19 @@ from .trigger.gateway import (
 __version__ = "0.2.0"
 
 __all__ = [
+    "FileSkillRepository",
+    "InMemorySkillRepository",
+    "RunContextProvider",
+    "Skill",
+    "SkillContextProvider",
+    "SkillRepository",
+    "SkillSelectionError",
+    "SkillToolExecution",
+    "create_skill_tools",
+    "resolve_skill_selection",
+    # Opt-in speculative execution experiments
+    "ExecutionMode", "InMemoryToolEnvironment", "Macro", "MacroLibrary",
+    "SpeculativeEnvironment", "SpeculativeRunner",
     "BudgetExceeded",
     "ContextIntegrityError",
     "InProcessToolExecution",
@@ -231,7 +271,10 @@ __all__ = [
     "QueueTimeout",
     # Multi-agent
     "AgentRegistry",
+    "AgentSelection",
     "AgentSpec",
+    "DelegationContract",
+    "ExecutionState",
     "MultiAgentOrchestrator",
     "MultiAgentRunResult",
     "RunBudget",
@@ -239,6 +282,16 @@ __all__ = [
     "SubagentTask",
     "TaskStatus",
     "create_leader_tools",
+    # Execution control
+    "BoundedToolExecution",
+    "DeadlineExceeded",
+    "ExecutionCancelled",
+    "ExecutionControl",
+    "InProcessToolExecution",
+    "ProcessToolExecution",
+    "ToolExecution",
+    "get_execution_control",
+    "use_execution_control",
     # Durable memory
     "MemoryManager",
     "MemoryCandidate",
@@ -274,7 +327,7 @@ __all__ = [
     "EvidenceBundle", "EvidenceConflict", "EvidenceStatus", "RetrievalFilters",
     "MedicalParentChildChunker", "MedicalQueryPlanner", "RAGIngestionService",
     "InMemoryRAGRepository", "SQLiteRAGRepository", "BM25Retriever",
-    "DenseRetriever", "HeuristicReranker", "CallableReranker", "RAGConfig",
+    "DenseRetriever", "HeuristicReranker", "CachedEmbeddingProvider", "CallableReranker", "RAGConfig",
     "RAGPipeline", "RAGContextProvider", "create_rag_search_tool",
     "format_evidence_context", "QueryDecomposer", "QueryDecomposition",
     "LLMQueryDecomposer", "LLMReranker", "CitationCounter",

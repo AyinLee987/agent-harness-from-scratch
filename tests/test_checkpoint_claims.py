@@ -19,7 +19,8 @@ from agent.state.checkpoints import (
     SQLiteCheckpointStore,
 )
 from agent.trigger.gateway import QueueTimeout
-from agent.trigger.react_loop import AgentResult, SUSPENDED_STOP_REASON
+from agent.multi_agent.models import MultiAgentRunResult
+from agent.trigger.react_loop import SUSPENDED_STOP_REASON
 
 
 @pytest.fixture(params=["memory", "sqlite"])
@@ -155,13 +156,15 @@ def test_sqlite_migrates_legacy_checkpoints_and_retains_claim_after_restart(tmp_
 
 
 def _result(suspended=False):
-    return AgentResult(
+    return MultiAgentRunResult(
+        root_run_id="fixture-root",
         answer="" if suspended else "done",
         success=not suspended,
         steps=2,
         tokens=10,
         stop_reason=SUSPENDED_STOP_REASON if suspended else "finished",
         trajectory=[],
+        subagents=[],
         checkpoint={"cursor": 2} if suspended else None,
         pending_job_ids=["next-job"] if suspended else [],
     )
@@ -180,6 +183,25 @@ class _BlockingOrchestrator:
 
     def __exit__(self, exc_type, exc_value, traceback):
         return False
+
+    def close(self):
+        return []
+
+    def usage_complete(self, root_run_id):
+        assert root_run_id == self.result.root_run_id
+        return True
+
+    def token_budget_for_run(self, root_run_id):
+        assert root_run_id == self.result.root_run_id
+        return None
+
+    def results_for_run(self, root_run_id):
+        assert root_run_id == self.result.root_run_id
+        return []
+
+    def result_payloads_for_run(self, root_run_id, *, include_trajectory=False):
+        assert root_run_id == self.result.root_run_id
+        return []
 
     def run_leader(self, leader, task, resume_from):
         self.calls += 1

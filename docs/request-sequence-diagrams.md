@@ -1,6 +1,8 @@
 # Agent Harness：从用户问题到回答的时序图
 
-核对日期：2026-09-06。以当前本地实现为准，覆盖问答请求的主要可达分支与异常出口，不穷举第三方库的每一种异常类型。初始化、知识入库和记忆管理接口不是每次问答都会运行的步骤。
+核对日期：2026-09-06；Skill 路由、上下文与恢复分支更新于 2026-09-08。以当前本地实现为准，覆盖问答请求的主要可达分支与异常出口，不穷举第三方库的每一种异常类型。初始化、知识入库和记忆管理接口不是每次问答都会运行的步骤。
+
+Skill 的开关、文件格式、读取限制和安全边界见 [Skill 使用指南](skills.md)；模块级架构见 [README](../README.md#overall-architecture)。
 
 读图：箭头表示调用，虚线表示返回；`alt` 是互斥分支，`opt` 是条件启用，`loop` 是重复执行。图中的停止分支结束其所属运行，不再进入同图后续正常路径。跨图的同名组件是同一职责，不表示新增服务。
 
@@ -25,15 +27,21 @@ sequenceDiagram
             G-->>A: GatewayError
             A-->>U: HTTP 429 / 503
         else 获准执行
-            A->>R: 规划当前问题
+            A->>R: 规划当前问题，附已启用的 Skill 名称和描述目录
             alt Router 未启用
                 R-->>A: ReAct，允许初始 RAG 注入
             else 分类有效
-                R-->>A: direct / retrieval / react
+                R-->>A: direct / retrieval / react、归一化问题与 skill_names
             else 分类异常或输出无效
                 R-->>A: 原问题回退 ReAct，不强制初始检索
             end
-            opt direct 且 act_on_direct 开启
+            opt Skills 已启用
+                A->>A: 从原始用户问题解析显式 dollar-name 请求
+                A->>A: 校验名称和数量，合并模型选中的 Skill
+                Note over A,R: 未知显式名称或显式选择超限返回 HTTP 422
+                A->>A: 选中 Skill 时禁止 direct，保留 needs_retrieval
+            end
+            opt direct、act_on_direct 开启且未选中 Skill
                 A->>L: 无工具的直接回答路径
                 alt 返回升级标记
                     L-->>A: 需要工具，进入完整 ReAct
@@ -63,7 +71,7 @@ sequenceDiagram
     end
 ```
 
-`direct` 是独立快速路径；当前构造时不附加 Session/RAG 提供器。SSE 的直接回答先缓冲，确认不升级后才向前端发送。不要把它画成已经具备完整会话上下文的 Leader 路径。
+`direct` 是独立快速路径；当前构造时不附加 Session/RAG/Skill 提供器。显式或自动选中 Skill 后进入完整 Leader 路径，但选择 Skill 本身不强制初始检索。SSE 的直接回答先缓冲，确认不升级后才向前端发送。不要把它画成已经具备完整会话上下文的 Leader 路径。
 
 ## 2. RAG：查询、父子块回查、重排和五类证据状态
 
@@ -145,9 +153,15 @@ sequenceDiagram
     participant T as 工具执行（图 5—7）
     A->>L: run / iter_run / aiter_run
     alt 从 checkpoint 恢复
-        L->>L: restore 历史、轨迹、已用额度和工具游标
+        L->>L: restore 历史、轨迹、已用额度、工具游标和活跃 Skill
+        L->>L: 对照当前部署的仓库启动快照校验保存的 Skill 版本
+        Note over L,C: Skill 缺失、变化或不可用时，在任何模型或工具调用前停止
     else 新运行
         L->>L: 创建 ExecutionContext 和局部预算
+        opt Leader 已启用 Skills
+            L->>L: 完整加载选中 Skill 正文，记录有界的本轮活跃状态
+            Note over L,C: Skill 流程不能覆盖系统和用户限制，也不授予权限
+        end
         opt 配置上下文提供器
             L->>C: prepare 当前问题
             C->>C: 可选 RAG；加载会话历史
@@ -170,7 +184,7 @@ sequenceDiagram
             L->>L: 停止，记录明确 stop_reason
         else 可继续推理
             L->>C: ManageContext
-            C->>C: 压缩历史，保留约束与 tool_call/result 配对
+            C->>C: 压缩历史，保留约束、活跃 Skill 正文与 tool_call/result 配对
             C-->>L: 有界输入；放不下或校验失败则停止
             L->>L: 选择工具 schema；分页完成工具可被隐藏
             L->>M: CallModel（包含消息与工具 schema）
@@ -188,6 +202,10 @@ sequenceDiagram
                 L->>L: 保存 tool_calls 批次和 next_call 游标
                 L->>T: 顺序执行本批调用
                 T-->>L: 逐项结果；写入历史与轨迹
+                opt read_skill 或 read_skill_resource 成功
+                    L->>L: 更新有界的本轮 Skill 与资源读取状态
+                    Note over L,T: Skill 工具只读文本；Python 源码也只读、不执行
+                end
             else 模型提出最终答案
                 alt 已开始的分页集合尚未见终页
                     L->>L: 拒绝提前结束，提供真实下一游标
@@ -426,21 +444,30 @@ sequenceDiagram
                         A->>C: 按 owner + revision 释放原检查点
                         A-->>U: 请求失败，可再次尝试恢复
                     else 开始执行
-                        A->>L: restore checkpoint
-                        L->>J: 从游标重试未完成的 await_jobs
-                        J-->>L: 实际 Job 状态和结果，或再次 SuspendRun
-                        L->>L: 已完成调用不重发；补齐剩余工具后再请求模型
-                        alt 再次挂起
-                            L-->>A: 新 checkpoint
-                            A->>C: 更新 checkpoint 并释放匹配 claim
-                            A-->>U: suspended
-                        else 运行返回终态
-                            L-->>A: 运行结果
-                            A->>C: 按 owner + revision 消费检查点
-                            A-->>U: 结果；业务仍可能失败
-                        else 执行结果未知或进程崩溃
-                            Note over A,C: 保留 claim，不自动过期抢占
-                            Note over U,C: 确认旧执行者停止并核对外部效果，再人工释放
+                        A->>L: restore checkpoint，包括活跃 Skill 状态
+                        Note over A,L: 先对照部署快照校验 Skill 版本，再恢复待执行工具
+                        alt context_integrity 且 preparation_failed
+                            L-->>A: 准备阶段停止，尚未调用模型或工具
+                            A->>C: 释放匹配 claim，保留原 checkpoint
+                            A-->>U: 相同 run_id、resume_available=true、resume_message
+                            Note over U,C: 恢复匹配的 Skill 部署后可再次请求恢复
+                        else 准备成功
+                            L->>J: 从游标重试未完成的 await_jobs
+                            J-->>L: 实际 Job 状态和结果，或再次 SuspendRun
+                            L->>L: 已完成调用不重发；补齐剩余工具后再请求模型
+                            alt 再次挂起
+                                L-->>A: 新 checkpoint
+                                A->>C: 更新 checkpoint 并释放匹配 claim
+                                A-->>U: suspended
+                            else 运行返回终态
+                                L-->>A: 运行结果
+                                A->>C: 按 owner + revision 消费检查点
+                                Note over A,C: 执行后的完整性失败不保留可重放的旧快照
+                                A-->>U: 结果；业务仍可能失败
+                            else 执行结果未知或进程崩溃
+                                Note over A,C: 保留 claim，不自动过期抢占
+                                Note over U,C: 确认旧执行者停止并核对外部效果，再人工释放
+                            end
                         end
                     end
                 end
@@ -466,10 +493,13 @@ sequenceDiagram
     opt SSE 且提供 conversation_id
         A->>S: record_user_message
     end
+    opt SSE 路径
+        A-->>U: routing（意图识别、归一化问题、实际计划）
+    end
     loop 运行中的事件
-        L-->>A: THINK / TEXT / TOOL / REFLECTION / ERROR
+        L-->>A: RAG_COMPLETED / THINK / TEXT / TOOL / REFLECTION / ERROR
         opt SSE 路径
-            A-->>U: think_start / text / tool_call / tool_result / reflection / error
+            A-->>U: rag_result / think_start / text / tool_call / tool_result / reflection / error
         end
     end
     L->>L: 组装 AgentResult
@@ -533,13 +563,14 @@ sequenceDiagram
 | RAG 父块 | 已建立映射和回查；当前 formatter 只注入子块正文 |
 | 证据状态 | 启发式检查加回答规则；不等于事实正确性和业务授权的硬保证 |
 | 全轨迹 | 核心事件/日志与评估 JSONL Span 不是同一个默认存储开关 |
-| Skill | 当前没有加入本轮运行链路 |
+| Skills | 显式开启的本地只读流程包，仅 Leader 使用；读取有界、正文受保护、恢复校验版本；不执行脚本、不自动传给 Worker |
 
 ## 代码依据
 
 - `app/server.py`：`_plan_run`、`_run_direct`、`_build_leader_runtime`、`run`、`stream`、`resume_run`。
 - `agent/trigger/react_loop.py`：上下文准备、Think/Act、模型效果驱动、游标、终态与记忆回调。
 - `agent/trigger/router.py`、`agent/trigger/gateway.py`：路由失败回退和准入。
+- `agent/skills/` 与 [Skill 使用指南](skills.md)：本地包发现、路由选择、有界读取与本轮状态校验。
 - `agent/rag/chunking.py`、`repository.py`、`retrieval.py`、`pipeline.py`、`context.py`：切块、索引、检索、父块回查与实际上下文。
 - `agent/token_budget.py`、`agent/retry.py`：预留、结算、未知用量及供应商重试。
 - `agent/tools.py`、`agent/tool_execution.py`、`agent/progress.py`：工具校验、执行隔离、分页与停滞。

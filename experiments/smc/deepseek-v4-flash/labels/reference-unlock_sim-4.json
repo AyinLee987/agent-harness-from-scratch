@@ -1,0 +1,652 @@
+{
+  "task_id": "reference-unlock_sim-4",
+  "start": 2,
+  "reference": [
+    {
+      "name": "get_line",
+      "arguments": {
+        "line_id": "L-408"
+      },
+      "observation": "{\"abroad\": false, \"addon_gb\": 0, \"device_id\": \"D-552\", \"label\": \"work\", \"line_id\": \"L-408\", \"plan_id\": \"P-basic\", \"used_gb\": 3}",
+      "source": "actor",
+      "request_id": "3755cc80-2",
+      "macro_id": null,
+      "committed_seconds": 2.258314000093378,
+      "tool_seconds": 0.0008329999400302768,
+      "state_hash": "f4258b2d0a3f09613f9e224f9db80966895f31b8c12a1a56bd264b4c0f29d8ef"
+    },
+    {
+      "name": "inspect_device",
+      "arguments": {
+        "device_id": "D-552"
+      },
+      "observation": "{\"device_id\": \"D-552\", \"mobile_data\": true, \"roaming\": false, \"sim_locked\": true}",
+      "source": "actor",
+      "request_id": "3755cc80-3",
+      "macro_id": null,
+      "committed_seconds": 3.1972315000602975,
+      "tool_seconds": 0.0007766999769955873,
+      "state_hash": "51bf5149b618fba7eb7a82ae2f8f13b1482d4fb39f3eabb9b3a9890501f32c60"
+    },
+    {
+      "name": "get_unlock_code",
+      "arguments": {
+        "line_id": "L-408"
+      },
+      "observation": "{\"code\": \"100456\"}",
+      "source": "actor",
+      "request_id": "3755cc80-3",
+      "macro_id": null,
+      "committed_seconds": 3.197906600078568,
+      "tool_seconds": 0.0006274000043049455,
+      "state_hash": "bc8fcdadbf5b0cfbf5f931fd214d2ea922732a5db6de3733fb2929dcaeefa7ab"
+    },
+    {
+      "name": "unlock_sim",
+      "arguments": {
+        "device_id": "D-552",
+        "code": "100456"
+      },
+      "observation": "{\"ok\": true}",
+      "source": "actor",
+      "request_id": "3755cc80-4",
+      "macro_id": null,
+      "committed_seconds": 4.298041200032458,
+      "tool_seconds": 0.0009462001034989953,
+      "state_hash": "5fab8583372d1e61b771298d9c0e81981d71a0e7cfc2df1b70bac306b72bc3c9"
+    }
+  ],
+  "predicted": [
+    {
+      "name": "get_line",
+      "arguments": {
+        "line_id": "L-408"
+      },
+      "observation": "{\"abroad\": false, \"addon_gb\": 0, \"device_id\": \"D-552\", \"label\": \"work\", \"line_id\": \"L-408\", \"plan_id\": \"P-basic\", \"used_gb\": 3}",
+      "source": "actor",
+      "request_id": "46e29f06-0",
+      "macro_id": null,
+      "committed_seconds": 1.2065163999795914,
+      "tool_seconds": 0.0007591000758111477,
+      "state_hash": "f4258b2d0a3f09613f9e224f9db80966895f31b8c12a1a56bd264b4c0f29d8ef"
+    },
+    {
+      "name": "inspect_device",
+      "arguments": {
+        "device_id": "D-552"
+      },
+      "observation": "{\"device_id\": \"D-552\", \"mobile_data\": true, \"roaming\": false, \"sim_locked\": true}",
+      "source": "actor",
+      "request_id": "46e29f06-1",
+      "macro_id": null,
+      "committed_seconds": 1.8623329000547528,
+      "tool_seconds": 0.0008464000420644879,
+      "state_hash": "51bf5149b618fba7eb7a82ae2f8f13b1482d4fb39f3eabb9b3a9890501f32c60"
+    },
+    {
+      "name": "get_unlock_code",
+      "arguments": {
+        "line_id": "L-408"
+      },
+      "observation": "{\"code\": \"100456\"}",
+      "source": "actor",
+      "request_id": "46e29f06-1",
+      "macro_id": null,
+      "committed_seconds": 1.8628775000106543,
+      "tool_seconds": 0.00048210006207227707,
+      "state_hash": "bc8fcdadbf5b0cfbf5f931fd214d2ea922732a5db6de3733fb2929dcaeefa7ab"
+    },
+    {
+      "name": "unlock_sim",
+      "arguments": {
+        "device_id": "D-552",
+        "code": "100456"
+      },
+      "observation": "{\"ok\": true}",
+      "source": "actor",
+      "request_id": "46e29f06-2",
+      "macro_id": null,
+      "committed_seconds": 2.8087295000441372,
+      "tool_seconds": 0.0009673000313341618,
+      "state_hash": "5fab8583372d1e61b771298d9c0e81981d71a0e7cfc2df1b70bac306b72bc3c9"
+    }
+  ],
+  "reference_task_ids": [
+    "reference-unlock_sim-2",
+    "reference-unlock_sim-3"
+  ],
+  "run": {
+    "run_id": "46e29f06",
+    "mode": "sequential",
+    "answer": "",
+    "error": "No final answer before the step limit",
+    "wall_seconds": 2.8088051000377163,
+    "answer_seconds": 2.8087944000726566,
+    "drain_seconds": 1.0699965059757233e-05,
+    "usage": {
+      "actor": {
+        "calls": 3,
+        "prompt_tokens": 7261,
+        "completion_tokens": 193,
+        "model_seconds": 2.8047501001274213,
+        "total_tokens": 7454
+      },
+      "drafter": {
+        "calls": 0,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "model_seconds": 0,
+        "total_tokens": 0
+      },
+      "total_tokens": 7454,
+      "discarded_draft_tokens": 0,
+      "estimated": false,
+      "unknown_calls": 0
+    },
+    "budget": {
+      "max_total_tokens": 150000,
+      "output_reserve_tokens": 256,
+      "spent_tokens": 7454,
+      "estimated_tokens": 0,
+      "reserved_tokens": 0,
+      "uncertain_tokens": 0,
+      "total_tokens": 7454,
+      "remaining_tokens": 142546,
+      "pending_requests": 0,
+      "unknown_requests": 0,
+      "reservation_overruns": 0,
+      "over_budget": false,
+      "usage_complete": true
+    },
+    "actions": [
+      {
+        "name": "get_line",
+        "arguments": {
+          "line_id": "L-408"
+        },
+        "observation": "{\"abroad\": false, \"addon_gb\": 0, \"device_id\": \"D-552\", \"label\": \"work\", \"line_id\": \"L-408\", \"plan_id\": \"P-basic\", \"used_gb\": 3}",
+        "source": "actor",
+        "request_id": "46e29f06-0",
+        "macro_id": null,
+        "committed_seconds": 1.2065163999795914,
+        "tool_seconds": 0.0007591000758111477,
+        "state_hash": "f4258b2d0a3f09613f9e224f9db80966895f31b8c12a1a56bd264b4c0f29d8ef"
+      },
+      {
+        "name": "inspect_device",
+        "arguments": {
+          "device_id": "D-552"
+        },
+        "observation": "{\"device_id\": \"D-552\", \"mobile_data\": true, \"roaming\": false, \"sim_locked\": true}",
+        "source": "actor",
+        "request_id": "46e29f06-1",
+        "macro_id": null,
+        "committed_seconds": 1.8623329000547528,
+        "tool_seconds": 0.0008464000420644879,
+        "state_hash": "51bf5149b618fba7eb7a82ae2f8f13b1482d4fb39f3eabb9b3a9890501f32c60"
+      },
+      {
+        "name": "get_unlock_code",
+        "arguments": {
+          "line_id": "L-408"
+        },
+        "observation": "{\"code\": \"100456\"}",
+        "source": "actor",
+        "request_id": "46e29f06-1",
+        "macro_id": null,
+        "committed_seconds": 1.8628775000106543,
+        "tool_seconds": 0.00048210006207227707,
+        "state_hash": "bc8fcdadbf5b0cfbf5f931fd214d2ea922732a5db6de3733fb2929dcaeefa7ab"
+      },
+      {
+        "name": "unlock_sim",
+        "arguments": {
+          "device_id": "D-552",
+          "code": "100456"
+        },
+        "observation": "{\"ok\": true}",
+        "source": "actor",
+        "request_id": "46e29f06-2",
+        "macro_id": null,
+        "committed_seconds": 2.8087295000441372,
+        "tool_seconds": 0.0009673000313341618,
+        "state_hash": "5fab8583372d1e61b771298d9c0e81981d71a0e7cfc2df1b70bac306b72bc3c9"
+      }
+    ],
+    "calls": [
+      {
+        "request_id": "46e29f06-0",
+        "role": "actor",
+        "started_seconds": 0.0005535000236704946,
+        "messages": [
+          {
+            "role": "system",
+            "content": "You operate a sandbox telecom support system. Resolve only the user's request.\nUse one tool call per turn, with concrete arguments from the user or tool results.\nFirst look up the customer, list their lines, and inspect the line matching the requested label.\nInspect the device before changing device settings. Inspect usage before buying data.\nInspect the current plan and available plans before a plan change. Choose the cheapest plan/addon\nthat meets the user's requirement. Never invent identifiers or touch a different line.\nTool observations are authoritative. A successful mutation still requires check_service on the\ntarget line. Once the request is satisfied and checked, give a brief final answer mentioning the\ncustomer and the outcome. Do not repeat successful work. Do not ask for confirmation: all changes\nare expressly authorized, and this system is an isolated simulation.\n\nReference trajectories from other tasks (adapt IDs; follow actual observations):\n[{\"task_id\":\"reference-unlock_sim-2\",\"user\":\"For Customer-022, use the work line. My SIM is locked. Obtain its unlock code, unlock it, and confirm connectivity.\",\"trajectory\":[{\"name\":\"lookup_customer\",\"arguments\":{\"customer_name\":\"Customer-022\"},\"observation\":\"{\\\"customer_id\\\": \\\"C-682\\\", \\\"customer_name\\\": \\\"Customer-022\\\"}\"},{\"name\":\"list_lines\",\"arguments\":{\"customer_id\":\"C-682\"},\"observation\":\"[{\\\"label\\\": \\\"work\\\", \\\"line_id\\\": \\\"L-374\\\"}, {\\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-other-22\\\"}]\"},{\"name\":\"get_line\",\"arguments\":{\"line_id\":\"L-374\"},\"observation\":\"{\\\"abroad\\\": false, \\\"addon_gb\\\": 0, \\\"device_id\\\": \\\"D-506\\\", \\\"label\\\": \\\"work\\\", \\\"line_id\\\": \\\"L-374\\\", \\\"plan_id\\\": \\\"P-basic\\\", \\\"used_gb\\\": 3}\"},{\"name\":\"inspect_device\",\"arguments\":{\"device_id\":\"D-506\"},\"observation\":\"{\\\"device_id\\\": \\\"D-506\\\", \\\"mobile_data\\\": true, \\\"roaming\\\": false, \\\"sim_locked\\\": true}\"},{\"name\":\"get_unlock_code\",\"arguments\":{\"line_id\":\"L-374\"},\"observation\":\"{\\\"code\\\": \\\"100418\\\"}\"},{\"name\":\"unlock_sim\",\"arguments\":{\"device_id\":\"D-506\",\"code\":\"100418\"},\"observation\":\"{\\\"ok\\\": true}\"},{\"name\":\"check_service\",\"arguments\":{\"line_id\":\"L-374\"},\"observation\":\"{\\\"connected\\\": true, \\\"plan_id\\\": \\\"P-basic\\\", \\\"remaining_gb\\\": 7}\"}]},{\"task_id\":\"reference-unlock_sim-3\",\"user\":\"For Customer-023, use the personal line. My SIM is locked. Obtain its unlock code, unlock it, and confirm connectivity.\",\"trajectory\":[{\"name\":\"lookup_customer\",\"arguments\":{\"customer_name\":\"Customer-023\"},\"observation\":\"{\\\"customer_id\\\": \\\"C-713\\\", \\\"customer_name\\\": \\\"Customer-023\\\"}\"},{\"name\":\"list_lines\",\"arguments\":{\"customer_id\":\"C-713\"},\"observation\":\"[{\\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-391\\\"}, {\\\"label\\\": \\\"work\\\", \\\"line_id\\\": \\\"L-other-23\\\"}]\"},{\"name\":\"get_line\",\"arguments\":{\"line_id\":\"L-391\"},\"observation\":\"{\\\"abroad\\\": false, \\\"addon_gb\\\": 0, \\\"device_id\\\": \\\"D-529\\\", \\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-391\\\", \\\"plan_id\\\": \\\"P-basic\\\", \\\"used_gb\\\": 3}\"},{\"name\":\"inspect_device\",\"arguments\":{\"device_id\":\"D-529\"},\"observation\":\"{\\\"device_id\\\": \\\"D-529\\\", \\\"mobile_data\\\": true, \\\"roaming\\\": false, \\\"sim_locked\\\": true}\"},{\"name\":\"get_unlock_code\",\"arguments\":{\"line_id\":\"L-391\"},\"observation\":\"{\\\"code\\\": \\\"100437\\\"}\"},{\"name\":\"unlock_sim\",\"arguments\":{\"device_id\":\"D-529\",\"code\":\"100437\"},\"observation\":\"{\\\"ok\\\": true}\"},{\"name\":\"check_service\",\"arguments\":{\"line_id\":\"L-391\"},\"observation\":\"{\\\"connected\\\": true, \\\"plan_id\\\": \\\"P-basic\\\", \\\"remaining_gb\\\": 7}\"}]}]"
+          },
+          {
+            "role": "user",
+            "content": "For Customer-024, use the work line. My SIM is locked. Obtain its unlock code, unlock it, and confirm connectivity."
+          },
+          {
+            "role": "assistant",
+            "content": null,
+            "tool_calls": [
+              {
+                "id": "prefix-0",
+                "type": "function",
+                "function": {
+                  "name": "lookup_customer",
+                  "arguments": "{\"customer_name\": \"Customer-024\"}"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "prefix-0",
+            "name": "lookup_customer",
+            "content": "{\"customer_id\": \"C-744\", \"customer_name\": \"Customer-024\"}"
+          },
+          {
+            "role": "assistant",
+            "content": null,
+            "tool_calls": [
+              {
+                "id": "prefix-1",
+                "type": "function",
+                "function": {
+                  "name": "list_lines",
+                  "arguments": "{\"customer_id\": \"C-744\"}"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "prefix-1",
+            "name": "list_lines",
+            "content": "[{\"label\": \"work\", \"line_id\": \"L-408\"}, {\"label\": \"personal\", \"line_id\": \"L-other-24\"}]"
+          }
+        ],
+        "prompt_tokens": 2294,
+        "completion_tokens": 46,
+        "estimated": false,
+        "cached_tokens": 0,
+        "response": {
+          "content": "",
+          "actions": [
+            {
+              "name": "get_line",
+              "arguments": {
+                "line_id": "L-408"
+              }
+            }
+          ]
+        },
+        "seconds": 1.2051672000670806
+      },
+      {
+        "request_id": "46e29f06-1",
+        "role": "actor",
+        "started_seconds": 1.206606199964881,
+        "messages": [
+          {
+            "role": "system",
+            "content": "You operate a sandbox telecom support system. Resolve only the user's request.\nUse one tool call per turn, with concrete arguments from the user or tool results.\nFirst look up the customer, list their lines, and inspect the line matching the requested label.\nInspect the device before changing device settings. Inspect usage before buying data.\nInspect the current plan and available plans before a plan change. Choose the cheapest plan/addon\nthat meets the user's requirement. Never invent identifiers or touch a different line.\nTool observations are authoritative. A successful mutation still requires check_service on the\ntarget line. Once the request is satisfied and checked, give a brief final answer mentioning the\ncustomer and the outcome. Do not repeat successful work. Do not ask for confirmation: all changes\nare expressly authorized, and this system is an isolated simulation.\n\nReference trajectories from other tasks (adapt IDs; follow actual observations):\n[{\"task_id\":\"reference-unlock_sim-2\",\"user\":\"For Customer-022, use the work line. My SIM is locked. Obtain its unlock code, unlock it, and confirm connectivity.\",\"trajectory\":[{\"name\":\"lookup_customer\",\"arguments\":{\"customer_name\":\"Customer-022\"},\"observation\":\"{\\\"customer_id\\\": \\\"C-682\\\", \\\"customer_name\\\": \\\"Customer-022\\\"}\"},{\"name\":\"list_lines\",\"arguments\":{\"customer_id\":\"C-682\"},\"observation\":\"[{\\\"label\\\": \\\"work\\\", \\\"line_id\\\": \\\"L-374\\\"}, {\\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-other-22\\\"}]\"},{\"name\":\"get_line\",\"arguments\":{\"line_id\":\"L-374\"},\"observation\":\"{\\\"abroad\\\": false, \\\"addon_gb\\\": 0, \\\"device_id\\\": \\\"D-506\\\", \\\"label\\\": \\\"work\\\", \\\"line_id\\\": \\\"L-374\\\", \\\"plan_id\\\": \\\"P-basic\\\", \\\"used_gb\\\": 3}\"},{\"name\":\"inspect_device\",\"arguments\":{\"device_id\":\"D-506\"},\"observation\":\"{\\\"device_id\\\": \\\"D-506\\\", \\\"mobile_data\\\": true, \\\"roaming\\\": false, \\\"sim_locked\\\": true}\"},{\"name\":\"get_unlock_code\",\"arguments\":{\"line_id\":\"L-374\"},\"observation\":\"{\\\"code\\\": \\\"100418\\\"}\"},{\"name\":\"unlock_sim\",\"arguments\":{\"device_id\":\"D-506\",\"code\":\"100418\"},\"observation\":\"{\\\"ok\\\": true}\"},{\"name\":\"check_service\",\"arguments\":{\"line_id\":\"L-374\"},\"observation\":\"{\\\"connected\\\": true, \\\"plan_id\\\": \\\"P-basic\\\", \\\"remaining_gb\\\": 7}\"}]},{\"task_id\":\"reference-unlock_sim-3\",\"user\":\"For Customer-023, use the personal line. My SIM is locked. Obtain its unlock code, unlock it, and confirm connectivity.\",\"trajectory\":[{\"name\":\"lookup_customer\",\"arguments\":{\"customer_name\":\"Customer-023\"},\"observation\":\"{\\\"customer_id\\\": \\\"C-713\\\", \\\"customer_name\\\": \\\"Customer-023\\\"}\"},{\"name\":\"list_lines\",\"arguments\":{\"customer_id\":\"C-713\"},\"observation\":\"[{\\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-391\\\"}, {\\\"label\\\": \\\"work\\\", \\\"line_id\\\": \\\"L-other-23\\\"}]\"},{\"name\":\"get_line\",\"arguments\":{\"line_id\":\"L-391\"},\"observation\":\"{\\\"abroad\\\": false, \\\"addon_gb\\\": 0, \\\"device_id\\\": \\\"D-529\\\", \\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-391\\\", \\\"plan_id\\\": \\\"P-basic\\\", \\\"used_gb\\\": 3}\"},{\"name\":\"inspect_device\",\"arguments\":{\"device_id\":\"D-529\"},\"observation\":\"{\\\"device_id\\\": \\\"D-529\\\", \\\"mobile_data\\\": true, \\\"roaming\\\": false, \\\"sim_locked\\\": true}\"},{\"name\":\"get_unlock_code\",\"arguments\":{\"line_id\":\"L-391\"},\"observation\":\"{\\\"code\\\": \\\"100437\\\"}\"},{\"name\":\"unlock_sim\",\"arguments\":{\"device_id\":\"D-529\",\"code\":\"100437\"},\"observation\":\"{\\\"ok\\\": true}\"},{\"name\":\"check_service\",\"arguments\":{\"line_id\":\"L-391\"},\"observation\":\"{\\\"connected\\\": true, \\\"plan_id\\\": \\\"P-basic\\\", \\\"remaining_gb\\\": 7}\"}]}]"
+          },
+          {
+            "role": "user",
+            "content": "For Customer-024, use the work line. My SIM is locked. Obtain its unlock code, unlock it, and confirm connectivity."
+          },
+          {
+            "role": "assistant",
+            "content": null,
+            "tool_calls": [
+              {
+                "id": "prefix-0",
+                "type": "function",
+                "function": {
+                  "name": "lookup_customer",
+                  "arguments": "{\"customer_name\": \"Customer-024\"}"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "prefix-0",
+            "name": "lookup_customer",
+            "content": "{\"customer_id\": \"C-744\", \"customer_name\": \"Customer-024\"}"
+          },
+          {
+            "role": "assistant",
+            "content": null,
+            "tool_calls": [
+              {
+                "id": "prefix-1",
+                "type": "function",
+                "function": {
+                  "name": "list_lines",
+                  "arguments": "{\"customer_id\": \"C-744\"}"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "prefix-1",
+            "name": "list_lines",
+            "content": "[{\"label\": \"work\", \"line_id\": \"L-408\"}, {\"label\": \"personal\", \"line_id\": \"L-other-24\"}]"
+          },
+          {
+            "role": "assistant",
+            "content": null,
+            "tool_calls": [
+              {
+                "id": "call_00_69taatfBe3EmOC7tcwnf4153",
+                "type": "function",
+                "function": {
+                  "name": "get_line",
+                  "arguments": "{\"line_id\": \"L-408\"}"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_00_69taatfBe3EmOC7tcwnf4153",
+            "name": "get_line",
+            "content": "{\"abroad\": false, \"addon_gb\": 0, \"device_id\": \"D-552\", \"label\": \"work\", \"line_id\": \"L-408\", \"plan_id\": \"P-basic\", \"used_gb\": 3}"
+          }
+        ],
+        "prompt_tokens": 2407,
+        "completion_tokens": 82,
+        "estimated": false,
+        "cached_tokens": 2304,
+        "response": {
+          "content": "",
+          "actions": [
+            {
+              "name": "inspect_device",
+              "arguments": {
+                "device_id": "D-552"
+              }
+            },
+            {
+              "name": "get_unlock_code",
+              "arguments": {
+                "line_id": "L-408"
+              }
+            }
+          ]
+        },
+        "seconds": 0.6548325000330806
+      },
+      {
+        "request_id": "46e29f06-2",
+        "role": "actor",
+        "started_seconds": 1.86294490005821,
+        "messages": [
+          {
+            "role": "system",
+            "content": "You operate a sandbox telecom support system. Resolve only the user's request.\nUse one tool call per turn, with concrete arguments from the user or tool results.\nFirst look up the customer, list their lines, and inspect the line matching the requested label.\nInspect the device before changing device settings. Inspect usage before buying data.\nInspect the current plan and available plans before a plan change. Choose the cheapest plan/addon\nthat meets the user's requirement. Never invent identifiers or touch a different line.\nTool observations are authoritative. A successful mutation still requires check_service on the\ntarget line. Once the request is satisfied and checked, give a brief final answer mentioning the\ncustomer and the outcome. Do not repeat successful work. Do not ask for confirmation: all changes\nare expressly authorized, and this system is an isolated simulation.\n\nReference trajectories from other tasks (adapt IDs; follow actual observations):\n[{\"task_id\":\"reference-unlock_sim-2\",\"user\":\"For Customer-022, use the work line. My SIM is locked. Obtain its unlock code, unlock it, and confirm connectivity.\",\"trajectory\":[{\"name\":\"lookup_customer\",\"arguments\":{\"customer_name\":\"Customer-022\"},\"observation\":\"{\\\"customer_id\\\": \\\"C-682\\\", \\\"customer_name\\\": \\\"Customer-022\\\"}\"},{\"name\":\"list_lines\",\"arguments\":{\"customer_id\":\"C-682\"},\"observation\":\"[{\\\"label\\\": \\\"work\\\", \\\"line_id\\\": \\\"L-374\\\"}, {\\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-other-22\\\"}]\"},{\"name\":\"get_line\",\"arguments\":{\"line_id\":\"L-374\"},\"observation\":\"{\\\"abroad\\\": false, \\\"addon_gb\\\": 0, \\\"device_id\\\": \\\"D-506\\\", \\\"label\\\": \\\"work\\\", \\\"line_id\\\": \\\"L-374\\\", \\\"plan_id\\\": \\\"P-basic\\\", \\\"used_gb\\\": 3}\"},{\"name\":\"inspect_device\",\"arguments\":{\"device_id\":\"D-506\"},\"observation\":\"{\\\"device_id\\\": \\\"D-506\\\", \\\"mobile_data\\\": true, \\\"roaming\\\": false, \\\"sim_locked\\\": true}\"},{\"name\":\"get_unlock_code\",\"arguments\":{\"line_id\":\"L-374\"},\"observation\":\"{\\\"code\\\": \\\"100418\\\"}\"},{\"name\":\"unlock_sim\",\"arguments\":{\"device_id\":\"D-506\",\"code\":\"100418\"},\"observation\":\"{\\\"ok\\\": true}\"},{\"name\":\"check_service\",\"arguments\":{\"line_id\":\"L-374\"},\"observation\":\"{\\\"connected\\\": true, \\\"plan_id\\\": \\\"P-basic\\\", \\\"remaining_gb\\\": 7}\"}]},{\"task_id\":\"reference-unlock_sim-3\",\"user\":\"For Customer-023, use the personal line. My SIM is locked. Obtain its unlock code, unlock it, and confirm connectivity.\",\"trajectory\":[{\"name\":\"lookup_customer\",\"arguments\":{\"customer_name\":\"Customer-023\"},\"observation\":\"{\\\"customer_id\\\": \\\"C-713\\\", \\\"customer_name\\\": \\\"Customer-023\\\"}\"},{\"name\":\"list_lines\",\"arguments\":{\"customer_id\":\"C-713\"},\"observation\":\"[{\\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-391\\\"}, {\\\"label\\\": \\\"work\\\", \\\"line_id\\\": \\\"L-other-23\\\"}]\"},{\"name\":\"get_line\",\"arguments\":{\"line_id\":\"L-391\"},\"observation\":\"{\\\"abroad\\\": false, \\\"addon_gb\\\": 0, \\\"device_id\\\": \\\"D-529\\\", \\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-391\\\", \\\"plan_id\\\": \\\"P-basic\\\", \\\"used_gb\\\": 3}\"},{\"name\":\"inspect_device\",\"arguments\":{\"device_id\":\"D-529\"},\"observation\":\"{\\\"device_id\\\": \\\"D-529\\\", \\\"mobile_data\\\": true, \\\"roaming\\\": false, \\\"sim_locked\\\": true}\"},{\"name\":\"get_unlock_code\",\"arguments\":{\"line_id\":\"L-391\"},\"observation\":\"{\\\"code\\\": \\\"100437\\\"}\"},{\"name\":\"unlock_sim\",\"arguments\":{\"device_id\":\"D-529\",\"code\":\"100437\"},\"observation\":\"{\\\"ok\\\": true}\"},{\"name\":\"check_service\",\"arguments\":{\"line_id\":\"L-391\"},\"observation\":\"{\\\"connected\\\": true, \\\"plan_id\\\": \\\"P-basic\\\", \\\"remaining_gb\\\": 7}\"}]}]"
+          },
+          {
+            "role": "user",
+            "content": "For Customer-024, use the work line. My SIM is locked. Obtain its unlock code, unlock it, and confirm connectivity."
+          },
+          {
+            "role": "assistant",
+            "content": null,
+            "tool_calls": [
+              {
+                "id": "prefix-0",
+                "type": "function",
+                "function": {
+                  "name": "lookup_customer",
+                  "arguments": "{\"customer_name\": \"Customer-024\"}"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "prefix-0",
+            "name": "lookup_customer",
+            "content": "{\"customer_id\": \"C-744\", \"customer_name\": \"Customer-024\"}"
+          },
+          {
+            "role": "assistant",
+            "content": null,
+            "tool_calls": [
+              {
+                "id": "prefix-1",
+                "type": "function",
+                "function": {
+                  "name": "list_lines",
+                  "arguments": "{\"customer_id\": \"C-744\"}"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "prefix-1",
+            "name": "list_lines",
+            "content": "[{\"label\": \"work\", \"line_id\": \"L-408\"}, {\"label\": \"personal\", \"line_id\": \"L-other-24\"}]"
+          },
+          {
+            "role": "assistant",
+            "content": null,
+            "tool_calls": [
+              {
+                "id": "call_00_69taatfBe3EmOC7tcwnf4153",
+                "type": "function",
+                "function": {
+                  "name": "get_line",
+                  "arguments": "{\"line_id\": \"L-408\"}"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_00_69taatfBe3EmOC7tcwnf4153",
+            "name": "get_line",
+            "content": "{\"abroad\": false, \"addon_gb\": 0, \"device_id\": \"D-552\", \"label\": \"work\", \"line_id\": \"L-408\", \"plan_id\": \"P-basic\", \"used_gb\": 3}"
+          },
+          {
+            "role": "assistant",
+            "content": null,
+            "tool_calls": [
+              {
+                "id": "call_00_bL9S3A4S1pbQqPwZJm4Z8473",
+                "type": "function",
+                "function": {
+                  "name": "inspect_device",
+                  "arguments": "{\"device_id\": \"D-552\"}"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_00_bL9S3A4S1pbQqPwZJm4Z8473",
+            "name": "inspect_device",
+            "content": "{\"device_id\": \"D-552\", \"mobile_data\": true, \"roaming\": false, \"sim_locked\": true}"
+          },
+          {
+            "role": "assistant",
+            "content": null,
+            "tool_calls": [
+              {
+                "id": "call_01_LwPAjiAvsHnCDd4LBfoH9237",
+                "type": "function",
+                "function": {
+                  "name": "get_unlock_code",
+                  "arguments": "{\"line_id\": \"L-408\"}"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_01_LwPAjiAvsHnCDd4LBfoH9237",
+            "name": "get_unlock_code",
+            "content": "{\"code\": \"100456\"}"
+          }
+        ],
+        "prompt_tokens": 2560,
+        "completion_tokens": 65,
+        "estimated": false,
+        "cached_tokens": 2432,
+        "response": {
+          "content": "",
+          "actions": [
+            {
+              "name": "unlock_sim",
+              "arguments": {
+                "device_id": "D-552",
+                "code": "100456"
+              }
+            }
+          ]
+        },
+        "seconds": 0.9447504000272602
+      }
+    ],
+    "events": [],
+    "messages": [
+      {
+        "role": "system",
+        "content": "You operate a sandbox telecom support system. Resolve only the user's request.\nUse one tool call per turn, with concrete arguments from the user or tool results.\nFirst look up the customer, list their lines, and inspect the line matching the requested label.\nInspect the device before changing device settings. Inspect usage before buying data.\nInspect the current plan and available plans before a plan change. Choose the cheapest plan/addon\nthat meets the user's requirement. Never invent identifiers or touch a different line.\nTool observations are authoritative. A successful mutation still requires check_service on the\ntarget line. Once the request is satisfied and checked, give a brief final answer mentioning the\ncustomer and the outcome. Do not repeat successful work. Do not ask for confirmation: all changes\nare expressly authorized, and this system is an isolated simulation.\n\nReference trajectories from other tasks (adapt IDs; follow actual observations):\n[{\"task_id\":\"reference-unlock_sim-2\",\"user\":\"For Customer-022, use the work line. My SIM is locked. Obtain its unlock code, unlock it, and confirm connectivity.\",\"trajectory\":[{\"name\":\"lookup_customer\",\"arguments\":{\"customer_name\":\"Customer-022\"},\"observation\":\"{\\\"customer_id\\\": \\\"C-682\\\", \\\"customer_name\\\": \\\"Customer-022\\\"}\"},{\"name\":\"list_lines\",\"arguments\":{\"customer_id\":\"C-682\"},\"observation\":\"[{\\\"label\\\": \\\"work\\\", \\\"line_id\\\": \\\"L-374\\\"}, {\\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-other-22\\\"}]\"},{\"name\":\"get_line\",\"arguments\":{\"line_id\":\"L-374\"},\"observation\":\"{\\\"abroad\\\": false, \\\"addon_gb\\\": 0, \\\"device_id\\\": \\\"D-506\\\", \\\"label\\\": \\\"work\\\", \\\"line_id\\\": \\\"L-374\\\", \\\"plan_id\\\": \\\"P-basic\\\", \\\"used_gb\\\": 3}\"},{\"name\":\"inspect_device\",\"arguments\":{\"device_id\":\"D-506\"},\"observation\":\"{\\\"device_id\\\": \\\"D-506\\\", \\\"mobile_data\\\": true, \\\"roaming\\\": false, \\\"sim_locked\\\": true}\"},{\"name\":\"get_unlock_code\",\"arguments\":{\"line_id\":\"L-374\"},\"observation\":\"{\\\"code\\\": \\\"100418\\\"}\"},{\"name\":\"unlock_sim\",\"arguments\":{\"device_id\":\"D-506\",\"code\":\"100418\"},\"observation\":\"{\\\"ok\\\": true}\"},{\"name\":\"check_service\",\"arguments\":{\"line_id\":\"L-374\"},\"observation\":\"{\\\"connected\\\": true, \\\"plan_id\\\": \\\"P-basic\\\", \\\"remaining_gb\\\": 7}\"}]},{\"task_id\":\"reference-unlock_sim-3\",\"user\":\"For Customer-023, use the personal line. My SIM is locked. Obtain its unlock code, unlock it, and confirm connectivity.\",\"trajectory\":[{\"name\":\"lookup_customer\",\"arguments\":{\"customer_name\":\"Customer-023\"},\"observation\":\"{\\\"customer_id\\\": \\\"C-713\\\", \\\"customer_name\\\": \\\"Customer-023\\\"}\"},{\"name\":\"list_lines\",\"arguments\":{\"customer_id\":\"C-713\"},\"observation\":\"[{\\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-391\\\"}, {\\\"label\\\": \\\"work\\\", \\\"line_id\\\": \\\"L-other-23\\\"}]\"},{\"name\":\"get_line\",\"arguments\":{\"line_id\":\"L-391\"},\"observation\":\"{\\\"abroad\\\": false, \\\"addon_gb\\\": 0, \\\"device_id\\\": \\\"D-529\\\", \\\"label\\\": \\\"personal\\\", \\\"line_id\\\": \\\"L-391\\\", \\\"plan_id\\\": \\\"P-basic\\\", \\\"used_gb\\\": 3}\"},{\"name\":\"inspect_device\",\"arguments\":{\"device_id\":\"D-529\"},\"observation\":\"{\\\"device_id\\\": \\\"D-529\\\", \\\"mobile_data\\\": true, \\\"roaming\\\": false, \\\"sim_locked\\\": true}\"},{\"name\":\"get_unlock_code\",\"arguments\":{\"line_id\":\"L-391\"},\"observation\":\"{\\\"code\\\": \\\"100437\\\"}\"},{\"name\":\"unlock_sim\",\"arguments\":{\"device_id\":\"D-529\",\"code\":\"100437\"},\"observation\":\"{\\\"ok\\\": true}\"},{\"name\":\"check_service\",\"arguments\":{\"line_id\":\"L-391\"},\"observation\":\"{\\\"connected\\\": true, \\\"plan_id\\\": \\\"P-basic\\\", \\\"remaining_gb\\\": 7}\"}]}]"
+      },
+      {
+        "role": "user",
+        "content": "For Customer-024, use the work line. My SIM is locked. Obtain its unlock code, unlock it, and confirm connectivity."
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "prefix-0",
+            "type": "function",
+            "function": {
+              "name": "lookup_customer",
+              "arguments": "{\"customer_name\": \"Customer-024\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "prefix-0",
+        "name": "lookup_customer",
+        "content": "{\"customer_id\": \"C-744\", \"customer_name\": \"Customer-024\"}"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "prefix-1",
+            "type": "function",
+            "function": {
+              "name": "list_lines",
+              "arguments": "{\"customer_id\": \"C-744\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "prefix-1",
+        "name": "list_lines",
+        "content": "[{\"label\": \"work\", \"line_id\": \"L-408\"}, {\"label\": \"personal\", \"line_id\": \"L-other-24\"}]"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_00_69taatfBe3EmOC7tcwnf4153",
+            "type": "function",
+            "function": {
+              "name": "get_line",
+              "arguments": "{\"line_id\": \"L-408\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_00_69taatfBe3EmOC7tcwnf4153",
+        "name": "get_line",
+        "content": "{\"abroad\": false, \"addon_gb\": 0, \"device_id\": \"D-552\", \"label\": \"work\", \"line_id\": \"L-408\", \"plan_id\": \"P-basic\", \"used_gb\": 3}"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_00_bL9S3A4S1pbQqPwZJm4Z8473",
+            "type": "function",
+            "function": {
+              "name": "inspect_device",
+              "arguments": "{\"device_id\": \"D-552\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_00_bL9S3A4S1pbQqPwZJm4Z8473",
+        "name": "inspect_device",
+        "content": "{\"device_id\": \"D-552\", \"mobile_data\": true, \"roaming\": false, \"sim_locked\": true}"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_01_LwPAjiAvsHnCDd4LBfoH9237",
+            "type": "function",
+            "function": {
+              "name": "get_unlock_code",
+              "arguments": "{\"line_id\": \"L-408\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_01_LwPAjiAvsHnCDd4LBfoH9237",
+        "name": "get_unlock_code",
+        "content": "{\"code\": \"100456\"}"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_00_H6d2ObKZhjXpQf8VCdmo1116",
+            "type": "function",
+            "function": {
+              "name": "unlock_sim",
+              "arguments": "{\"device_id\": \"D-552\", \"code\": \"100456\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_00_H6d2ObKZhjXpQf8VCdmo1116",
+        "name": "unlock_sim",
+        "content": "{\"ok\": true}"
+      }
+    ],
+    "skipped_actor_calls": 0,
+    "anchor_hits": 0
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "checks": {
+    "twenty_reference_tasks": true,
+    "five_test_tasks": true,
+    "disjoint_task_ids": true,
+    "both_roles_deepseek_v4_flash": true,
+    "source_hashes_unchanged": true,
+    "reference_retrieval_no_test_leakage": true,
+    "label_retrieval_excludes_self": true,
+    "actor_never_sees_reference_context": true,
+    "no_duplicate_test_units": true,
+    "usage_reconciles": true,
+    "provider_usage_is_known_and_measured": true,
+    "grades_recompute": true,
+    "macro_actions_have_library_evidence": true,
+    "all_test_trajectories_overlap_reference_by_two_or_more": true,
+    "complete_paired_repeats": true
+  },
+  "all_passed": true,
+  "reference_goal_successes": 20,
+  "macro_count": 10,
+  "macro_library_sha256": "5dac2080e472fd2f9475ded6b85072666dbe29a4d191df92d879e1ebd518bd03"
+}

@@ -1,10 +1,88 @@
 # agent-harness-from-scratch
 
-Request lifecycle sequence diagrams, from user question to response.
+SMC paper reproduction (arXiv:2609.03236): [method and commands](docs/smc-reproduction.md),
+[measured DeepSeek results](experiments/smc/deepseek-v4-flash-v2/report.md).
+Actor and speculative subagent both use `deepseek-v4-flash`; 20 reference tasks and 5 held-out tasks.
+
+A modular Python medical-question-answering agent: FastAPI admission and routing,
+a shared ReAct runtime, medical RAG, conversation memory, bounded tools, and
+optional Leader/Worker delegation. These are modules of the backend, not separate
+microservices.
+
+## Overall Architecture
+
+```mermaid
+flowchart TD
+    UI["Browser chat UI"] --> API["FastAPI /api/run and /api/stream"]
+    API --> G["Gateway: admission, concurrency, cancellation"]
+    G --> R["Query router: intent, normalization, Skill selection"]
+    SK["Local Skill repository: metadata catalog"] --> R
+    R -->|"direct, no selected Skill"| D["Tool-free direct answer"]
+    R -->|"retrieval"| RAG["Medical RAG: BM25 + dense, RRF, reranking"]
+    RAG -->|"Evidence and citations"| C["Context preparation"]
+    R -->|"react or selected Skill"| C
+    MEM["Conversation history and summaries"] --> C
+    SK -->|"Selected full instructions"| C
+    C --> L["Leader: ReAct loop"]
+    D -->|"NEEDS_TOOLS escalation"| C
+    L <--> M["Model adapters"]
+    L <--> T["Tool registry, validation, dispatch"]
+    T <--> RAG
+    T <--> SR["read_skill / read_skill_resource: read only"]
+    SK --> SR
+    T <--> W["Optional Researcher / Analyst workers"]
+    T <--> EXT["Configured local tools, MCP tools, Jobs"]
+    L <--> ST["ExecutionContext: budgets, active Skills, checkpoints"]
+    ING["Offline corpus import and parent-child chunking"] --> DB["SQLite corpus and embedding cache"]
+    DB --> RAG
+    L --> OUT["JSON response or SSE events"]
+    D --> OUT
+    R -.->|"routing: classification and normalized question"| OUT
+    RAG -.->|"rag_result: bounded candidate and evidence snapshots"| OUT
+    OUT --> UI
+```
+
+The router, summaries, and RAG reranker also use model adapters; those edges are
+omitted for readability. Every optional component still requires its own
+configuration. Skill selection does not itself force initial RAG retrieval:
+the original route's `needs_retrieval` decision is retained.
+
+- [Skill setup, file format, routing, limits, and security boundaries (中文)](docs/skills.md)
+- [Included medical-answer workflow Skill](skills/medical-evidence-answer/SKILL.md)
+- [Medical corpus import, provenance, and retrieval configuration](docs/medical-corpus.md)
+
+Skills are opt-in (`ENABLE_SKILLS=1`) and provide operating instructions, not
+medical facts or additional permissions. Selected instructions are loaded in
+full for the Leader; supporting text is read on demand. This release does not
+execute bundled scripts, install dependencies, or automatically pass Skills to
+Workers. See the Skill guide before enabling third-party content.
+
+## Live Process Inspection
+
+In the backend-connected playground, expand a turn's execution process to see
+the intent classification and normalized question, followed by each retrieval's
+pre-rerank candidates and final evidence. Each expandable chunk includes its
+text, source, scores, document_id (whole parent document), and parent_chunk_id
+(parent section chunk). See [the frontend guide](web/README.md) for the controls.
+
+The API emits routing before start, and rag_result after a completed Leader
+retrieval. POST /api/run exposes the same snapshots as routing and rag_results.
+Worker retrievals appear in the final subagent snapshot, not as live Worker
+events. These diagnostics do not trigger extra retrieval/model calls and are
+not appended to model messages. Each retrieval display is limited to 60
+candidates, 16 final chunks, 8,000 characters per chunk, and 256 KiB overall;
+each agent run retains at most 16 retrieval snapshots and one limit notice,
+within a 2 MB serialized budget. Truncation is explicitly marked and does not
+change the actual evidence used by the model. Conversation history restores
+messages, not these live process cards.
+
+## Request Lifecycle
 
 Standalone references: [English](docs/request-sequence-diagrams.en.md) / [Chinese](docs/request-sequence-diagrams.md).
 
 Verified against the local implementation on 2026-09-06. These diagrams cover the main reachable branches and error exits of a question-answering request, rather than every exception type in third-party libraries. Initialization, corpus ingestion, and memory-management endpoints do not run on every question.
+
+Skill routing, protected context, and checkpoint-validation branches were added on 2026-09-08.
 
 Reading guide: solid arrows indicate calls; dashed arrows indicate returns. `alt` marks alternative branches, `opt` marks conditional behavior, and `loop` marks repetition. A stop branch ends its enclosing run; it does not continue through subsequent normal-path steps. Components with the same name across diagrams represent the same responsibility, not additional services.
 
@@ -29,15 +107,21 @@ sequenceDiagram
             G-->>A: GatewayError
             A-->>U: HTTP 429 / 503
         else Admission granted
-            A->>R: Plan the current question
+            A->>R: Plan question with enabled Skill name/description catalog
             alt Router disabled
                 R-->>A: ReAct with initial RAG injection allowed
             else Valid classification
-                R-->>A: direct / retrieval / react
+                R-->>A: direct / retrieval / react, normalized question, skill_names
             else Classification fails or output is invalid
                 R-->>A: ReAct with original question, no mandatory initial retrieval
             end
-            opt direct route and act_on_direct enabled
+            opt Skills enabled
+                A->>A: Resolve explicit dollar-name requests from the original question
+                A->>A: Validate names and limits, merge with router selection
+                Note over A,R: Unknown explicit name or excessive explicit selection returns HTTP 422
+                A->>A: Selected Skill disables direct, preserves needs_retrieval
+            end
+            opt direct route, act_on_direct enabled, and no selected Skill
                 A->>L: Direct answer path without tools
                 alt Escalation sentinel returned
                     L-->>A: Tools needed, enter full ReAct
@@ -67,7 +151,7 @@ sequenceDiagram
     end
 ```
 
-`direct` is a separate fast path. Its current construction does not attach Session/RAG providers. Direct SSE output is buffered and sent only after confirming that escalation is unnecessary. It must not be described as the Leader path with full conversation context already attached.
+`direct` is a separate fast path. Its current construction does not attach Session/RAG/Skill providers. An explicitly or automatically selected Skill uses the full Leader path; Skill selection alone does not force initial retrieval. Direct SSE output is buffered and sent only after confirming that escalation is unnecessary. It must not be described as the Leader path with full conversation context already attached.
 
 ## 2. RAG: Queries, Parent-Child Lookup, Reranking, and Five Evidence States
 
@@ -149,9 +233,15 @@ sequenceDiagram
     participant T as Tool Execution, Diagrams 5-7
     A->>L: run / iter_run / aiter_run
     alt Resume from checkpoint
-        L->>L: Restore history, trajectory, consumed budget, and tool cursor
+        L->>L: Restore history, trajectory, consumed budget, tool cursor, and active Skills
+        L->>L: Validate saved Skill versions against the deployment repository snapshot
+        Note over L,C: Missing, changed, or unavailable Skill stops before model/tool execution
     else New run
         L->>L: Create ExecutionContext and local budget
+        opt Skills enabled for Leader
+            L->>L: Load selected full instructions and record bounded active Skill state
+            Note over L,C: Skill workflow cannot override system/user constraints or grant permissions
+        end
         opt Context providers configured
             L->>C: Prepare the current question
             C->>C: Optional RAG, load conversation history
@@ -174,7 +264,7 @@ sequenceDiagram
             L->>L: Stop with an explicit stop_reason
         else Reasoning can continue
             L->>C: ManageContext
-            C->>C: Compress history, preserving constraints and tool_call/result pairs
+            C->>C: Compress history, preserving constraints, active Skill instructions, and tool_call/result pairs
             C-->>L: Bounded input, stop if it cannot fit or validation fails
             L->>L: Select tool schemas, completed pagination tools may be hidden
             L->>M: CallModel with messages and tool schemas
@@ -192,6 +282,10 @@ sequenceDiagram
                 L->>L: Save tool_calls batch and next_call cursor
                 L->>T: Execute calls in this batch sequentially
                 T-->>L: Per-call results, recorded in history and trajectory
+                opt Successful read_skill or read_skill_resource
+                    L->>L: Update bounded per-run Skill/resource state
+                    Note over L,T: Skill tools read text only, including Python source, never execute it
+                end
             else Model proposes a final answer
                 alt A started pagination collection has no observed terminal page
                     L->>L: Reject early completion, provide the actual next cursor
@@ -370,6 +464,8 @@ sequenceDiagram
 
 `par` indicates permitted concurrency, bounded by the thread-pool limit. Leader inspection and cancellation can interleave with Worker execution. A `wait_subagents` timeout is a recoverable error; unlike `await_jobs`, it does not automatically produce a resumable checkpoint.
 
+Workers now share one execution deadline across their calls, with process isolation for explicitly safe local tools and separate resource-stop state. `spawn_subagent` accepts an optional output contract and `role="auto"` for capability selection. See [Worker execution, contracts, and capability selection](docs/multi-agent-reliability.md) for interfaces, examples, and cancellation limits.
+
 ## 7. Background Jobs: Submission, Suspension, Resume, Claim Conflicts, and Crash Boundaries
 
 ```mermaid
@@ -430,21 +526,30 @@ sequenceDiagram
                         A->>C: Release original checkpoint with matching owner + revision
                         A-->>U: Request failed, resume may be retried
                     else Execution starts
-                        A->>L: Restore checkpoint
-                        L->>J: Retry unfinished await_jobs from the cursor
-                        J-->>L: Actual Job states and results, or another SuspendRun
-                        L->>L: Do not replay completed calls, finish pending tools before calling model
-                        alt Suspends again
-                            L-->>A: New checkpoint
-                            A->>C: Update checkpoint and release matching claim
-                            A-->>U: suspended
-                        else Run returns a terminal result
-                            L-->>A: Run result
-                            A->>C: Consume checkpoint with matching owner + revision
-                            A-->>U: Result, business task may still have failed
-                        else Execution outcome unknown or process crashes
-                            Note over A,C: Retain claim, no automatic expiry or takeover
-                            Note over U,C: Verify old executor stopped and reconcile external effects before manual release
+                        A->>L: Restore checkpoint, including active Skill state
+                        Note over A,L: Validate Skill versions against the deployment snapshot before pending tools
+                        alt context_integrity and preparation_failed
+                            L-->>A: Preparation stopped before model or tool execution
+                            A->>C: Release matching claim, retain original checkpoint
+                            A-->>U: Same run_id, resume_available=true, resume_message
+                            Note over U,C: Restore matching Skill deployment, then retry resume
+                        else Preparation succeeds
+                            L->>J: Retry unfinished await_jobs from the cursor
+                            J-->>L: Actual Job states and results, or another SuspendRun
+                            L->>L: Do not replay completed calls, finish pending tools before calling model
+                            alt Suspends again
+                                L-->>A: New checkpoint
+                                A->>C: Update checkpoint and release matching claim
+                                A-->>U: suspended
+                            else Run returns a terminal result
+                                L-->>A: Run result
+                                A->>C: Consume checkpoint with matching owner + revision
+                                Note over A,C: Integrity failure after execution does not retain a replayable old checkpoint
+                                A-->>U: Result, business task may still have failed
+                            else Execution outcome unknown or process crashes
+                                Note over A,C: Retain claim, no automatic expiry or takeover
+                                Note over U,C: Verify old executor stopped and reconcile external effects before manual release
+                            end
                         end
                     end
                 end
@@ -470,10 +575,13 @@ sequenceDiagram
     opt SSE with conversation_id
         A->>S: record_user_message
     end
+    opt SSE path
+        A-->>U: routing (classification, normalized question, actual plan)
+    end
     loop Events during execution
-        L-->>A: THINK / TEXT / TOOL / REFLECTION / ERROR
+        L-->>A: RAG_COMPLETED / THINK / TEXT / TOOL / REFLECTION / ERROR
         opt SSE path
-            A-->>U: think_start / text / tool_call / tool_result / reflection / error
+            A-->>U: rag_result / think_start / text / tool_call / tool_result / reflection / error
         end
     end
     L->>L: Assemble AgentResult
@@ -525,6 +633,10 @@ Cancelling the wait for synchronous `/api/run` also cannot automatically kill it
 
 ## Implementation Scope and Important Interview Distinctions
 
+Medical corpus download/import, provenance, Markdown chunking, embedding-cache
+configuration, and local validation results are documented in
+[docs/medical-corpus.md](docs/medical-corpus.md).
+
 | Capability | Current implementation boundary |
 |---|---|
 | Synchronous and SSE paths | Share the ReAct state machine, but differ in transport, conversation persistence, and disconnect behavior |
@@ -537,13 +649,14 @@ Cancelling the wait for synchronous `/api/run` also cannot automatically kill it
 | RAG parent chunks | Mapping and lookup exist; the current formatter injects only child text |
 | Evidence states | Heuristic checks and response rules, not hard guarantees of factual correctness or business authorization |
 | Full traces | Core events/logs and evaluation JSONL Spans are not the same default persistence switch |
-| Skills | Not currently integrated into this execution path |
+| Skills | Opt-in local, read-only workflow packages for Leader; bounded loading, protected instructions, version-checked resume; no script execution or automatic Worker inheritance |
 
 ## Code References
 
 - `app/server.py`: `_plan_run`, `_run_direct`, `_build_leader_runtime`, `run`, `stream`, and `resume_run`.
 - `agent/trigger/react_loop.py`: context preparation, Think/Act, model-effect execution, cursors, terminal states, and memory callbacks.
 - `agent/trigger/router.py` and `agent/trigger/gateway.py`: routing fallback and admission.
+- `agent/skills/` and [Skill guide](docs/skills.md): local package discovery, routing selection, bounded reading, and run-state validation.
 - `agent/rag/chunking.py`, `repository.py`, `retrieval.py`, `pipeline.py`, and `context.py`: chunking, indexing, retrieval, parent lookup, and actual model context.
 - `agent/token_budget.py` and `agent/retry.py`: reservations, settlement, unknown usage, and provider retries.
 - `agent/tools.py`, `agent/tool_execution.py`, and `agent/progress.py`: tool validation, execution isolation, pagination, and stagnation.

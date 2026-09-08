@@ -49,7 +49,7 @@ class Document:
     supersedes_id: Optional[str] = None
     superseded_by_id: Optional[str] = None
     parser_version: str = "plain-structure-v1"
-    chunker_version: str = "medical-parent-child-v1"
+    chunker_version: str = "medical-parent-child-v2"
     ingested_at: datetime = field(default_factory=utc_now)
     metadata: Dict[str, Any] = field(default_factory=dict)
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:16])
@@ -156,6 +156,8 @@ class EvidenceBundle:
     # what it finds. Empty otherwise -- including for "parallel", which
     # doesn't need a hint because it was already retrieved per sub-question.
     decomposition_hint: str = ""
+    # Fusion order before reranking; diagnostic-only, never added to prompts.
+    candidates: List[Evidence] = field(default_factory=list)
 
     @property
     def sufficient(self) -> bool:

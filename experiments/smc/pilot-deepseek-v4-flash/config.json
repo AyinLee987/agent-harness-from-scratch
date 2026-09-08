@@ -1,0 +1,29 @@
+{
+  "model": "deepseek-v4-flash",
+  "actor_model": "deepseek-v4-flash",
+  "drafter_model": "deepseek-v4-flash",
+  "base_url": "https://api.deepseek.com",
+  "temperature": 0,
+  "thinking": "disabled",
+  "max_output_tokens": 512,
+  "draft_depth": 4,
+  "min_skipped": 1,
+  "min_support": 3,
+  "threshold": 0.5,
+  "delta": 0.1,
+  "max_steps": 20,
+  "max_tokens_per_task": 150000,
+  "max_seconds_per_task": 180,
+  "label_start": 2,
+  "retrieval_limit": 2,
+  "artificial_tool_delay_seconds": 0,
+  "tasks_sha256": "184edbb30bff1b06289cd0b50d27301fd686127a9b93cc7626a2d093b6f3e7a0",
+  "source_sha256": {
+    "examples\\smc_experiment.py": "64453ff439d8781dc99a2e7e47b240f828a96c1de4e79688b2cd1325ee500ccd",
+    "examples\\smc_tasks.py": "0863b8b1c60236b435d0b89173e243ed8f3799138c4aeb860453a250201b0a15",
+    "agent\\speculation\\__init__.py": "d6239d435876b6fc76863d450f967e2b29d4e2b4a8de1fb167f128d21cbfd9b1",
+    "agent\\speculation\\environment.py": "6487cfcb04cac94ef917e9dcc7d26c3d3a7999b7271a647815cbc4efdbd02f07",
+    "agent\\speculation\\mining.py": "3d9be2860c9bfe217e931bd91da83aca2e82c287711c2d96d433199d02b758c6",
+    "agent\\speculation\\runtime.py": "80ac8977e8fced768e256b9a9d554ed52967cf43d109bb27cc5fef79b56e8764"
+  }
+}

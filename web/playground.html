@@ -1,541 +1,1347 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Agent Playground</title>
-<style>
-  :root {
-    --bg: #fafafa;
-    --card-bg: #fff;
-    --text: #222;
-    --text-dim: #666;
-    --border: #e0e0e0;
-    --accent: #6c5ce7;
-    --accent-dim: #a29bfe;
-    --tool-bg: #f0edff;
-    --result-bg: #e8f5e9;
-    --error-bg: #fce4ec;
-    --thinking: #ff9800;
-    --worker-line: #c7c2f5;
-  }
-  @media (prefers-color-scheme: dark) {
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f7f8fa">
+  <title>Agent Playground · 对话工作台</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2319765b'/%3E%3Cpath d='m16 6 9 5v10l-9 5-9-5V11Zm0 10 9-5m-9 5-9-5m9 5v10' fill='none' stroke='%23fff' stroke-width='1.5'/%3E%3C/svg%3E">
+  <style>
     :root {
-      --bg: #1a1a2e;
-      --card-bg: #16213e;
-      --text: #e0e0e0;
-      --text-dim: #999;
-      --border: #2a2a4a;
-      --accent: #a29bfe;
-      --tool-bg: #1e1a3a;
-      --result-bg: #1a2e1a;
-      --error-bg: #3a1a1a;
-      --worker-line: #4b457a;
+      --bg:#fff; --sidebar:#f7f8fa; --surface:#fff; --surface-soft:#f6f8f8;
+      --surface-hover:#eef2f1; --text:#222b29; --muted:#7b8581; --text-dim:#64706b;
+      --border:#e7ebe8; --accent:#19765b; --accent-hover:#125e48; --accent-soft:#eaf4ee;
+      --accent-dim:#b9d8c9; --tool-bg:#f1f7f4; --result-bg:#eaf4ee; --error-bg:#fdf0ee;
+      --danger:#b54c42; --warning:#a16e25; --thinking:#a16e25; --worker-line:#d5e5dc;
+      --shadow:0 12px 36px #183c2510; --card-bg:var(--surface);
+      font-family:Inter,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+      color-scheme:light;
     }
-  }
-  * { margin: 0; padding: 0; box-sizing: border-box; }
-  body {
-    font: 15px/1.6 system-ui, -apple-system, sans-serif;
-    background: var(--bg); color: var(--text);
-    height: 100vh; display: flex; flex-direction: column; overflow: hidden;
-  }
-  header {
-    padding: 16px 24px; border-bottom: 1px solid var(--border);
-    background: var(--card-bg); display: flex; align-items: center; gap: 12px; flex-shrink: 0;
-  }
-  header h1 { font-size: 18px; font-weight: 700; }
-  .badge { font-size: 11px; background: var(--accent); color: #fff; padding: 2px 8px; border-radius: 10px; }
-  #status { font-size: 12px; color: var(--text-dim); margin-left: auto; }
-  #status.ok { color: #4caf50; }
-  .icon-btn { display: none; background: transparent; border: none; font-size: 20px; line-height: 1; cursor: pointer; color: var(--text); padding: 4px 8px; border-radius: 6px; }
-  .icon-btn:hover { background: var(--tool-bg); }
-
-  /* -- layout: sidebar + main -------------------------------------------- */
-  .layout { flex: 1; display: flex; min-height: 0; position: relative; }
-  .sidebar {
-    width: 260px; flex-shrink: 0; background: var(--card-bg); border-right: 1px solid var(--border);
-    display: flex; flex-direction: column; padding: 14px; gap: 10px; overflow-y: auto;
-  }
-  .new-conv-btn {
-    padding: 10px; border-radius: 8px; border: 1px dashed var(--accent-dim); background: transparent;
-    color: var(--accent); font-weight: 600; font-size: 13px; cursor: pointer; flex-shrink: 0;
-  }
-  .new-conv-btn:hover { background: var(--tool-bg); opacity: 1; }
-  .sidebar-hint { font-size: 11px; color: var(--text-dim); padding: 0 2px; }
-  .conv-list { display: flex; flex-direction: column; gap: 4px; overflow-y: auto; }
-  .conv-item {
-    padding: 10px 12px; border-radius: 8px; cursor: pointer; font-size: 13px;
-    color: var(--text-dim); border: 1px solid transparent; display: flex; flex-direction: column; gap: 2px;
-  }
-  .conv-item:hover { background: var(--tool-bg); }
-  .conv-item.active { background: var(--tool-bg); border-color: var(--accent-dim); color: var(--text); font-weight: 600; }
-  .conv-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .conv-time { font-size: 10px; color: var(--text-dim); font-weight: 400; }
-  .sidebar-backdrop { display: none; }
-
-  main { flex: 1; min-width: 0; max-width: 800px; width: 100%; margin: 0 auto; padding: 20px; display: flex; flex-direction: column; gap: 16px; }
-  .trace { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; min-height: 200px; }
-  .trace:empty::after { content: "输入任务，看看 agent 怎么一步一步推理的 →"; color: var(--text-dim); text-align: center; padding: 60px 0; display: block; }
-  .event { padding: 10px 14px; border-radius: 8px; font-size: 14px; animation: fadeIn 0.2s; word-break: break-word; }
-  @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
-  .event.think { background: var(--card-bg); border: 1px solid var(--border); }
-  .event.reflection { background: var(--card-bg); border: 1px solid #f0ad4e; }
-  .event.reflection .label { color: #f0ad4e; }
-  .event.tool-call { background: var(--tool-bg); border-left: 3px solid var(--accent); }
-  .event.tool-result { background: var(--result-bg); border-left: 3px solid #4caf50; font-family: 'Cascadia Code', 'Fira Code', monospace; font-size: 13px; }
-  .event.answer { background: var(--card-bg); border: 2px solid var(--accent); font-weight: 500; }
-  .event.error { background: var(--error-bg); border-left: 3px solid #e53935; }
-  .event.task-root { background: var(--tool-bg); border: 1px solid var(--accent-dim); }
-  .event.user-msg { background: var(--accent); color: #fff; align-self: flex-end; max-width: 85%; border-radius: 12px 12px 2px 12px; }
-  .event.user-msg .label { color: rgba(255, 255, 255, 0.85); }
-  .event .label { font-size: 11px; text-transform: uppercase; font-weight: 700; letter-spacing: 0.5px; margin-bottom: 4px; color: var(--text-dim); display: block; }
-  .event .label.thinking { color: var(--thinking); }
-  .tool-name { font-weight: 600; color: var(--accent); }
-  .tool-args { font-size: 12px; color: var(--text-dim); margin-left: 6px; }
-  .streaming { border-left: 2px solid var(--accent-dim); }
-  .streaming::after { content: "▌"; color: var(--accent); animation: blink 0.8s infinite; }
-  @keyframes blink { 50% { opacity: 0; } }
-  .input-area { display: flex; gap: 8px; }
-  #task { flex: 1; padding: 12px 16px; font-size: 15px; border: 1px solid var(--border); border-radius: 8px; background: var(--card-bg); color: var(--text); resize: none; font-family: inherit; }
-  #task:focus { outline: none; border-color: var(--accent); }
-  button { padding: 12px 28px; font-size: 14px; font-weight: 600; border: none; border-radius: 8px; cursor: pointer; background: var(--accent); color: #fff; transition: opacity 0.15s; white-space: nowrap; }
-  button:hover { opacity: 0.85; }
-  button:disabled { opacity: 0.4; cursor: not-allowed; }
-  button.stop { background: #e53935; display: none; }
-  .quick-tasks { display: flex; gap: 8px; flex-wrap: wrap; }
-  .quick-tasks button { background: var(--card-bg); color: var(--accent); border: 1px solid var(--border); font-size: 12px; padding: 6px 14px; font-weight: 400; }
-  .quick-tasks button:hover { border-color: var(--accent); }
-  .stats { display: flex; gap: 16px; font-size: 12px; color: var(--text-dim); justify-content: space-between; }
-  .agent-tree { display: flex; flex-direction: column; gap: 10px; }
-  .leader-node { padding: 14px 16px; background: var(--card-bg); border: 2px solid var(--accent); border-radius: 10px; }
-  .node-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
-  .node-title { font-weight: 700; }
-  .node-meta { color: var(--text-dim); font: 11px 'Cascadia Code', 'Fira Code', monospace; }
-  .node-answer { white-space: pre-wrap; word-break: break-word; }
-  .node-tool-calls { font: 11px 'Cascadia Code', 'Fira Code', monospace; color: var(--text-dim); }
-  .node-tool-calls .tc-ok { color: #2e7d32; }
-  .node-tool-calls .tc-fail { color: #e53935; }
-  .state-pill { margin-left: auto; padding: 2px 8px; border-radius: 999px; font-size: 10px; font-weight: 700; text-transform: uppercase; }
-  .state-pill.succeeded { background: var(--result-bg); color: #2e7d32; }
-  .state-pill.failed, .state-pill.fatal_tool_error, .state-pill.timed_out { background: var(--error-bg); color: #e53935; }
-  .state-pill.cancelled { background: var(--border); color: var(--text-dim); }
-  .workers { position: relative; margin-left: 24px; padding-left: 22px; display: flex; flex-direction: column; gap: 10px; }
-  .workers::before { content: ""; position: absolute; left: 0; top: 0; bottom: 20px; width: 2px; background: var(--worker-line); }
-  .worker-card { position: relative; padding: 12px 14px; background: var(--card-bg); border: 1px solid var(--border); border-radius: 9px; }
-  .worker-card::before { content: ""; position: absolute; left: -22px; top: 21px; width: 21px; height: 2px; background: var(--worker-line); }
-  .worker-card.failed { border-color: #e57373; }
-  @media (max-width: 620px) { .workers { margin-left: 10px; } }
-
-  @media (max-width: 820px) {
-    .icon-btn { display: inline-block; }
-    .sidebar {
-      position: fixed; top: 0; left: 0; bottom: 0; z-index: 20; width: 78vw; max-width: 300px;
-      transform: translateX(-100%); transition: transform 0.2s ease; box-shadow: 2px 0 16px rgba(0, 0, 0, 0.2);
+    :root[data-theme="dark"] {
+      --bg:#171c1a; --sidebar:#131815; --surface:#1d2420; --surface-soft:#212923;
+      --surface-hover:#29342c; --text:#e4ebe6; --muted:#89978d; --text-dim:#a6b2aa;
+      --border:#303a32; --accent:#8bceb0; --accent-hover:#b1e2ca; --accent-soft:#203d2e;
+      --accent-dim:#416c52; --tool-bg:#202e25; --result-bg:#223b2c; --error-bg:#3a2622;
+      --danger:#f2a095; --warning:#e1bc7f; --thinking:#e1bc7f; --worker-line:#3d5846;
+      --shadow:0 12px 36px #0003; color-scheme:dark;
     }
-    .sidebar.open { transform: translateX(0); }
-    .sidebar-backdrop.open { display: block; position: fixed; inset: 0; background: rgba(0, 0, 0, 0.35); z-index: 15; }
-  }
-</style>
+    *{box-sizing:border-box} [hidden]{display:none!important}
+    body{margin:0; color:var(--text); background:var(--bg); font-size:14px; line-height:1.6; overflow:hidden}
+    button,input,textarea{font:inherit} button{cursor:pointer} button,input,textarea{color:inherit}
+    button{border:0; background:none} button:disabled{cursor:not-allowed; opacity:.45}
+    button,a,input,textarea,summary{ -webkit-tap-highlight-color:transparent }
+    :focus-visible{outline:3px solid var(--accent-dim); outline-offset:3px}
+    a{color:var(--accent); text-underline-offset:3px}
+    ::selection{background:var(--accent-dim); color:var(--text)}
+    ::-webkit-scrollbar{width:5px; height:5px} ::-webkit-scrollbar-thumb{background:var(--accent-dim); border-radius:8px}
+    h1,h2,h3,p{margin:0} .icon{width:19px; height:19px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; flex-shrink:0}
+    .symbols{position:absolute; width:0; height:0; overflow:hidden}
+    .app{display:flex; height:100vh; height:100dvh; min-height:0}
+    .sidebar{width:248px; flex:none; display:flex; flex-direction:column; gap:22px; padding:29px 18px 17px; border-right:1px solid var(--border); background:var(--sidebar); z-index:30}
+    .brand{display:flex; align-items:center; gap:11px; padding:0 9px; line-height:1.2}
+    .brand-mark{width:32px; height:35px; color:var(--accent); display:grid; place-items:center}
+    .brand-mark svg{width:32px; height:35px}
+    .brand-name{font-size:15px; font-weight:650; letter-spacing:-.35px}
+    .brand-sub{margin-top:4px; color:var(--muted); font-size:10px; letter-spacing:1.2px; text-transform:uppercase}
+    .new-conv-btn{display:flex; align-items:center; justify-content:center; gap:9px; width:100%; padding:11px 14px; border-radius:9px; background:var(--accent); color:var(--bg); font-size:13px; font-weight:600; box-shadow:0 3px 7px #1c765b12; transition:background .15s}
+    .new-conv-btn:hover{background:var(--accent-hover)}
+    .search-box{display:flex; align-items:center; gap:8px; border:1px solid var(--border); background:var(--surface); border-radius:8px; padding:8px 10px; margin-top:-7px}
+    .search-box .icon{width:15px; height:15px; color:var(--muted)}
+    .search-box input{border:0; background:transparent; font-size:12px; width:100%; min-width:0; outline:none}
+    .search-box:focus-within{border-color:var(--accent-dim); box-shadow:0 0 0 2px var(--accent-soft)}
+    input::placeholder,textarea::placeholder{color:var(--muted)}
+    .history-section{flex:1; min-height:0; display:flex; flex-direction:column; margin-top:1px}
+    .section-caption{display:flex; align-items:center; justify-content:space-between; color:var(--muted); font-size:11px; font-weight:500; padding:0 10px; margin-bottom:13px; letter-spacing:.4px}
+    .count{font-size:10px; min-width:19px; text-align:center; border:1px solid var(--border); border-radius:5px; font-variant-numeric:tabular-nums}
+    .conv-list{display:flex; flex-direction:column; gap:5px; overflow:auto; min-height:0; padding:3px 2px}
+    .conv-item{display:flex; flex-direction:column; gap:4px; text-align:left; border:1px solid transparent; width:100%; padding:11px 12px; border-radius:8px; color:var(--text-dim); transition:background .15s}
+    .conv-item:hover{background:var(--surface-hover)}
+    .conv-item.active{background:var(--accent-soft); color:var(--accent); border-color:var(--accent-dim)}
+    .conv-title{font-size:12px; width:100%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-weight:550}
+    .conv-time{font-size:10px; color:var(--muted); font-weight:400}
+    .sidebar-hint,.empty-history{padding:15px 10px; color:var(--muted); font-size:12px}
+    .connection-card{background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:12px; flex:none}
+    .connection-head{display:flex; align-items:center; justify-content:space-between; margin-bottom:9px}
+    #status{font-size:11px; color:var(--text-dim); display:flex; align-items:center; gap:6px} #status[data-state="connected"]{color:var(--accent)} #status[data-state="offline"]{color:var(--danger)}
+    #status::before{content:""; width:5px; height:5px; border-radius:50%; background:currentColor}
+    .connection-head .icon-btn{width:24px; height:24px} .connection-head .icon{width:13px; height:13px}
+    .connection-model{display:flex; gap:7px; align-items:center; font-size:11px; min-width:0}
+    .connection-model .icon{width:14px; height:14px; color:var(--muted)}
+    #model-badge{overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-weight:600}
+    .connection-caption{font-size:10px; margin-top:5px; color:var(--muted); padding-left:21px}
+    .sidebar-footer{font-size:10px; color:var(--muted); display:flex; align-items:center; justify-content:space-between; padding:0 5px; margin-top:-9px}
+    .footer-dot{height:5px; width:5px; border-radius:100%; background:var(--accent-dim); display:inline-block; margin-right:5px; vertical-align:middle}
+    .main{flex:1; min-width:0; display:flex; flex-direction:column; position:relative}
+    .topbar{height:82px; flex:none; padding:0 34px; display:flex; align-items:center; gap:13px; border-bottom:1px solid var(--border); background:var(--bg)}
+    .breadcrumb{font-size:10px; color:var(--muted); letter-spacing:.8px; display:flex; align-items:center; gap:7px; margin-bottom:2px}
+    .breadcrumb .icon{width:11px; height:11px}
+    .conversation-heading{min-width:0; flex:1}
+    #conversation-title{font-size:15px; font-weight:600; letter-spacing:.1px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+    #conversation-subtitle{font-size:10px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+    .topbar-actions{display:flex; align-items:center; gap:7px}
+    .icon-btn{width:34px; height:34px; border-radius:8px; display:inline-flex; align-items:center; justify-content:center; color:var(--text-dim); transition:background .15s}
+    .icon-btn:hover{background:var(--surface-hover); color:var(--text)}
+    .icon-btn[aria-pressed="true"]{background:var(--accent-soft); color:var(--accent)}
+    .action-divider{width:1px; height:18px; background:var(--border); margin:0 5px}
+    .details-btn{display:inline-flex; gap:7px; align-items:center; border:1px solid var(--border); border-radius:8px; padding:7px 11px; color:var(--text-dim); font-size:11px; white-space:nowrap}
+    .details-btn[aria-pressed="true"]{background:var(--accent-soft); color:var(--accent); border-color:var(--accent-dim)}
+    .details-btn .icon{width:15px; height:15px}
+    #sidebar-toggle{display:none}
+    .workspace-grid{display:grid; grid-template-columns:minmax(0,1fr) 286px; flex:1; min-height:0; position:relative}
+    .workspace-grid:has(#inspector[hidden]){grid-template-columns:minmax(0,1fr)}
+    .conversation-view{min-width:0; display:flex; flex-direction:column; height:100%; min-height:0; position:relative}
+    .welcome{flex:1; min-height:0; overflow:auto; display:flex; flex-direction:column; justify-content:center; padding:28px 44px 38px; max-width:800px; width:100%; margin:auto}
+    .welcome-emblem{width:48px; height:48px; flex-shrink:0; display:grid; place-items:center; color:var(--accent); background:var(--accent-soft); border:1px solid var(--accent-dim); border-radius:15px; margin-bottom:25px; box-shadow:0 3px 0 #19765b06}
+    .welcome-emblem .icon{width:26px; height:26px; stroke-width:1.4}
+    .eyebrow{color:var(--accent); font-size:10px; font-weight:650; letter-spacing:2px; margin-bottom:11px}
+    .welcome h2{font-size:31px; line-height:1.4; font-weight:650; letter-spacing:-.8px; margin-bottom:12px}
+    .welcome-intro{color:var(--text-dim); font-size:13px; line-height:1.95; max-width:460px}
+    .examples-caption{display:flex; align-items:center; gap:9px; color:var(--muted); font-size:10px; margin:31px 0 12px; letter-spacing:.4px}
+    .examples-caption::after{content:""; height:1px; background:var(--border); flex:1}
+    .quick-tasks{display:grid; grid-template-columns:1fr 1fr; gap:10px}
+    .prompt-card{position:relative; text-align:left; padding:17px 17px 15px; border:1px solid var(--border); border-radius:11px; background:var(--surface); transition:border-color .15s,background .15s,transform .15s; min-width:0}
+    .prompt-card:hover{border-color:var(--accent-dim); background:var(--surface-soft); transform:translateY(-2px)}
+    .prompt-top{display:flex; align-items:center; gap:8px; margin-bottom:7px; font-size:12px; font-weight:600}
+    .prompt-top>.icon{width:16px; height:16px; color:var(--accent)}
+    .prompt-arrow{margin-left:auto!important; color:var(--muted)!important; width:13px!important; height:13px!important}
+    .prompt-card p{color:var(--text-dim); font-size:11px; line-height:1.75; padding-left:24px}
+    .trace{flex:1; overflow-y:auto; min-height:0; padding:34px max(28px,calc((100% - 720px)/2)) 24px; scroll-behavior:auto; display:flex; flex-direction:column; gap:18px; scrollbar-gutter:stable; overflow-anchor:none}
+    .trace:empty{display:none}
+    .event{overflow-wrap:anywhere; min-width:0; font-size:13px; line-height:1.85; animation:appear .18s ease-out}
+    .event .label{display:flex; align-items:center; gap:7px; font-size:10px; line-height:1.6; letter-spacing:.5px; font-weight:600; color:var(--text-dim); margin-bottom:7px}
+    .event.user-msg{align-self:flex-end; max-width:88%; background:var(--surface-soft); border:1px solid var(--border); border-radius:14px 14px 3px 14px; padding:12px 17px; white-space:pre-wrap; flex-shrink:0}
+    .event.user-msg .label{color:var(--muted); font-size:9px; margin-bottom:4px}
+    .event.answer{position:relative; padding:5px 0 15px; border-bottom:1px solid var(--border); flex-shrink:0}
+    .event.answer>.label{color:var(--accent); margin-bottom:11px; font-size:11px}
+    .event.answer>.label::before{content:""; width:7px; height:7px; border-radius:3px; background:var(--accent)}
+    .answer-body p,.markdown p{margin:0 0 10px} .answer-body p:last-child,.markdown p:last-child{margin-bottom:0}
+    .answer-body h1,.answer-body h2,.answer-body h3,.markdown h1,.markdown h2,.markdown h3{margin:18px 0 9px; line-height:1.5; font-size:17px}
+    .answer-body h3,.markdown h3{font-size:14px}
+    .answer-body ul,.answer-body ol,.markdown ul,.markdown ol{padding-left:22px; margin:8px 0 13px}
+    .answer-body li,.markdown li{margin:3px 0}
+    .answer-body blockquote,.markdown blockquote{margin:12px 0; padding:5px 14px; border-left:3px solid var(--accent-dim); color:var(--text-dim)}
+    code,pre,.tool-args,.node-meta,.node-tool-calls{font-family:"Cascadia Code",Consolas,monospace}
+    code{font-size:.9em; background:var(--surface-soft); padding:2px 5px; border-radius:4px}
+    pre{margin:12px 0; overflow-x:auto; padding:15px 17px; background:var(--surface-soft); border:1px solid var(--border); border-radius:9px; line-height:1.65; font-size:12px; white-space:pre}
+    pre code{padding:0; background:none; font-size:inherit}
+    .table-wrap{overflow-x:auto; margin:12px 0; border:1px solid var(--border); border-radius:8px}
+    table{width:100%; border-collapse:collapse; font-size:12px; margin:10px 0; display:block; overflow:auto}
+    .table-wrap table{margin:0; display:table} th,td{border-bottom:1px solid var(--border); padding:8px 12px; text-align:left; white-space:normal}
+    th{font-weight:600; background:var(--surface-soft)} tr:last-child td{border-bottom:0}
+    .answer-actions{display:flex; gap:6px; margin-top:12px}
+    .copy-answer{font-size:10px; color:var(--muted); padding:4px 8px; border:1px solid var(--border); border-radius:5px}
+    .copy-answer:hover{color:var(--accent); background:var(--accent-soft)}
+    .run-process{border:1px solid var(--border); border-radius:10px; background:var(--surface); font-size:12px; flex-shrink:0}
+    .run-process>summary{display:flex; align-items:center; gap:8px; padding:11px 14px; color:var(--text-dim); cursor:pointer; font-size:11px; list-style:none; user-select:none}
+    .run-process>summary::before{content:"›"; width:13px; font-size:17px; color:var(--muted); transition:transform .15s}
+    .run-process[open]>summary::before{transform:rotate(90deg)}
+    .process-indicator{height:5px; width:5px; border-radius:50%; background:var(--accent)}
+    .run-process[data-state="error"] .process-indicator{background:var(--danger)}
+    .run-process[data-state="error"] .process-label{color:var(--danger)}
+    .run-process[data-state="waiting"] .process-indicator{background:var(--warning)}
+    .run-process[data-state="stopped"] .process-indicator{background:var(--muted)}
+    .process-hint{margin-left:auto; font-size:10px; color:var(--muted)}
+    summary::-webkit-details-marker{display:none}
+    .run-events{border-top:1px solid var(--border); padding:13px; display:flex; flex-direction:column; gap:10px}
+    .run-events .event{padding:10px 12px; border-radius:7px; font-size:12px; background:var(--surface-soft)}
+    .run-events .event .label{font-size:9px}
+    .event.think,.event.reflection{color:var(--text-dim)}
+    .event.reflection{border-left:2px solid var(--warning)}
+    .event.tool-call{background:var(--tool-bg); border-left:2px solid var(--accent-dim)}
+    .event.tool-result{color:var(--text-dim); white-space:pre-wrap; font-family:"Cascadia Code",Consolas,monospace; font-size:11px}
+    .tool-name{color:var(--accent); font-weight:600}
+    .tool-args{display:block; font-size:10px; color:var(--muted); margin-top:3px; white-space:pre-wrap}
+    details.tool-call>summary,details.tool-result>summary{cursor:pointer; list-style:none; margin-bottom:0!important}
+    details.tool-call>summary::after,details.tool-result>summary::after{content:"＋"; margin-left:auto; color:var(--muted)}
+    details.tool-call[open]>summary::after,details.tool-result[open]>summary::after{content:"−"}
+    .tool-output{white-space:pre-wrap; overflow-wrap:anywhere; margin-bottom:0; font-size:10px}
+    .event.routing,.event.rag-result{border:1px solid var(--border); background:var(--surface); min-width:0}
+    .trace-heading{display:flex; flex-wrap:wrap; align-items:center; gap:7px; font-size:12px; font-weight:600; color:var(--text); min-width:0}
+    .trace-badge{display:inline-block; padding:2px 7px; border-radius:5px; background:var(--accent-soft); color:var(--accent); font-size:10px; font-weight:500; overflow-wrap:anywhere}
+    .trace-badge.warning{background:var(--surface-soft); color:var(--warning)}
+    .trace-description{color:var(--text-dim); font-size:11px; margin:7px 0; white-space:pre-wrap; overflow-wrap:anywhere}
+    .trace-fields{display:grid; grid-template-columns:minmax(90px,auto) minmax(0,1fr); gap:5px 12px; margin:9px 0 0; font-size:11px; min-width:0}
+    .trace-fields dt{color:var(--muted)}.trace-fields dd{margin:0; min-width:0; white-space:pre-wrap; overflow-wrap:anywhere}
+    .trace-id{font-family:"Cascadia Code",Consolas,monospace; font-size:10px}
+    .rag-result>summary,.rag-candidates>summary,.rag-chunk>summary{cursor:pointer; list-style:none; min-width:0; overflow-wrap:anywhere}
+    .rag-result>summary::before,.rag-candidates>summary::before,.rag-chunk>summary::before{content:"›"; display:inline-block; margin-right:7px; color:var(--muted); font-weight:600}
+    .rag-result[open]>summary::before,.rag-candidates[open]>summary::before,.rag-chunk[open]>summary::before{transform:rotate(90deg)}
+    .rag-result>summary{display:flex; flex-wrap:wrap; align-items:center; gap:5px; font-weight:600}
+    .rag-section-label{font-size:11px; font-weight:600; color:var(--text-dim); margin:13px 0 7px}
+    .rag-chunks{display:flex; flex-direction:column; gap:7px; min-width:0}
+    .rag-chunk{border:1px solid var(--border); border-radius:7px; padding:9px 10px; background:var(--surface); min-width:0}
+    .rag-chunk>summary{font-size:11px; color:var(--accent)}
+    .rag-chunk .trace-fields{grid-template-columns:minmax(0,1fr); gap:2px; margin-top:8px}.rag-chunk .trace-fields dd{margin-bottom:5px}
+    .rag-chunk-text{white-space:pre-wrap; overflow-wrap:anywhere; font-size:11px; line-height:1.8; color:var(--text); padding-top:10px; margin-top:8px; border-top:1px solid var(--border); max-height:360px; overflow:auto}
+    .rag-scores{display:flex; flex-wrap:wrap; gap:5px 12px; color:var(--muted); font-size:10px; margin-top:5px; font-variant-numeric:tabular-nums}
+    .rag-candidates{margin-top:12px; padding-top:10px; border-top:1px solid var(--border); color:var(--text-dim); font-size:11px}
+    .rag-candidates>.rag-chunks{margin-top:9px}.rag-empty,.rag-note{font-size:11px; color:var(--muted); margin-top:7px; white-space:pre-wrap; overflow-wrap:anywhere}
+    .rag-note.warning{color:var(--warning)}
+    .event.error{background:var(--error-bg); color:var(--danger); padding:12px 15px; border:1px solid color-mix(in srgb,var(--danger) 20%,transparent); border-radius:8px}
+    .event.notice,.event.suspended,.event.stopped{padding:12px 15px; background:var(--surface-soft); color:var(--warning); border:1px solid var(--border); border-radius:8px}
+    .thinking{color:var(--thinking)!important} .streaming{white-space:pre-wrap}
+    .streaming::after{content:""; display:inline-block; width:5px; height:13px; border-radius:2px; background:var(--accent); margin-left:4px; vertical-align:middle; animation:blink 1.1s infinite}
+    .event-content{white-space:pre-wrap}
+    .is-streaming .event-content::after{content:""; display:inline-block; width:5px; height:12px; border-radius:2px; background:var(--accent); margin-left:4px; vertical-align:middle; animation:blink 1.1s infinite}
+    .agent-tree{display:flex; flex-direction:column; gap:10px; min-width:0}
+    .leader-node{border:1px solid var(--accent-dim); background:var(--tool-bg); padding:12px; border-radius:8px}
+    .node-head{display:flex; align-items:center; flex-wrap:wrap; gap:7px; min-width:0}
+    .node-title{font-size:11px; font-weight:600; overflow-wrap:anywhere}
+    .node-meta{font-size:9px; color:var(--muted); overflow-wrap:anywhere}
+    .node-answer{font-size:12px; white-space:pre-wrap; overflow-wrap:anywhere; margin-top:7px}
+    .node-tool-calls{font-size:10px; color:var(--text-dim); margin-top:7px; overflow-wrap:anywhere}
+    .tc-ok{color:var(--accent)} .tc-fail{color:var(--danger)}
+    .workers{margin-left:9px; border-left:1px solid var(--worker-line); padding-left:15px; display:flex; flex-direction:column; gap:8px}
+    .worker-card{position:relative; border:1px solid var(--border); border-radius:8px; background:var(--surface); padding:10px 12px; min-width:0}
+    .worker-card::before{content:""; position:absolute; width:15px; height:1px; background:var(--worker-line); left:-16px; top:20px}
+    .worker-card>summary{list-style:none; cursor:pointer} .worker-card>summary::after{content:"展开详情"; font-size:9px; color:var(--muted); display:block; margin-top:4px}
+    .worker-card[open]>summary::after{content:"收起详情"}
+    .worker-card.failed{border-color:var(--danger)}
+    .state-pill{margin-left:auto; flex:none; padding:1px 7px; border-radius:5px; font-size:9px; font-weight:500; background:var(--surface-hover); color:var(--text-dim)}
+    .state-pill.succeeded,.state-pill.completed{color:var(--accent); background:var(--result-bg)}
+    .state-pill.running,.state-pill.pending{color:var(--warning); background:var(--surface-soft)}
+    .state-pill.failed,.state-pill.fatal_tool_error,.state-pill.timed_out{color:var(--danger); background:var(--error-bg)}
+    .composer-section{padding:0 30px max(15px,env(safe-area-inset-bottom)); flex:none; background:var(--bg); position:relative}
+    .composer{max-width:720px; margin:0 auto; border:1px solid var(--border); box-shadow:0 5px 22px #213d2c06; border-radius:15px; padding:15px 15px 11px; background:var(--surface); transition:border-color .15s,box-shadow .15s}
+    .composer:focus-within{border-color:var(--accent-dim); box-shadow:0 0 0 3px var(--accent-soft),0 5px 22px #213d2c06}
+    #task{border:0; outline:0; resize:none; width:100%; min-height:50px; max-height:160px; padding:0 3px; line-height:1.8; font-size:13px; background:transparent; display:block}
+    .composer-toolbar{display:flex; align-items:center; justify-content:space-between; gap:10px; margin-top:7px}
+    .composer-mode{display:flex; align-items:center; gap:6px; color:var(--text-dim); font-size:10px; padding:4px 7px; border:1px solid var(--border); border-radius:6px; line-height:1.3}
+    .composer-mode .icon{width:12px; height:12px; color:var(--accent)}
+    .composer-right{display:flex; align-items:center; gap:11px}
+    .keyboard-hint{color:var(--muted); font-size:10px}
+    kbd{font:inherit; border:1px solid var(--border); border-radius:3px; padding:0 3px}
+    .send-btn{background:var(--accent); color:var(--bg); width:34px; height:34px; border-radius:9px; display:flex; align-items:center; justify-content:center; transition:background .15s}
+    .send-btn:hover{background:var(--accent-hover)} .send-btn .icon{width:18px; height:18px; stroke-width:2}
+    #btn-stop{background:var(--error-bg); color:var(--danger); border:1px solid color-mix(in srgb,var(--danger) 20%,transparent)}
+    .composer-note{max-width:720px; margin:9px auto 0; color:var(--muted); font-size:9px; text-align:center; letter-spacing:.1px; min-height:15px}
+    #stats{font-variant-numeric:tabular-nums; display:flex; justify-content:center; gap:9px} .run-result-status{color:var(--text-dim)}
+    .scroll-latest{position:absolute; bottom:175px; right:30px; border:1px solid var(--border); box-shadow:var(--shadow); background:var(--surface); color:var(--text-dim); border-radius:100px; display:flex; align-items:center; gap:6px; padding:7px 12px; font-size:11px; z-index:5}
+    .scroll-latest .icon{width:13px; height:13px}
+    .inspector{border-left:1px solid var(--border); background:var(--sidebar); padding:25px 20px; overflow-y:auto; min-width:0}
+    .inspector-head{display:flex; align-items:center; justify-content:space-between; margin-bottom:22px}
+    .inspector-head h2{font-size:12px; font-weight:600; display:flex; align-items:center; gap:7px}
+    .inspector-head h2 .icon{width:15px; height:15px; color:var(--muted)}
+    .inspector-head .icon-btn{width:24px; height:24px} .inspector-head .icon-btn .icon{width:13px; height:13px}
+    .inspector-section-label{font-size:10px; color:var(--muted); letter-spacing:.5px; display:flex; align-items:center; gap:7px; margin-bottom:11px}
+    .inspector-section-label .icon{width:12px; height:12px}
+    .run-status-card{padding:15px; background:var(--surface); border:1px solid var(--border); border-radius:10px; margin-bottom:13px}
+    .run-status-label{font-size:10px; color:var(--muted); margin-bottom:6px}
+    #metric-status{font-size:13px; font-weight:600; color:var(--accent); overflow-wrap:anywhere}
+    #metric-status[data-state="error"]{color:var(--danger)}
+    #metric-status[data-state="waiting"]{color:var(--warning)}
+    #metric-status[data-state="stopped"],#metric-status[data-state="idle"]{color:var(--text-dim)}
+    .metrics-grid{display:grid; grid-template-columns:1fr 1fr; gap:9px; margin-bottom:27px}
+    .metric{background:var(--surface); padding:12px; border:1px solid var(--border); border-radius:9px; min-width:0}
+    .metric:last-child{grid-column:1/-1; display:flex; align-items:center; justify-content:space-between; padding:11px 13px}
+    .metric-label{font-size:10px; color:var(--muted); margin-bottom:4px; display:flex; align-items:center; gap:5px}
+    .metric-label .icon{width:11px; height:11px}
+    .metric-value{font-size:22px; font-weight:500; letter-spacing:-.7px; line-height:1.5; font-variant-numeric:tabular-nums}
+    .metric:last-child .metric-value{font-size:12px; letter-spacing:0} .metric:last-child .metric-label{margin:0}
+    .activity-list{display:flex; flex-direction:column; gap:0; font-size:11px; min-width:0; list-style:none; padding:0; margin:0}
+    .activity-empty{border:1px dashed var(--border); border-radius:10px; padding:26px 17px; text-align:center; color:var(--muted)}
+    .activity-empty>.icon{width:24px; height:24px; color:var(--accent-dim); margin-bottom:9px}
+    .activity-empty p{font-size:11px; color:var(--text-dim); margin-bottom:5px}
+    .activity-empty span{font-size:10px; display:block; line-height:1.9}
+    .activity-item{border-left:1px solid var(--worker-line); position:relative; padding:0 0 18px 14px; margin-left:4px; overflow-wrap:anywhere; color:var(--text-dim)}
+    .activity-item::before{content:""; position:absolute; left:-4px; top:6px; width:7px; height:7px; border-radius:50%; background:var(--accent-dim); border:2px solid var(--sidebar)}
+    .activity-item:last-child{border-color:transparent}
+    .activity-item strong,.activity-title{display:block; font-size:11px; font-weight:500; color:var(--text)}
+    .activity-item small,.activity-time,.activity-detail{font-size:10px; color:var(--muted)}
+    .activity-text{display:block; font-size:11px; color:var(--text-dim)} .activity-time{display:block; font-variant-numeric:tabular-nums}
+    .sidebar-empty{color:var(--muted); padding:12px 8px; font-size:11px}
+    .inspector-footnote{font-size:10px; line-height:1.9; color:var(--muted); padding-top:21px; margin-top:22px; border-top:1px solid var(--border)}
+    .sidebar-backdrop{display:none}
+    .toast{position:fixed; bottom:24px; left:50%; transform:translateX(-50%); z-index:60; padding:10px 18px; border:1px solid var(--border); border-radius:10px; background:var(--surface); color:var(--text); box-shadow:var(--shadow); font-size:12px; max-width:calc(100vw - 32px)}
+    .sr-only{position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0}
+    @keyframes appear{from{opacity:0; transform:translateY(3px)}to{opacity:1; transform:none}}
+    @keyframes blink{50%{opacity:.25}}
+    @media(min-width:1600px){.sidebar{width:268px}.workspace-grid{grid-template-columns:minmax(0,1fr) 316px}.welcome{max-width:830px}}
+    @media(max-width:1250px){.sidebar{width:226px; padding-left:14px; padding-right:14px}.workspace-grid{grid-template-columns:minmax(0,1fr) 250px}.inspector{padding:23px 16px}.welcome{padding:26px 30px}.welcome h2{font-size:28px}.prompt-card{padding:14px 12px}.topbar{padding:0 28px}}
+    @media(max-width:1100px){.workspace-grid{grid-template-columns:minmax(0,1fr)}.inspector{position:absolute; width:290px; top:0; right:0; bottom:0; z-index:15; box-shadow:-10px 0 30px #10231a0d}.welcome{max-width:740px}}
+    @media(max-width:820px){
+      .sidebar{position:fixed; inset:0 auto 0 0; width:280px; max-width:84vw; transform:translateX(-100%); transition:transform .18s ease; padding:28px 20px 18px; box-shadow:var(--shadow)}
+      .sidebar.open{transform:translateX(0)} .sidebar-backdrop.open{display:block; position:fixed; inset:0; background:#101f1855; backdrop-filter:blur(2px); z-index:25}
+      #sidebar-toggle{display:inline-flex} .topbar{height:72px; padding:0 22px; gap:10px}.welcome{padding:25px 36px 35px}.welcome h2{font-size:30px}.welcome-intro{max-width:440px}
+      .trace{padding:25px 30px}.composer-section{padding-left:26px; padding-right:26px}
+    }
+    @media(max-width:540px){
+      .topbar{height:66px; padding:0 13px; gap:8px}.breadcrumb{font-size:9px}#conversation-title{font-size:13px}.topbar-actions{gap:2px}.action-divider{margin:0 3px}.details-btn{width:32px; height:32px; justify-content:center; padding:0}.details-btn span{display:none}.icon-btn{width:30px; height:30px}
+      .welcome{padding:22px 23px; justify-content:flex-start}.welcome-emblem{width:40px; height:40px; border-radius:12px; margin-bottom:19px; margin-top:10px}.welcome-emblem .icon{width:23px; height:23px}.eyebrow{font-size:9px; margin-bottom:8px}.welcome h2{font-size:26px; margin-bottom:10px}.welcome-intro{font-size:12px}.examples-caption{margin-top:23px}.quick-tasks{gap:8px}.prompt-card{padding:12px 11px}.prompt-top{font-size:11px; gap:6px}.prompt-card p{padding-left:0; font-size:10px}.prompt-arrow{display:none}
+      .composer-section{padding:0 14px max(10px,env(safe-area-inset-bottom))}.composer{border-radius:12px; padding:12px 12px 9px}#task{font-size:13px; min-height:43px}.keyboard-hint{display:none}.composer-note{font-size:8px; margin-top:7px}.trace{padding:21px 21px; gap:16px}.event.user-msg{max-width:94%}.run-events{padding:9px}.event{font-size:13px}.scroll-latest{right:20px; bottom:156px}.inspector{width:min(300px,100%)}
+    }
+    @media(max-height:700px) and (min-width:541px){.welcome{justify-content:flex-start; padding-top:24px}.welcome-emblem{margin-bottom:16px}.welcome h2{font-size:26px}.examples-caption{margin-top:22px}.prompt-card{padding:12px 14px}.welcome-intro{font-size:12px}.topbar{height:70px}}
+    @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important; transition:none!important; scroll-behavior:auto!important}}
+  </style>
 </head>
 <body>
-<header>
-  <button class="icon-btn" onclick="toggleSidebar()" title="对话列表">☰</button>
-  <h1>🤖 Agent Playground</h1>
-  <span class="badge" id="model-badge">--</span>
-  <span id="status">● 检测中…</span>
-</header>
-<div class="layout">
-  <aside class="sidebar" id="sidebar">
-    <button class="new-conv-btn" onclick="newConversation()">＋ 新对话</button>
-    <div class="sidebar-hint">对话场景 · 标题为自动生成的对话总结</div>
-    <div class="conv-list" id="conv-list"></div>
-  </aside>
-  <div class="sidebar-backdrop" id="sidebar-backdrop" onclick="toggleSidebar(false)"></div>
-  <main>
-    <div class="quick-tasks">
-      <button onclick="run('What is 23 times 17?')">23 × 17</button>
-      <button onclick="run('Search for the capital of France')">法国首都</button>
-      <button onclick="run('What is today\'s date?')">今天日期</button>
-      <button onclick="run('Calculate (12 + 8) * 5 then subtract 30')">(12+8)×5 再减30</button>
-      <button onclick="run('What is the speed of light?')">光速</button>
-      <button onclick="run('Who created Python?')">Python 之父</button>
-      <button onclick="run('Research Python and JavaScript, then compare their strengths')">多角色对比</button>
-    </div>
-    <div class="trace" id="trace"></div>
-    <div class="stats" id="stats"><span></span><span></span></div>
-    <div class="input-area">
-      <textarea id="task" rows="1" placeholder="输入任务，回车发送… （同一个对话内会记住上下文）" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();run()}"></textarea>
-      <button id="btn-run" onclick="run()">▶ 运行</button>
-      <button id="btn-stop" class="stop" onclick="stop()">■ 停止</button>
-    </div>
-  </main>
-</div>
-
-<script>
-const API = window.location.protocol === 'http:' || window.location.protocol === 'https:'
-  ? window.location.origin
-  : 'http://127.0.0.1:8000';
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></symbol>
+    <symbol id="i-up-right" viewBox="0 0 24 24"><path d="M7 17 17 7M7 7h10v10"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14m-6-6 6 6 6-6"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M15 4v16"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.7 13A9 9 0 0 1 11 3.3 9 9 0 1 0 20.7 13Z"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-4-4 4 4 4-4M4 16v4h16v-4"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.2 6.2A8 8 0 0 1 20 12M4 12a8 8 0 0 0 13.8 5.8"/></symbol>
+    <symbol id="i-cube" viewBox="0 0 24 24"><path d="m12 3 9 5v8l-9 5-9-5V8Zm0 10 9-5M12 13 3 8m9 5v8M7.5 5.5l9 5"/></symbol>
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="m10 4 2.5 6.5L19 13l-6.5 2.5L10 22l-2.5-6.5L1 13l6.5-2.5L10 4ZM19 1v6M16 4h6"/></symbol>
+    <symbol id="i-calc" viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 7h8M8 11h1m6 0h1m-8 4h1m6 0h1m-8 3h1m6 0h1"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18M7 14h3m4 0h3m-10 3h3"/></symbol>
+    <symbol id="i-route" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2"/><circle cx="18" cy="19" r="2"/><path d="M8 5h8a4 4 0 0 1 0 8H8a3 3 0 0 0 0 6h8"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></symbol>
+    <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M2 12h4l3-8 6 16 3-8h4"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 10 5-10 5L2 8Zm-9 9 9 5 9-5M3 16l9 5 9-5"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" stroke="none"/></symbol>
+  </svg>
+  <div class="app">
+    <aside class="sidebar" id="sidebar" aria-label="会话导航">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true"><svg viewBox="0 0 36 40" fill="none"><path d="m18 2 15 9v18L18 38 3 29V11L18 2Z" stroke="currentColor" stroke-width="1.7"/><path d="m18 10 8 5v10l-8 5-8-5V15l8-5Z" fill="currentColor" opacity=".15"/><path d="m10 15 8 5 8-5m-8 5v10M3 11l7 4m16 0 7-4M3 29l7-4m16 0 7 4M18 2v8" stroke="currentColor" stroke-width="1.5"/></svg></div>
+        <div><div class="brand-name">Agent Playground</div><div class="brand-sub">Your agent workspace</div></div>
+      </div>
+      <button class="new-conv-btn" onclick="newConversation()"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>新建对话</button>
+      <label class="search-box"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input id="conversation-search" type="search" placeholder="搜索对话…" aria-label="搜索对话" autocomplete="off"></label>
+      <section class="history-section" aria-label="历史对话">
+        <div class="section-caption"><span>最近对话</span><span class="count" id="conv-count">0</span></div>
+        <nav class="conv-list" id="conv-list" aria-label="对话列表"></nav>
+      </section>
+      <div class="connection-card">
+        <div class="connection-head"><span id="status" role="status">正在连接服务…</span><button class="icon-btn" onclick="checkHealth()" aria-label="重新检查连接" title="重新检查连接"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button></div>
+        <div class="connection-model"><svg class="icon" aria-hidden="true"><use href="#i-cube"/></svg><span id="model-badge">等待模型信息</span></div>
+        <div class="connection-caption"><span id="tool-count">—</span> 个可用工具</div>
+      </div>
+      <div class="sidebar-footer"><span><i class="footer-dot"></i>Built from scratch</span><span>HARNESS</span></div>
+    </aside>
+    <div class="sidebar-backdrop" id="sidebar-backdrop" onclick="toggleSidebar(false)" aria-hidden="true"></div>
+    <main class="main">
+      <header class="topbar">
+        <button class="icon-btn" id="sidebar-toggle" onclick="toggleSidebar()" aria-label="打开会话列表" aria-controls="sidebar" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg></button>
+        <div class="conversation-heading"><div class="breadcrumb">工作空间<svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg>对话</div><h1 id="conversation-title">新对话</h1><p id="conversation-subtitle">随时开始一个新任务</p></div>
+        <div class="topbar-actions">
+          <button class="icon-btn" onclick="exportConversation()" title="导出对话" aria-label="导出对话"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg></button>
+          <button class="icon-btn" id="theme-toggle" onclick="toggleTheme()" title="切换明暗主题" aria-label="切换明暗主题"><svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg></button>
+          <span class="action-divider" aria-hidden="true"></span>
+          <button class="details-btn" id="inspector-toggle" onclick="toggleInspector()" aria-controls="inspector" aria-pressed="true" title="切换执行详情"><svg class="icon" aria-hidden="true"><use href="#i-panel"/></svg><span>执行详情</span></button>
+        </div>
+      </header>
+      <div class="workspace-grid">
+        <section class="conversation-view" aria-label="对话工作区">
+          <div class="welcome" id="welcome">
+            <div class="welcome-emblem" aria-hidden="true"><svg class="icon"><use href="#i-spark"/></svg></div>
+            <div class="eyebrow">REASON. ACT. OBSERVE.</div>
+            <h2>从一个问题开始。</h2>
+            <p class="welcome-intro">把想法交给 Agent，一起拆解任务、调用工具、找到答案。<br>每一步执行过程，都有迹可循。</p>
+            <div class="examples-caption">试试这些灵感</div>
+            <div class="quick-tasks">
+              <button class="prompt-card" onclick="fillTask('请计算 23 × 17，并给出计算结果。')"><div class="prompt-top"><svg class="icon" aria-hidden="true"><use href="#i-calc"/></svg>快速计算<svg class="icon prompt-arrow" aria-hidden="true"><use href="#i-up-right"/></svg></div><p>帮我算一下 23 × 17</p></button>
+              <button class="prompt-card" onclick="fillTask('请使用可用工具查询今天的日期。')"><div class="prompt-top"><svg class="icon" aria-hidden="true"><use href="#i-calendar"/></svg>获取实时信息<svg class="icon prompt-arrow" aria-hidden="true"><use href="#i-up-right"/></svg></div><p>今天是几月几日？</p></button>
+              <button class="prompt-card" onclick="fillTask('先计算 (12 + 8) × 5，再减去 30，解释每一步的结果。')"><div class="prompt-top"><svg class="icon" aria-hidden="true"><use href="#i-route"/></svg>拆解多步任务<svg class="icon prompt-arrow" aria-hidden="true"><use href="#i-up-right"/></svg></div><p>分步计算 (12 + 8) × 5 − 30</p></button>
+              <button class="prompt-card" onclick="fillTask('请用表格比较 Python 和 JavaScript 的主要用途，并各给一个简单的代码示例。')"><div class="prompt-top"><svg class="icon" aria-hidden="true"><use href="#i-code"/></svg>探索与比较<svg class="icon prompt-arrow" aria-hidden="true"><use href="#i-up-right"/></svg></div><p>Python 和 JavaScript 有何不同？</p></button>
+            </div>
+          </div>
+          <div class="trace" id="trace" role="log" aria-label="对话与执行过程" aria-live="off" tabindex="0"></div>
+          <button class="scroll-latest" id="scroll-latest" hidden><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg>回到最新消息</button>
+          <div class="composer-section">
+            <div class="composer">
+              <label class="sr-only" for="task">输入任务</label>
+              <textarea id="task" placeholder="有什么想一起解决的？" rows="2" maxlength="32000" spellcheck="false"></textarea>
+              <div class="composer-toolbar">
+                <span class="composer-mode"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg>Agent 模式</span>
+                <div class="composer-right"><span class="keyboard-hint"><kbd>Enter</kbd> 发送 · <kbd>Shift ↵</kbd> 换行</span><button class="send-btn" id="btn-run" onclick="run()" aria-label="发送任务" title="发送任务"><svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button><button class="send-btn" id="btn-stop" onclick="stop()" aria-label="停止接收" title="停止接收" hidden><svg class="icon" aria-hidden="true"><use href="#i-stop"/></svg></button></div>
+              </div>
+            </div>
+            <div class="composer-note"><span id="stats">回答由 AI 生成，请核实重要信息。</span></div>
+          </div>
+        </section>
+        <aside class="inspector" id="inspector" aria-label="执行详情">
+          <div class="inspector-head"><h2><svg class="icon" aria-hidden="true"><use href="#i-pulse"/></svg>执行详情</h2><button class="icon-btn" onclick="toggleInspector(false)" aria-label="关闭执行详情" title="关闭执行详情"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+          <div class="inspector-section-label">本次运行</div>
+          <div class="run-status-card"><div class="run-status-label">当前状态</div><div id="metric-status" role="status">等待开始</div></div>
+          <div class="metrics-grid">
+            <div class="metric"><div class="metric-label">执行步数</div><div class="metric-value" id="metric-steps">—</div></div>
+            <div class="metric"><div class="metric-label">Tokens</div><div class="metric-value" id="metric-tokens">—</div></div>
+            <div class="metric"><div class="metric-label"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg>运行耗时</div><div class="metric-value" id="metric-duration">—</div></div>
+          </div>
+          <div class="inspector-section-label"><svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg>活动轨迹</div>
+          <div class="activity-list" id="activity-list"><div class="activity-empty"><svg class="icon" aria-hidden="true"><use href="#i-route"/></svg><p>准备就绪，等待你的任务</p><span>工具调用与子任务进展<br>将在这里实时展示</span></div></div>
+          <p class="inspector-footnote">了解答案如何产生。<br>展开对话中的执行过程，可查看工具输入、返回结果与子任务详情。</p>
+        </aside>
+      </div>
+    </main>
+  </div>
+  <div class="toast" id="toast" role="status" hidden></div>
+  <script>
+const API = /^https?:$/.test(window.location.protocol) ? window.location.origin : 'http://127.0.0.1:8000';
 const CONV_STORAGE_KEY = 'playground.conversations';
-
-let abortCtrl = null;
-let stepCount = 0;
-let pendingSpawnArgs = [];
-let subagentCards = new Map();
-let runSummary = null;
-let turnSeq = 0;
-
-// -- conversations: client-side list of {id, title, updatedAt} ------------
-// The server only stores messages per conversation_id (no "list all
-// conversations" endpoint — see SessionMemoryStore) — this list of known
-// ids, and the display title cached for each, lives in localStorage.
+const THEME_STORAGE_KEY = 'playground.theme';
 let conversations = [];
 let currentConversationId = null;
+let activeRun = null;
+let historyEpoch = 0;
+let historyController = null;
+let healthEpoch = 0;
+let turnSeq = 0;
+let visibleMessages = [];
+let followOutput = true;
+let toastTimer = null;
+let eventsBound = false;
 
-function loadConversations() {
+function $(id) { return document.getElementById(id); }
+function text(value) { return value == null ? '' : String(value); }
+function h(value) { const el = document.createElement('span'); el.textContent = text(value); return el.innerHTML; }
+function escapeMarkup(value) {
+  return text(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+}
+function safeLink(value) {
   try {
-    const raw = JSON.parse(localStorage.getItem(CONV_STORAGE_KEY));
-    return Array.isArray(raw) ? raw : [];
-  } catch (e) { return []; }
+    if (!/^https?:\/\//i.test(value) || /[\s<>\\]/.test(value)) return null;
+    const url = new URL(value);
+    return ['http:', 'https:'].includes(url.protocol) && url.hostname ? url.href : null;
+  } catch (_) { return null; }
 }
-
-function saveConversations() {
-  try { localStorage.setItem(CONV_STORAGE_KEY, JSON.stringify(conversations)); } catch (e) { /* best-effort */ }
-}
-
-function genConversationId() {
-  if (window.crypto && crypto.randomUUID) return crypto.randomUUID().replace(/-/g, '').slice(0, 12);
-  let out = '';
-  for (let i = 0; i < 12; i++) out += Math.floor(Math.random() * 16).toString(16);
-  return out;
-}
-
-function renderSidebar() {
-  const list = document.getElementById('conv-list');
-  list.innerHTML = '';
-  const sorted = [...conversations].sort((a, b) => b.updatedAt - a.updatedAt);
-  for (const conv of sorted) {
-    const item = document.createElement('div');
-    item.className = 'conv-item' + (conv.id === currentConversationId ? ' active' : '');
-    item.innerHTML = `
-      <div class="conv-title">${h(conv.title || '新对话')}</div>
-      <div class="conv-time">${new Date(conv.updatedAt).toLocaleString()}</div>`;
-    item.onclick = () => selectConversation(conv.id);
-    list.appendChild(item);
-  }
-}
-
-function newConversation() {
-  if (abortCtrl) stop();
-  const conv = { id: genConversationId(), title: '新对话', updatedAt: Date.now() };
-  conversations.push(conv);
-  saveConversations();
-  currentConversationId = conv.id;
-  document.getElementById('trace').innerHTML = '';
-  document.getElementById('stats').innerHTML = '<span></span><span></span>';
-  renderSidebar();
-  closeSidebarOnMobile();
-}
-
-async function selectConversation(id) {
-  if (id === currentConversationId) { closeSidebarOnMobile(); return; }
-  if (abortCtrl) stop();
-  currentConversationId = id;
-  renderSidebar();
-  const trace = document.getElementById('trace');
-  document.getElementById('stats').innerHTML = '<span></span><span></span>';
-  trace.innerHTML = '';
-  try {
-    const r = await fetch(`${API}/api/conversations/${encodeURIComponent(id)}`);
-    const data = await r.json();
-    for (const m of data.messages || []) {
-      if (m.role === 'user') addEvent('user-msg', `<span class="label">🙋 你</span>${h(m.content)}`);
-      else if (m.role === 'assistant') addEvent('answer', `<span class="label">✅ 回答</span>${h(m.content)}`);
+function renderInlineMarkdown(value, depth = 0) {
+  const source = text(value);
+  if (depth > 4) return escapeMarkup(source);
+  let output = '';
+  let index = 0;
+  while (index < source.length) {
+    const rest = source.slice(index);
+    if (source[index] === '\\' && /[\\`*_[\]{}()#+.!|>-]/.test(source[index + 1] || '')) {
+      output += escapeMarkup(source[index + 1]); index += 2; continue;
     }
-  } catch (e) {
-    addEvent('error', `<span class="label">❌ 加载历史失败</span>${h(e.message)}`);
-  }
-  closeSidebarOnMobile();
-}
-
-async function fetchTitleIfMissing() {
-  const convo = conversations.find(c => c.id === currentConversationId);
-  if (!convo || (convo.title && convo.title !== '新对话')) return;
-  try {
-    const r = await fetch(`${API}/api/conversations/${encodeURIComponent(currentConversationId)}/title`);
-    if (!r.ok) return;
-    const data = await r.json();
-    if (data.title) {
-      convo.title = data.title;
-      saveConversations();
-      renderSidebar();
+    const ticks = rest.match(/^`+/);
+    if (ticks) {
+      const end = source.indexOf(ticks[0], index + ticks[0].length);
+      if (end >= 0) {
+        output += `<code>${escapeMarkup(source.slice(index + ticks[0].length, end))}</code>`;
+        index = end + ticks[0].length; continue;
+      }
+      output += escapeMarkup(ticks[0]);
+      index += ticks[0].length;
+      continue;
     }
-  } catch (e) { /* best-effort — the placeholder title is a fine fallback */ }
-}
-
-function toggleSidebar(force) {
-  const sb = document.getElementById('sidebar');
-  const bd = document.getElementById('sidebar-backdrop');
-  const open = typeof force === 'boolean' ? force : !sb.classList.contains('open');
-  sb.classList.toggle('open', open);
-  bd.classList.toggle('open', open);
-}
-
-function closeSidebarOnMobile() {
-  if (window.innerWidth <= 820) toggleSidebar(false);
-}
-
-async function init() {
-  try {
-    const r = await fetch(`${API}/api/health`);
-    const data = await r.json();
-    document.getElementById('model-badge').textContent = data.model || 'mock';
-    document.getElementById('status').textContent = '● 就绪';
-    document.getElementById('status').className = 'ok';
-  } catch (e) {
-    document.getElementById('status').textContent = '● 请先启动: uvicorn app.server:app';
-    document.getElementById('status').className = '';
-  }
-
-  conversations = loadConversations();
-  if (conversations.length === 0) {
-    conversations.push({ id: genConversationId(), title: '新对话', updatedAt: Date.now() });
-    saveConversations();
-  }
-  const mostRecent = [...conversations].sort((a, b) => b.updatedAt - a.updatedAt)[0];
-  renderSidebar();
-  await selectConversation(mostRecent.id);
-}
-
-function run(task) {
-  const t = task || document.getElementById('task').value.trim();
-  if (!t) return;
-  document.getElementById('task').value = '';
-  if (!currentConversationId) newConversation();
-  addEvent('user-msg', `<span class="label">🙋 你</span>${h(t)}`);
-  document.getElementById('stats').innerHTML = '<span></span><span></span>';
-  stepCount = 0;
-  turnSeq += 1;
-  pendingSpawnArgs = [];
-  subagentCards = new Map();
-  runSummary = null;
-  startStream(t);
-}
-
-function stop() {
-  if (abortCtrl) { abortCtrl.abort(); abortCtrl = null; }
-  setRunning(false);
-}
-
-function setRunning(running) {
-  document.getElementById('btn-run').style.display = running ? 'none' : '';
-  document.getElementById('btn-stop').style.display = running ? '' : 'none';
-  document.getElementById('status').textContent = running ? '● 运行中…' : '● 就绪';
-}
-
-function addEvent(type, innerHTML) {
-  const el = document.createElement('div');
-  el.className = 'event ' + type;
-  el.innerHTML = innerHTML;
-  document.getElementById('trace').appendChild(el);
-  el.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  return el;
-}
-
-async function startStream(task) {
-  abortCtrl = new AbortController();
-  setRunning(true);
-  const startTime = Date.now();
-
-  try {
-    const url = `${API}/api/stream?task=${encodeURIComponent(task)}&conversation_id=${encodeURIComponent(currentConversationId)}`;
-    const resp = await fetch(url, { signal: abortCtrl.signal });
-    const reader = resp.body.getReader();
-    const decoder = new TextDecoder();
-    let buf = '';
-    let currentEvent = null;
-    let streamingEl = null;
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buf += decoder.decode(value, { stream: true });
-      const lines = buf.split('\n');
-      buf = lines.pop();
-      for (const line of lines) {
-        if (line.startsWith('event: ')) {
-          currentEvent = line.slice(7).trim();
-        } else if (line.startsWith('data: ') && currentEvent) {
-          let data;
-          try { data = JSON.parse(line.slice(6)); } catch (e) { continue; }
-
-          switch (currentEvent) {
-            case 'start':
-              addEvent('think', `<span class="label">📝 Leader 任务 · ${h(data.root_run_id || '')}</span>${h(data.task)}`);
-              break;
-            case 'think_start':
-              stepCount = data.step + 1;
-              streamingEl = null;
-              break;
-            case 'text':
-              if (!streamingEl) {
-                streamingEl = addEvent('think',
-                  `<span class="label thinking">💭 思考中…</span><span class="streaming"></span>`);
-              }
-              streamingEl.querySelector('.streaming').textContent += data.token;
-              break;
-            case 'tool_call':
-              streamingEl = null;
-              if (data.tool.name === 'spawn_subagent') pendingSpawnArgs.push(data.tool.arguments || {});
-              addEvent('tool-call',
-                `<span class="label">🔧 工具调用</span>
-                 <span class="tool-name">${h(data.tool.name)}</span>
-                 <span class="tool-args">${h(JSON.stringify(data.tool.arguments))}</span>`);
-              break;
-            case 'act_start':
-              break;
-            case 'tool_result':
-              addEvent('tool-result',
-                `<span class="label">📋 结果 · ${h(data.tool)}</span>${h(data.result)}`);
-              handleDelegationResult(data.tool, data.result);
-              break;
-            case 'answer':
-              streamingEl = null;
-              addEvent('answer', `<span class="label">✅ 最终答案</span>${h(data.text)}`);
-              break;
-            case 'reflection':
-              // Tool call just failed -- the model was forced to respond
-              // with no tools offered, so its already-streamed "💭 思考中…"
-              // bubble for this step is that reasoning. Relabel it in place
-              // instead of duplicating the text into a new bubble.
-              if (streamingEl) {
-                const label = streamingEl.querySelector('.label');
-                if (label) { label.textContent = '🔄 失败后重新思考'; label.classList.remove('thinking'); }
-                streamingEl.classList.remove('think');
-                streamingEl.classList.add('reflection');
-              }
-              streamingEl = null;
-              break;
-            case 'error':
-              addEvent('error', `<span class="label">❌ 错误</span>${h(data.message || '')}`);
-              break;
-            case 'done':
-              runSummary = data;
-              for (const worker of data.subagents || []) upsertSubagent(worker);
-              break;
-          }
-        }
+    const strong = rest.startsWith('**') ? '**' : rest.startsWith('__') ? '__' : '';
+    if (strong) {
+      const end = source.indexOf(strong, index + 2);
+      if (end > index + 2) {
+        output += `<strong>${renderInlineMarkdown(source.slice(index + 2, end), depth + 1)}</strong>`;
+        index = end + 2; continue;
       }
     }
-
-    const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
-    const root = runSummary?.root_run_id ? `Root ${h(runSummary.root_run_id)} · ` : '';
-    const workerCount = runSummary?.subagents?.length || subagentCards.size;
-    document.getElementById('stats').innerHTML =
-      `<span>${root}${stepCount} 步 · ${elapsed}s</span>
-       <span>${workerCount ? `${workerCount} 个 Subagent · ` : ''}<a href="#" onclick="document.getElementById('trace').scrollTop=0;return false">↑ 回到顶部</a></span>`;
-
-    const convo = conversations.find(c => c.id === currentConversationId);
-    if (convo) {
-      convo.updatedAt = Date.now();
-      saveConversations();
-      renderSidebar();
+    const link = rest.match(/^\[([^\[\]\n]+)\]\(([^\s()\[\]]+)\)/);
+    if (link) {
+      const href = safeLink(link[2]);
+      output += href ? `<a href="${escapeMarkup(href)}" target="_blank" rel="noopener noreferrer">${renderInlineMarkdown(link[1], depth + 1)}</a>` : escapeMarkup(link[0]);
+      index += link[0].length; continue;
     }
-    fetchTitleIfMissing();
+    output += source[index] === '\n' ? '<br>' : escapeMarkup(source[index]);
+    index++;
+  }
+  return output;
+}
+function tableCells(line) {
+  let source = line.trim();
+  if (source.startsWith('|')) source = source.slice(1);
+  if (source.endsWith('|')) source = source.slice(0, -1);
+  return source.split(/(?<!\\)\|/).map(cell => cell.trim().replace(/\\\|/g, '|'));
+}
+function tableSeparator(line) {
+  const cells = tableCells(line || '');
+  return cells.length > 1 && cells.every(cell => /^:?-{3,}:?$/.test(cell));
+}
+// This small renderer emits only known tags. User/model HTML is escaped at
+// every text boundary; code and link destinations never become raw markup.
+function renderMarkdown(value) {
+  const lines = text(value).replace(/\r\n?/g, '\n').split('\n');
+  const blocks = [];
+  let index = 0;
+  const listItem = line => line.match(/^\s{0,3}([-+*]|\d+[.)])\s+(.+)$/);
+  const blockStart = position => /^\s*$/.test(lines[position]) || /^\s{0,3}(#{1,6}\s|`{3,}|~{3,}|>\s?)/.test(lines[position]) || listItem(lines[position]) || (lines[position].includes('|') && tableSeparator(lines[position + 1]));
+  while (index < lines.length) {
+    const line = lines[index];
+    if (!line.trim()) { index++; continue; }
+    const fence = line.match(/^\s{0,3}(`{3,}|~{3,})\s*([^\s]*)?.*$/);
+    if (fence) {
+      const code = [];
+      const marker = fence[1][0];
+      const minimum = fence[1].length;
+      index++;
+      while (index < lines.length) {
+        const closing = lines[index].trim();
+        if (closing.length >= minimum && [...closing].every(char => char === marker)) { index++; break; }
+        code.push(lines[index++]);
+      }
+      const language = (fence[2] || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
+      blocks.push(`<pre><code${language ? ` class="language-${language}"` : ''}>${escapeMarkup(code.join('\n'))}</code></pre>`);
+      continue;
+    }
+    const heading = line.match(/^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/);
+    if (heading) { blocks.push(`<h${heading[1].length}>${renderInlineMarkdown(heading[2])}</h${heading[1].length}>`); index++; continue; }
+    if (line.includes('|') && tableSeparator(lines[index + 1])) {
+      const headers = tableCells(line);
+      index += 2;
+      const rows = [];
+      while (index < lines.length && lines[index].trim() && lines[index].includes('|')) {
+        const cells = tableCells(lines[index++]);
+        rows.push(`<tr>${headers.map((_, column) => `<td>${renderInlineMarkdown(cells[column] || '')}</td>`).join('')}</tr>`);
+      }
+      blocks.push(`<div class="table-wrap"><table><thead><tr>${headers.map(cell => `<th scope="col">${renderInlineMarkdown(cell)}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`);
+      continue;
+    }
+    const item = listItem(line);
+    if (item) {
+      const ordered = /^\d/.test(item[1]);
+      const tag = ordered ? 'ol' : 'ul';
+      const start = ordered ? Number.parseInt(item[1], 10) : 1;
+      const items = [];
+      while (index < lines.length) {
+        const next = listItem(lines[index]);
+        if (!next || /^\d/.test(next[1]) !== ordered) break;
+        items.push(`<li>${renderInlineMarkdown(next[2])}</li>`); index++;
+      }
+      blocks.push(`<${tag}${ordered && start !== 1 ? ` start="${number(start)}"` : ''}>${items.join('')}</${tag}>`);
+      continue;
+    }
+    if (/^\s{0,3}>/.test(line)) {
+      const quote = [];
+      while (index < lines.length && /^\s{0,3}>/.test(lines[index])) quote.push(lines[index++].replace(/^\s{0,3}>\s?/, ''));
+      blocks.push(`<blockquote>${renderInlineMarkdown(quote.join('\n'))}</blockquote>`);
+      continue;
+    }
+    const paragraph = [line];
+    index++;
+    while (index < lines.length && !blockStart(index)) paragraph.push(lines[index++]);
+    blocks.push(`<p>${renderInlineMarkdown(paragraph.join('\n'))}</p>`);
+  }
+  return blocks.join('\n');
+}
+function node(tag, className, content) {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  if (content !== undefined) el.textContent = text(content);
+  return el;
+}
+function setText(id, value) { if ($(id)) $(id).textContent = text(value); }
+function number(value) { return Number.isFinite(Number(value)) ? Math.max(0, Number(value)) : 0; }
 
-  } catch (e) {
-    if (e.name !== 'AbortError') {
-      addEvent('error', `<span class="label">❌ 连接错误</span>${h(e.message)}`);
+function normalizeConversations(value) {
+  if (!Array.isArray(value)) return [];
+  const byId = new Map();
+  for (const item of value) {
+    if (!item || typeof item !== 'object' || typeof item.id !== 'string' || !item.id.trim() || item.id.length > 200) continue;
+    const normalized = {
+      id: item.id,
+      title: typeof item.title === 'string' && item.title.trim() ? item.title : '新对话',
+      updatedAt: typeof item.updatedAt === 'number' && Number.isFinite(item.updatedAt) ? item.updatedAt : 0,
+    };
+    const previous = byId.get(normalized.id);
+    if (!previous || normalized.updatedAt >= previous.updatedAt) byId.set(normalized.id, normalized);
+  }
+  return [...byId.values()];
+}
+function loadConversations() {
+  try { return normalizeConversations(JSON.parse(localStorage.getItem(CONV_STORAGE_KEY))); }
+  catch (_) { return []; }
+}
+function saveConversations() {
+  try { localStorage.setItem(CONV_STORAGE_KEY, JSON.stringify(conversations)); }
+  catch (_) { /* Browsers can refuse storage; the current session still works. */ }
+}
+function genConversationId() {
+  if (window.crypto && window.crypto.randomUUID) return window.crypto.randomUUID().replace(/-/g, '').slice(0, 12);
+  return Array.from({ length: 12 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
+}
+function currentConversation() { return conversations.find(item => item.id === currentConversationId); }
+function titleForTask(task) { return task.replace(/\s+/g, ' ').trim().slice(0, 44) || '新对话'; }
+function refreshConversationHeading() {
+  setText('conversation-title', currentConversation()?.title || '新对话');
+  setText('conversation-subtitle', visibleMessages.length ? '对话上下文会在后续任务中保留' : '从一个问题，开始一次探索');
+  if ($('welcome')) $('welcome').hidden = visibleMessages.length > 0;
+  if ($('trace')) $('trace').hidden = visibleMessages.length === 0;
+}
+function renderSidebar() {
+  const list = $('conv-list');
+  if (!list) return;
+  list.replaceChildren();
+  const query = ($('conversation-search')?.value || '').trim().toLowerCase();
+  const sorted = [...conversations].sort((a, b) => b.updatedAt - a.updatedAt);
+  const shown = sorted.filter(conv => conv.title.toLowerCase().includes(query));
+  setText('conv-count', conversations.length);
+  for (const conv of shown) {
+    const item = node('button', 'conv-item' + (conv.id === currentConversationId ? ' active' : ''));
+    item.type = 'button';
+    item.setAttribute('aria-current', conv.id === currentConversationId ? 'true' : 'false');
+    item.append(node('span', 'conv-title', conv.title), node('span', 'conv-time', conv.updatedAt ? new Date(conv.updatedAt).toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' }) : '历史对话'));
+    item.title = conv.title;
+    item.addEventListener('click', () => selectConversation(conv.id));
+    list.appendChild(item);
+  }
+  if (!shown.length) list.appendChild(node('p', 'sidebar-empty', query ? '没有匹配的对话' : '还没有对话'));
+}
+function invalidateHistory() {
+  historyEpoch += 1;
+  if (historyController) historyController.abort();
+  historyController = null;
+}
+function resetView() {
+  $('trace')?.replaceChildren();
+  visibleMessages = [];
+  followOutput = true;
+  if ($('activity-list')) $('activity-list').replaceChildren(node('div', 'activity-empty', '任务开始后，这里会显示执行进展。'));
+  if ($('stats')) $('stats').replaceChildren(node('span', 'composer-disclaimer', 'AI 的回答可能存在偏差，请核实重要信息。'));
+  setMetrics(null);
+  refreshConversationHeading();
+  refreshScrollButton();
+}
+function newConversation() {
+  stop();
+  invalidateHistory();
+  const conv = { id: genConversationId(), title: '新对话', updatedAt: Date.now() };
+  conversations.push(conv);
+  currentConversationId = conv.id;
+  saveConversations();
+  resetView();
+  renderSidebar();
+  closeSidebarOnMobile();
+  $('task')?.focus();
+}
+async function responseError(response) {
+  let detail = '';
+  try {
+    const body = await response.json();
+    const value = body.detail || body.message || body.error;
+    detail = typeof value === 'string' ? value : value ? JSON.stringify(value) : '';
+  } catch (_) { /* A proxy error page is not JSON. Keep its HTTP status. */ }
+  const prefix = response.status === 429 ? '请求过于频繁，请稍后重试' : response.status === 503 ? '服务暂时繁忙，请稍后重试' : `请求失败（HTTP ${response.status}）`;
+  return new Error(detail ? `${prefix}：${detail}` : prefix);
+}
+async function selectConversation(id) {
+  if (id === currentConversationId) { closeSidebarOnMobile(); return; }
+  stop();
+  invalidateHistory();
+  currentConversationId = id;
+  const epoch = historyEpoch;
+  const controller = new AbortController();
+  historyController = controller;
+  resetView();
+  renderSidebar();
+  closeSidebarOnMobile();
+  setText('conversation-subtitle', '正在读取历史对话…');
+  try {
+    const response = await fetch(`${API}/api/conversations/${encodeURIComponent(id)}`, { signal: controller.signal });
+    if (!response.ok) throw await responseError(response);
+    const data = await response.json();
+    if (epoch !== historyEpoch || id !== currentConversationId) return;
+    for (const message of Array.isArray(data.messages) ? data.messages : []) {
+      if (!message || !['user', 'assistant'].includes(message.role)) continue;
+      addMessage(message.role, text(message.content));
+    }
+    refreshConversationHeading();
+    scrollToLatest();
+  } catch (error) {
+    if (epoch !== historyEpoch || id !== currentConversationId || error.name === 'AbortError') return;
+    addNotice('error', '历史加载失败', error.message);
+    setText('conversation-subtitle', '历史暂未载入，可切换对话后重试');
+  } finally {
+    if (epoch === historyEpoch) historyController = null;
+  }
+}
+async function fetchConversationTitle(conversationId, fallback) {
+  const conv = conversations.find(item => item.id === conversationId);
+  if (!conv || conv.title !== fallback) return;
+  try {
+    const response = await fetch(`${API}/api/conversations/${encodeURIComponent(conversationId)}/title`);
+    if (!response.ok) return;
+    const data = await response.json();
+    if (typeof data.title !== 'string' || !data.title.trim() || conv.title !== fallback) return;
+    conv.title = data.title.trim().slice(0, 100);
+    saveConversations();
+    renderSidebar();
+    if (currentConversationId === conversationId) refreshConversationHeading();
+  } catch (_) { /* Automatic titles are optional; the first message is a fallback. */ }
+}
+async function checkHealth() {
+  const epoch = ++healthEpoch;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
+  setText('status', '连接中');
+  try {
+    const response = await fetch(`${API}/api/health`, { signal: controller.signal });
+    if (!response.ok) throw await responseError(response);
+    const data = await response.json();
+    if (epoch !== healthEpoch) return;
+    if (data.status !== 'ok') throw new Error('服务尚未就绪');
+    setText('model-badge', data.model || '未知模型');
+    setText('tool-count', typeof data.tools === 'number' ? data.tools : '—');
+    setText('status', '已连接');
+    $('status')?.setAttribute('data-state', 'connected');
+    if ($('status')) $('status').title = '服务连接正常';
+  } catch (error) {
+    if (epoch !== healthEpoch) return;
+    setText('status', '未连接');
+    $('status')?.setAttribute('data-state', 'offline');
+    setText('model-badge', '模型未连接');
+    setText('tool-count', '—');
+    if ($('status')) $('status').title = error.name === 'AbortError' ? '服务连接超时，点击重新检测' : `${error.message}，点击重新检测`;
+  } finally { clearTimeout(timeout); }
+}
+
+function nearBottom() {
+  const trace = $('trace');
+  return !trace || trace.scrollHeight - trace.scrollTop - trace.clientHeight < 90;
+}
+function refreshScrollButton() { if ($('scroll-latest')) $('scroll-latest').hidden = followOutput || nearBottom(); }
+function maybeScroll() {
+  if (followOutput) { const trace = $('trace'); if (trace) trace.scrollTop = trace.scrollHeight; }
+  refreshScrollButton();
+}
+function scrollToLatest() { followOutput = true; maybeScroll(); }
+function addNotice(type, label, content, parent) {
+  const el = node('div', `event ${type}`);
+  el.append(node('span', 'label', label), node('div', 'event-content', content));
+  (parent || $('trace'))?.appendChild(el);
+  if ($('trace')) $('trace').hidden = false;
+  if (!parent && $('welcome')) $('welcome').hidden = true;
+  maybeScroll();
+  return el;
+}
+function addMessage(role, content) {
+  visibleMessages.push({ role, content });
+  const el = node('article', `event ${role === 'user' ? 'user-msg' : 'answer'}`);
+  const body = node('div', role === 'assistant' ? 'message-content answer-body markdown' : 'message-content node-answer');
+  if (role === 'assistant') body.innerHTML = renderMarkdown(content);
+  else body.textContent = content;
+  el.append(node('span', 'label', role === 'user' ? '你' : 'Agent'), body);
+  if (role === 'assistant') {
+    const actions = node('div', 'answer-actions');
+    const copy = node('button', 'copy-answer', '复制回答');
+    copy.type = 'button';
+    copy.addEventListener('click', () => copyText(content, copy));
+    actions.appendChild(copy);
+    el.appendChild(actions);
+  }
+  $('trace')?.appendChild(el);
+  refreshConversationHeading();
+  maybeScroll();
+  return el;
+}
+function statusState(status) {
+  if (!status || status === '等待任务') return 'idle';
+  if (status === '已完成') return 'success';
+  if (status === '已停止接收' || status === '已取消') return 'stopped';
+  if (status === '等待后台任务' || status === '达到运行限制') return 'waiting';
+  if (status === '运行中断' || status === '运行未完成') return 'error';
+  return 'running';
+}
+function setMetrics(runContext) {
+  setText('metric-status', runContext ? runContext.status : '等待任务');
+  $('metric-status')?.setAttribute('data-state', statusState(runContext?.status));
+  setText('metric-steps', runContext ? number(runContext.summary?.steps ?? runContext.steps) : '—');
+  setText('metric-tokens', runContext?.summary ? number(runContext.summary.tokens).toLocaleString() : '—');
+  const elapsed = runContext ? ((runContext.endedAt || Date.now()) - runContext.startedAt) / 1000 : null;
+  setText('metric-duration', elapsed === null ? '—' : `${Math.max(0, elapsed).toFixed(1)}s`);
+}
+function setRunning(running) {
+  if ($('btn-run')) $('btn-run').hidden = running;
+  if ($('btn-stop')) $('btn-stop').hidden = !running;
+  $('task')?.setAttribute('aria-busy', String(running));
+  document.querySelectorAll('[data-quick-task]').forEach(button => { button.disabled = running; });
+}
+function activity(runContext, label) {
+  if (!ownsRun(runContext)) return;
+  const list = $('activity-list');
+  if (!list) return;
+  const item = node('div', 'activity-item');
+  item.append(node('span', 'activity-dot'), node('span', 'activity-text', label), node('time', 'activity-time', `${((Date.now() - runContext.startedAt) / 1000).toFixed(1)}s`));
+  list.prepend(item);
+  while (list.children.length > 12) list.lastElementChild.remove();
+}
+function ownsRun(runContext) { return activeRun === runContext && currentConversationId === runContext.conversationId; }
+function updateProcess(runContext) {
+  if (runContext.processLabel) runContext.processLabel.textContent = `${runContext.status} · ${number(runContext.summary?.steps ?? runContext.steps)} 步`;
+  runContext.process?.setAttribute('data-state', statusState(runContext.status));
+  setMetrics(runContext);
+}
+function clearStreaming(runContext, label) {
+  if (!runContext.streamingEl) return;
+  runContext.streamingEl.classList.remove('is-streaming');
+  if (label) { const heading = runContext.streamingEl.querySelector('.label'); if (heading) heading.textContent = label; }
+  runContext.streamingEl = null;
+}
+function describeStop(summary) {
+  const reason = text(summary.stop_reason);
+  if (summary.success === true) return '已完成';
+  if (reason === 'suspended_on_jobs' || reason === 'suspended') return '等待后台任务';
+  if (reason === 'cancelled') return '已取消';
+  if (reason.includes('budget') || reason.includes('max_steps')) return '达到运行限制';
+  return '运行未完成';
+}
+function finishRun(runContext, status) {
+  runContext.status = status;
+  runContext.endedAt = Date.now();
+  clearInterval(runContext.timer);
+  clearStreaming(runContext, '已结束');
+  updateProcess(runContext);
+  if (runContext.process && status === '已完成') runContext.process.open = false;
+  const stats = $('stats');
+  if (stats) {
+    stats.replaceChildren();
+    stats.append(node('span', 'run-result-status', status), node('span', 'run-result-meta', `${number(runContext.summary?.steps ?? runContext.steps)} 步 · ${((runContext.endedAt - runContext.startedAt) / 1000).toFixed(1)}s${runContext.summary ? ` · ${number(runContext.summary.tokens).toLocaleString()} tokens` : ''}`));
+  }
+}
+function stop() {
+  const runContext = activeRun;
+  if (!runContext) return;
+  runContext.controller.abort();
+  activity(runContext, '已停止接收');
+  finishRun(runContext, '已停止接收');
+  addNotice('stopped', '已停止接收', '当前输出已停止；正在执行的工具可能仍需结束。', runContext.events);
+  activeRun = null;
+  setRunning(false);
+}
+function fillTask(task) {
+  if (!$('task')) return;
+  $('task').value = text(task);
+  resizeInput();
+  $('task').focus();
+}
+function resizeInput() {
+  const input = $('task');
+  if (!input) return;
+  input.style.height = 'auto';
+  input.style.height = `${Math.min(input.scrollHeight || 48, 180)}px`;
+}
+async function run(task) {
+  if (activeRun) { showToast('任务正在运行，可先停止接收'); return; }
+  const prompt = (typeof task === 'string' ? task : $('task')?.value || '').trim();
+  if (!prompt) { $('task')?.focus(); return; }
+  if (!currentConversationId) newConversation();
+  invalidateHistory();
+  const conv = currentConversation();
+  const needsTitle = conv && conv.title === '新对话';
+  const fallback = titleForTask(prompt);
+  if (conv) { if (needsTitle) conv.title = fallback; conv.updatedAt = Date.now(); }
+  saveConversations();
+  renderSidebar();
+  if ($('task')) $('task').value = '';
+  resizeInput();
+  followOutput = true;
+  addMessage('user', prompt);
+  $('stats')?.replaceChildren();
+  $('activity-list')?.replaceChildren();
+  const process = node('details', 'run-process');
+  process.open = true;
+  const summary = node('summary', 'process-summary');
+  const processLabel = node('span', 'process-label', '正在连接…');
+  summary.append(node('span', 'process-indicator'), processLabel, node('span', 'process-hint', '执行过程'));
+  const events = node('div', 'run-events');
+  process.append(summary, events);
+  $('trace')?.appendChild(process);
+  const runContext = {
+    turn: ++turnSeq, conversationId: currentConversationId, controller: new AbortController(),
+    steps: 0, summary: null, startedAt: Date.now(), endedAt: null, status: '正在连接',
+    process, processLabel, events, streamingEl: null, pendingSpawnArgs: [], workers: new Map(),
+    routingCards: new Map(), ragResults: new Map(),
+    receivedAnswer: false, reportedError: false, suspended: false, timer: null,
+  };
+  activeRun = runContext;
+  setRunning(true);
+  updateProcess(runContext);
+  activity(runContext, '已提交任务');
+  maybeScroll();
+  runContext.timer = setInterval(() => { if (ownsRun(runContext)) setMetrics(runContext); }, 500);
+  await startStream(prompt, runContext);
+  if (needsTitle && runContext.summary?.success && !runContext.controller.signal.aborted) void fetchConversationTitle(runContext.conversationId, fallback);
+}
+
+// SSE frames are complete only at a blank line. An unfinished tail must not
+// turn a truncated connection into a successful run.
+function createSSEParser(onEvent) {
+  let buffer = '';
+  let eventName = '';
+  let dataLines = [];
+  let frameChars = 0;
+  let firstLine = true;
+  function line(value) {
+    if (firstLine) { value = value.replace(/^\uFEFF/, ''); firstLine = false; }
+    if (value === '') {
+      if (dataLines.length) onEvent(eventName || 'message', dataLines.join('\n'));
+      eventName = '';
+      dataLines = [];
+      frameChars = 0;
+      return;
+    }
+    if (value.startsWith(':')) return;
+    const colon = value.indexOf(':');
+    const field = colon < 0 ? value : value.slice(0, colon);
+    let content = colon < 0 ? '' : value.slice(colon + 1);
+    if (content.startsWith(' ')) content = content.slice(1);
+    if (field === 'event') eventName = content;
+    else if (field === 'data') {
+      frameChars += content.length;
+      if (frameChars > 4 * 1024 * 1024) throw new Error('单条输出过大，已停止读取');
+      dataLines.push(content);
+    }
+  }
+  function consume(final) {
+    let start = 0;
+    for (let i = 0; i < buffer.length; i++) {
+      const ch = buffer[i];
+      if (ch !== '\r' && ch !== '\n') continue;
+      if (ch === '\r' && i === buffer.length - 1 && !final) break;
+      line(buffer.slice(start, i));
+      if (ch === '\r' && buffer[i + 1] === '\n') i++;
+      start = i + 1;
+    }
+    buffer = buffer.slice(start);
+    if (buffer.length > 4 * 1024 * 1024) throw new Error('单条输出过大，已停止读取');
+  }
+  return { push(chunk) { buffer += chunk; consume(false); }, finish() { consume(true); buffer = ''; eventName = ''; dataLines = []; } };
+}
+async function startStream(task, runContext) {
+  let reader = null;
+  try {
+    const response = await fetch(`${API}/api/stream?task=${encodeURIComponent(task)}&conversation_id=${encodeURIComponent(runContext.conversationId)}`, { signal: runContext.controller.signal });
+    if (!ownsRun(runContext)) return;
+    if (!response.ok) throw await responseError(response);
+    if (!response.body || !(response.headers.get('content-type') || '').toLowerCase().includes('text/event-stream')) throw new Error('服务未返回有效的实时输出');
+    reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    const parser = createSSEParser((eventName, payload) => {
+      if (!ownsRun(runContext)) return;
+      let data;
+      try { data = JSON.parse(payload); } catch (_) { throw new Error('收到无法解析的实时输出'); }
+      if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('收到无效的实时输出');
+      handleStreamEvent(runContext, eventName, data);
+    });
+    while (true) {
+      const item = await reader.read();
+      if (!ownsRun(runContext)) return;
+      if (item.done) { parser.push(decoder.decode()); parser.finish(); break; }
+      parser.push(decoder.decode(item.value, { stream: true }));
+    }
+    if (!ownsRun(runContext)) return;
+    if (!runContext.summary) throw new Error('连接已中断，未收到运行结束确认。已接收的内容仍保留。');
+    const status = describeStop(runContext.summary);
+    if (!runContext.summary.success && !runContext.reportedError && !runContext.suspended) addNotice('error', status, runContext.summary.stop_reason || '运行没有返回最终答案。', runContext.events);
+    finishRun(runContext, status);
+    activity(runContext, status);
+  } catch (error) {
+    if (!ownsRun(runContext)) return;
+    if (error.name === 'AbortError') finishRun(runContext, '已停止接收');
+    else {
+      runContext.reportedError = true;
+      addNotice('error', '运行中断', error.message, runContext.events);
+      finishRun(runContext, '运行中断');
+      activity(runContext, '连接或输出异常');
+      runContext.controller.abort();
     }
   } finally {
-    abortCtrl = null;
-    setRunning(false);
+    if (reader) { try { reader.releaseLock(); } catch (_) {} }
+    clearInterval(runContext.timer);
+    if (activeRun === runContext) { activeRun = null; setRunning(false); }
   }
 }
-
-function handleDelegationResult(toolName, rendered) {
+function handleStreamEvent(runContext, eventName, data) {
+  if (!ownsRun(runContext) || runContext.summary) return;
+  switch (eventName) {
+    case 'routing':
+      showRouting(runContext, data);
+      break;
+    case 'rag_result':
+      showRetrieval(runContext, data);
+      break;
+    case 'start':
+      runContext.status = '正在运行';
+      runContext.rootRunId = text(data.root_run_id);
+      activity(runContext, data.route === 'direct' ? '正在生成回答' : 'Agent 开始执行');
+      break;
+    case 'think_start':
+      clearStreaming(runContext, '思考');
+      runContext.steps = number(data.step) + 1;
+      runContext.status = '正在思考';
+      activity(runContext, `第 ${runContext.steps} 步 · 思考`);
+      break;
+    case 'text':
+      if (!runContext.streamingEl) {
+        runContext.streamingEl = addNotice('think is-streaming', '思考中', '', runContext.events);
+      }
+      runContext.streamingEl.querySelector('.event-content').textContent += text(data.token);
+      maybeScroll();
+      break;
+    case 'tool_call': {
+      clearStreaming(runContext, '思考');
+      const tool = data.tool || {};
+      const name = text(tool.name) || '工具';
+      if (name === 'spawn_subagent') runContext.pendingSpawnArgs.push(tool.arguments || {});
+      const detail = node('details', 'event tool-call');
+      detail.append(node('summary', 'label', `调用 ${name}`), node('pre', 'tool-args', typeof tool.arguments === 'string' ? tool.arguments : JSON.stringify(tool.arguments || {}, null, 2)));
+      runContext.events.appendChild(detail);
+      runContext.status = '正在调用工具';
+      activity(runContext, `调用 ${name}`);
+      maybeScroll();
+      break;
+    }
+    case 'tool_result': {
+      const detail = node('details', 'event tool-result');
+      detail.append(node('summary', 'label', `${text(data.tool)} · 返回结果`), node('pre', 'tool-output', text(data.result)));
+      runContext.events.appendChild(detail);
+      handleDelegationResult(runContext, data.tool, data.result);
+      activity(runContext, `${text(data.tool)} 已返回`);
+      maybeScroll();
+      break;
+    }
+    case 'answer':
+      clearStreaming(runContext, '思考');
+      if (!runContext.receivedAnswer) { addMessage('assistant', text(data.text)); runContext.receivedAnswer = true; }
+      runContext.status = '正在收尾';
+      activity(runContext, '回答已生成');
+      break;
+    case 'reflection':
+      clearStreaming(runContext, '失败后重新思考');
+      activity(runContext, '调整执行方式');
+      break;
+    case 'error':
+      clearStreaming(runContext, '已结束');
+      runContext.reportedError = true;
+      runContext.status = '运行未完成';
+      addNotice('error', '执行提示', data.message || '运行遇到错误', runContext.events);
+      activity(runContext, '运行遇到问题');
+      break;
+    case 'suspended':
+      clearStreaming(runContext, '等待');
+      runContext.suspended = true;
+      runContext.status = '等待后台任务';
+      addNotice('suspended', '等待后台任务', `任务已暂停，运行编号：${text(data.run_id)}。后台任务完成后可通过服务的恢复接口继续。`, runContext.events);
+      activity(runContext, '等待后台任务');
+      break;
+    case 'done':
+      if (['suspended', 'suspended_on_jobs'].includes(data.stop_reason) && !runContext.suspended) {
+        runContext.suspended = true;
+        addNotice('suspended', '等待后台任务', `任务已暂停${data.run_id ? `，运行编号：${text(data.run_id)}` : ''}。后台任务仍在执行。`, runContext.events);
+      }
+      runContext.summary = data;
+      for (const worker of traceRows(data.subagents)) {
+        upsertSubagent(runContext, worker);
+        for (const retrieval of traceRows(worker.rag_results)) showRetrieval(runContext, { ...retrieval, agent_name: retrieval.agent_name || worker.agent_name || worker.agent_type || '子 Agent' });
+      }
+      runContext.status = describeStop(data);
+      // The direct route persists its answer after yielding done. Keep reading
+      // through EOF instead of cancelling the server's final history write.
+      break;
+  }
+  updateProcess(runContext);
+}
+function traceField(fields, label, value, className) {
+  fields.append(node('dt', '', label), node('dd', className, value || '未提供'));
+}
+function traceStrings(value) {
+  return Array.isArray(value) ? value.filter(item => typeof item === 'string' && item.trim()) : [];
+}
+function traceRows(value) {
+  return Array.isArray(value) ? value.filter(item => item && typeof item === 'object' && !Array.isArray(item)) : [];
+}
+function traceCount(value, fallback) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : fallback;
+}
+function updateTraceHint(runContext) {
+  const hint = runContext.process?.querySelector('.process-hint');
+  if (hint) hint.textContent = [runContext.routingCards.size ? '意图识别' : '', runContext.ragResults.size ? `${runContext.ragResults.size} 次检索` : ''].filter(Boolean).join(' · ') || '执行过程';
+}
+function showRouting(runContext, data) {
+  const phase = data.phase === 'escalated' ? 'escalated' : 'planned';
+  let card = runContext.routingCards.get(phase);
+  if (!card) {
+    card = node('section', 'event routing');
+    runContext.routingCards.set(phase, card);
+    runContext.events.appendChild(card);
+  }
+  card.replaceChildren();
+  const routes = { direct: '直接回答', retrieval: '医疗知识检索', react: '工具与多步推理' };
+  const route = Object.prototype.hasOwnProperty.call(routes, data.route) ? routes[data.route] : '未提供路由';
+  const heading = node('div', 'trace-heading');
+  heading.append(node('span', '', phase === 'escalated' ? '执行路线已升级' : '意图识别结果'), node('span', 'trace-badge', route));
+  card.appendChild(heading);
+  if (data.text_truncated === true) card.appendChild(node('p', 'rag-note warning', '展示已截断：问题或路由判断依据仅显示部分内容。'));
+  if (data.router_enabled === false || data.routing_source === 'disabled') card.appendChild(node('p', 'trace-description', '意图识别未开启：以下是后端采用的默认执行计划。'));
+  else if (data.routing_source === 'fallback') card.appendChild(node('p', 'trace-description', '意图识别未得到有效结果：后端已采用回退执行计划。'));
+  else if (data.routing_source === 'static') card.appendChild(node('p', 'trace-description', '采用预设执行计划，未进行模型意图识别。'));
+  if (phase === 'escalated') card.appendChild(node('p', 'trace-description', '直接回答阶段发现需要工具，后端已升级执行路线。'));
+  const fields = node('dl', 'trace-fields');
+  traceField(fields, '原始问题', text(data.original_task));
+  traceField(fields, data.rewritten === true ? '归一化问题 · 已改写' : '归一化问题', text(data.normalized_task));
+  traceField(fields, '首次自动检索', data.needs_retrieval === true ? '是' : data.needs_retrieval === false ? '否' : '未提供');
+  if (data.classified_route && data.classified_route !== data.route && Object.prototype.hasOwnProperty.call(routes, data.classified_route)) traceField(fields, '模型初始分类', routes[data.classified_route]);
+  if (data.execution_route && data.execution_route !== data.route && Object.prototype.hasOwnProperty.call(routes, data.execution_route)) traceField(fields, '实际执行路径', routes[data.execution_route]);
+  traceField(fields, '路由判断依据', text(data.reasoning));
+  const skills = traceStrings(data.skill_names);
+  if (skills.length) traceField(fields, '已选择 Skill', skills.join('、'));
+  card.appendChild(fields);
+  runContext.status = '已确定执行路线';
+  activity(runContext, `${phase === 'escalated' ? '路线升级' : '意图识别'} · ${route}`);
+  updateTraceHint(runContext);
+  maybeScroll();
+}
+function renderRagChunk(row, index) {
+  const chunk = node('details', 'rag-chunk');
+  const rank = traceCount(row.rank, index + 1) || index + 1;
+  chunk.appendChild(node('summary', '', `#${rank} · ${text(row.title) || '未命名文档'} · 展开 chunk 正文${row.metadata_truncated === true ? ' · 元数据已截断' : ''}`));
+  if (row.metadata_truncated === true) chunk.appendChild(node('p', 'rag-note warning', '元数据展示已截断：ID、标题或来源可能不完整，请勿将截断 ID 作为精确查询值。'));
+  const fields = node('dl', 'trace-fields');
+  traceField(fields, '父文档 ID (document_id)', text(row.document_id), 'trace-id');
+  traceField(fields, '子 chunk ID (chunk_id)', text(row.chunk_id), 'trace-id');
+  traceField(fields, '父章节 chunk ID (parent_chunk_id)', text(row.parent_chunk_id), 'trace-id');
+  const sections = traceStrings(row.section_path);
+  if (sections.length) traceField(fields, '章节', sections.join(' › '));
+  if (row.publisher) traceField(fields, '发布机构', text(row.publisher));
+  if (row.source_url) {
+    fields.appendChild(node('dt', '', '来源'));
+    const source = node('dd');
+    const url = safeLink(text(row.source_url));
+    if (url) {
+      const link = node('a', '', text(row.source_url));
+      link.setAttribute('href', url);
+      link.setAttribute('target', '_blank');
+      link.setAttribute('rel', 'noopener noreferrer');
+      source.appendChild(link);
+    } else source.textContent = `${text(row.source_url)}（非 HTTP(S) 链接，不可打开）`;
+    fields.appendChild(source);
+  }
+  chunk.appendChild(fields);
+  const scores = node('div', 'rag-scores');
+  for (const [key, label] of [['bm25_score', 'BM25'], ['dense_score', '向量'], ['rrf_score', 'RRF'], ['rerank_score', '重排']]) {
+    const value = row[key];
+    if (typeof value === 'number' && Number.isFinite(value)) scores.appendChild(node('span', '', `${label} ${Number(value.toFixed(6))}`));
+  }
+  if (scores.children.length) chunk.appendChild(scores);
+  // Retrieved content is evidence, never executable markup or page instructions.
+  chunk.appendChild(node('div', 'rag-chunk-text', text(row.text) || '本条未提供 chunk 正文。'));
+  if (row.text_truncated === true) chunk.appendChild(node('p', 'rag-note warning', '展示已截断：这里只显示该 chunk 正文的部分内容。'));
+  return chunk;
+}
+function showRetrieval(runContext, data) {
+  const key = typeof data.retrieval_id === 'string' && data.retrieval_id ? data.retrieval_id : `local-${runContext.ragResults.size + 1}`;
+  let entry = runContext.ragResults.get(key);
+  if (!entry) {
+    entry = { card: node('details', 'event rag-result'), ordinal: runContext.ragResults.size + 1 };
+    entry.card.open = true;
+    runContext.ragResults.set(key, entry);
+    runContext.events.appendChild(entry.card);
+  }
+  const card = entry.card;
+  card.replaceChildren();
+  const evidence = traceRows(data.evidence);
+  const candidates = traceRows(data.candidates);
+  const evidenceCount = traceCount(data.evidence_count, evidence.length);
+  const candidateCount = traceCount(data.candidate_count, candidates.length);
+  const statuses = { sufficient: '证据充足', insufficient: '证据不足', conflicting: '证据存在冲突', stale: '证据可能过时', retrieval_failed: '检索失败', empty: '未检索到证据', degraded: '降级检索', failed: '检索失败', ok: '检索完成' };
+  const status = Object.prototype.hasOwnProperty.call(statuses, data.status) ? statuses[data.status] : text(data.status) || '状态未提供';
+  const origin = data.origin === 'initial' ? '首次自动检索' : data.origin === 'tool' ? '工具检索' : '检索';
+  const summary = node('summary', 'rag-summary');
+  const degraded = traceStrings(data.degraded_components);
+  const warning = degraded.length || ['insufficient', 'conflicting', 'stale', 'retrieval_failed', 'empty', 'degraded', 'failed'].includes(data.status);
+  summary.append(node('span', '', `RAG 检索 #${entry.ordinal} · ${origin}`), node('span', `trace-badge${warning ? ' warning' : ''}`, status));
+  card.appendChild(summary);
+  card.appendChild(node('p', 'trace-description', `召回候选 ${candidateCount} 条 → 最终证据 ${evidenceCount} 条${data.agent_name ? ` · ${text(data.agent_name)}` : ''}`));
+  const fields = node('dl', 'trace-fields');
+  traceField(fields, '检索问题', text(data.query));
+  if (data.retrieval_id) traceField(fields, '检索 ID', text(data.retrieval_id), 'trace-id');
+  card.appendChild(fields);
+  if (degraded.length) card.appendChild(node('p', 'rag-note warning', `降级组件：${degraded.join('、')}`));
+  const missing = traceStrings(data.missing_information);
+  if (missing.length) card.appendChild(node('p', 'rag-note warning', `缺失信息：${missing.join('；')}`));
+  if (data.payload_truncated === true) card.appendChild(node('p', 'rag-note warning', '展示已截断：为限制传输大小，部分检索详情未展示。'));
+  card.appendChild(node('h3', 'rag-section-label', `最终证据（重排后） · ${evidenceCount} 条`));
+  const finalList = node('div', 'rag-chunks');
+  evidence.forEach((row, index) => finalList.appendChild(renderRagChunk(row, index)));
+  card.appendChild(finalList);
+  if (!evidence.length) card.appendChild(node('p', 'rag-empty', evidenceCount ? '本次未返回可展示的最终证据详情。' : '本次检索没有选出最终证据。'));
+  if (data.evidence_truncated === true || evidenceCount > evidence.length) card.appendChild(node('p', 'rag-note warning', evidenceCount > evidence.length ? `展示已截断：当前展示 ${evidence.length} / ${evidenceCount} 条最终证据。` : '展示已截断：部分最终证据详情未展示。'));
+  const candidateDetails = node('details', 'rag-candidates');
+  candidateDetails.appendChild(node('summary', '', `查看召回候选（重排前） · ${candidateCount} 条`));
+  const candidateList = node('div', 'rag-chunks');
+  candidates.forEach((row, index) => candidateList.appendChild(renderRagChunk(row, index)));
+  candidateDetails.appendChild(candidateList);
+  if (!candidates.length) candidateDetails.appendChild(node('p', 'rag-empty', candidateCount ? '本次未返回可展示的召回候选详情。' : '本次没有召回候选。'));
+  if (data.candidates_truncated === true || candidateCount > candidates.length) candidateDetails.appendChild(node('p', 'rag-note warning', `展示已截断：当前展示 ${candidates.length} / ${candidateCount} 条召回候选。`));
+  card.appendChild(candidateDetails);
+  activity(runContext, `RAG 检索 #${entry.ordinal} · ${evidenceCount} 条证据`);
+  updateTraceHint(runContext);
+  maybeScroll();
+}
+function handleDelegationResult(runContext, toolName, rendered) {
   if (!['spawn_subagent', 'wait_subagents', 'get_subagent_status', 'cancel_subagent'].includes(toolName)) return;
   let payload;
-  try { payload = JSON.parse(rendered); } catch (_) {
-    if (toolName === 'spawn_subagent') pendingSpawnArgs.shift();
-    return;
-  }
+  try { payload = JSON.parse(rendered); }
+  catch (_) { if (toolName === 'spawn_subagent') runContext.pendingSpawnArgs.shift(); return; }
   if (toolName === 'spawn_subagent') {
-    const args = pendingSpawnArgs.shift() || {};
-    upsertSubagent({ ...payload, instruction: args.task });
+    const args = runContext.pendingSpawnArgs.shift() || {};
+    upsertSubagent(runContext, { ...payload, instruction: args.task });
   } else if (toolName === 'wait_subagents') {
-    for (const worker of payload) upsertSubagent(worker);
-  } else {
-    const result = payload.result ? { ...payload, ...payload.result } : payload;
-    upsertSubagent(result);
+    for (const worker of Array.isArray(payload) ? payload : []) upsertSubagent(runContext, worker);
+  } else if (payload && typeof payload === 'object') {
+    upsertSubagent(runContext, payload.result ? { ...payload, ...payload.result } : payload);
   }
 }
-
-function ensureSubagentTree() {
-  // Scoped to the current turn (turnSeq) so a new turn in the same
-  // conversation gets its own tree instead of reusing a prior turn's —
-  // the trace is no longer cleared between turns now that conversations
-  // persist across them.
-  const id = `subagent-tree-${turnSeq}`;
-  let tree = document.getElementById(id);
-  if (tree) return tree.querySelector('.workers');
-  tree = document.createElement('div');
-  tree.id = id;
-  tree.className = 'agent-tree';
-  tree.innerHTML = `
-    <div class="leader-node">
-      <div class="node-head"><span>👑</span><span class="node-title">Leader 委派的 Subagents</span></div>
-    </div>
-    <div class="workers"></div>`;
-  document.getElementById('trace').appendChild(tree);
-  return tree.querySelector('.workers');
-}
-
-function upsertSubagent(worker) {
+function stateClass(value) { return text(value).toLowerCase().replace(/[^a-z0-9_-]/g, '-'); }
+function upsertSubagent(runContext, worker) {
   if (!worker || !worker.task_id) return;
-  const previous = subagentCards.get(worker.task_id)?.data || {};
-  const data = { ...previous, ...worker };
+  let entry = runContext.workers.get(worker.task_id);
+  const data = { ...(entry?.data || {}), ...worker };
   const state = data.status || (data.success ? 'succeeded' : data.stop_reason) || 'pending';
-  let entry = subagentCards.get(data.task_id);
   if (!entry) {
-    const card = document.createElement('div');
-    ensureSubagentTree().appendChild(card);
-    entry = { card, data };
-    subagentCards.set(data.task_id, entry);
+    if (!runContext.workerTree) {
+      runContext.workerTree = node('div', 'workers');
+      runContext.events.appendChild(runContext.workerTree);
+    }
+    entry = { card: node('details', 'worker-card'), data };
+    runContext.workers.set(data.task_id, entry);
+    runContext.workerTree.appendChild(entry.card);
   }
   entry.data = data;
   entry.card.className = `worker-card ${data.success === false ? 'failed' : ''}`;
-  entry.card.innerHTML = `
-    <div class="node-head">
-      <span>↳</span><span class="node-title">${h(data.agent_name || 'worker')}</span>
-      <span class="node-meta">${h(data.task_id)} · ${Number(data.steps || 0)} steps · ${Number(data.tokens || 0)} tokens</span>
-      <span class="state-pill ${stateClass(state)}">${h(state)}</span>
-    </div>
-    ${data.instruction ? `<div class="node-meta">任务：${h(data.instruction)}</div>` : ''}
-    ${renderToolCalls(data.tool_calls)}
-    ${data.answer ? `<div class="node-answer">${h(data.answer)}</div>` : ''}
-    ${data.error_type ? `<div class="node-meta">error: ${h(data.error_type)}</div>` : ''}`;
+  entry.card.replaceChildren();
+  const head = node('summary', 'node-head');
+  head.append(node('span', 'node-title', data.agent_name || 'Worker'), node('span', `state-pill ${stateClass(state)}`, state));
+  const body = node('div', 'worker-details');
+  body.append(node('div', 'node-meta', `${text(data.task_id)} · ${number(data.steps)} 步 · ${number(data.tokens)} tokens`));
+  if (data.instruction) body.appendChild(node('div', 'node-meta', `任务：${text(data.instruction)}`));
+  if (Array.isArray(data.tool_calls) && data.tool_calls.length) body.appendChild(node('div', 'node-tool-calls', data.tool_calls.map(item => `${item.ok ? '✓' : '×'} ${text(item.tool)}`).join(' · ')));
+  if (data.answer) body.appendChild(node('div', 'node-answer', data.answer));
+  if (data.error_type) body.appendChild(node('div', 'node-meta', `错误：${text(data.error_type)}`));
+  entry.card.append(head, body);
 }
 
-// Compact per-step summary of the Worker's own tool calls (e.g. multiple
-// fetch__fetch attempts, some failing) -- without this, the card only ever
-// showed a bare step count, with no way to tell what actually happened
-// inside the delegated run. Backed by SubagentResult.tool_call_summary()
-// on the server; see agent/multi_agent/models.py.
-function renderToolCalls(toolCalls) {
-  if (!Array.isArray(toolCalls) || !toolCalls.length) return '';
-  const items = toolCalls
-    .map(tc => `<span class="${tc.ok ? 'tc-ok' : 'tc-fail'}">${tc.ok ? '✓' : '✗'} ${h(tc.tool || '?')}</span>`)
-    .join(' · ');
-  return `<div class="node-tool-calls">🔧 ${items}</div>`;
+function showToast(message) {
+  const toast = $('toast');
+  if (!toast) return;
+  clearTimeout(toastTimer);
+  toast.textContent = message;
+  toast.hidden = false;
+  toast.classList.add('visible');
+  toastTimer = setTimeout(() => { toast.hidden = true; toast.classList.remove('visible'); }, 2800);
 }
-
-function stateClass(state) {
-  return String(state || 'failed').toLowerCase().replace(/[^a-z0-9_-]/g, '-');
+async function copyText(content, button) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(content);
+    else {
+      const input = node('textarea');
+      input.value = content;
+      input.style.position = 'fixed';
+      input.style.opacity = '0';
+      document.body.appendChild(input);
+      input.select();
+      const copied = document.execCommand('copy');
+      input.remove();
+      if (!copied) throw new Error('复制失败');
+      button?.focus();
+    }
+    showToast('回答已复制');
+  } catch (_) { showToast('无法自动复制，请选中回答文字复制'); }
 }
+function exportConversation() {
+  if (!visibleMessages.length) { showToast('当前对话还没有内容'); return; }
+  const title = currentConversation()?.title || 'Agent 对话';
+  const content = `# ${title.replace(/[\r\n]/g, ' ')}\n\n` + visibleMessages.map(message => `## ${message.role === 'user' ? '你' : 'Agent'}\n\n${message.content}\n`).join('\n');
+  const blob = new Blob(['\uFEFF', content], { type: 'text/markdown;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const anchor = node('a');
+  anchor.href = url;
+  anchor.download = `${title.replace(/[<>:"/\\|?*\u0000-\u001F]/g, '_').slice(0, 60)}.md`;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  showToast('对话已导出为 Markdown');
+}
+function toggleSidebar(force) {
+  const sidebar = $('sidebar');
+  if (!sidebar) return;
+  const open = typeof force === 'boolean' ? force : !sidebar.classList.contains('open');
+  sidebar.classList.toggle('open', open);
+  $('sidebar-backdrop')?.classList.toggle('open', open);
+  $('sidebar-toggle')?.setAttribute('aria-expanded', String(open));
+  if (window.innerWidth <= 820) {
+    sidebar.inert = !open;
+    if (open) { sidebar.querySelector('button, input')?.focus(); }
+    else if (sidebar.contains(document.activeElement)) $('sidebar-toggle')?.focus();
+  }
+}
+function closeSidebarOnMobile() { if (window.innerWidth <= 820) toggleSidebar(false); }
+function toggleInspector(force) {
+  const inspector = $('inspector');
+  if (!inspector) return;
+  const open = typeof force === 'boolean' ? force : inspector.hidden;
+  inspector.hidden = !open;
+  $('inspector-toggle')?.setAttribute('aria-expanded', String(open));
+  $('inspector-toggle')?.setAttribute('aria-pressed', String(open));
+  if (!open) $('inspector-toggle')?.focus();
+}
+function toggleTheme() {
+  const root = document.documentElement;
+  const dark = root.dataset.theme ? root.dataset.theme === 'dark' : window.matchMedia?.('(prefers-color-scheme: dark)').matches;
+  root.dataset.theme = dark ? 'light' : 'dark';
+  try { localStorage.setItem(THEME_STORAGE_KEY, root.dataset.theme); } catch (_) {}
+  $('theme-toggle')?.setAttribute('aria-label', dark ? '切换为深色主题' : '切换为浅色主题');
+}
+function handleTaskKeydown(event) {
+  if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  void run();
+}
+function bindEvents() {
+  if (eventsBound) return;
+  eventsBound = true;
+  $('task')?.addEventListener('keydown', handleTaskKeydown);
+  $('task')?.addEventListener('input', resizeInput);
+  $('conversation-search')?.addEventListener('input', renderSidebar);
+  $('trace')?.addEventListener('scroll', () => { followOutput = nearBottom(); refreshScrollButton(); }, { passive: true });
+  $('scroll-latest')?.addEventListener('click', scrollToLatest);
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') { toggleSidebar(false); if ($('inspector') && !$('inspector').hidden) toggleInspector(false); }
+    if (event.key === 'Tab' && window.innerWidth <= 820 && $('sidebar')?.classList.contains('open')) {
+      const controls = [...$('sidebar').querySelectorAll('button:not([disabled]), input, a[href]')];
+      const first = controls[0]; const last = controls[controls.length - 1];
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+    }
+  });
+  let inspectorCompact = window.innerWidth <= 1100;
+  window.addEventListener('resize', () => {
+    if ($('sidebar')) $('sidebar').inert = window.innerWidth <= 820 && !$('sidebar').classList.contains('open');
+    const compact = window.innerWidth <= 1100;
+    if (compact && !inspectorCompact && $('inspector') && !$('inspector').hidden) toggleInspector(false);
+    inspectorCompact = compact;
+  });
+  if ($('sidebar')) $('sidebar').inert = window.innerWidth <= 820 && !$('sidebar').classList.contains('open');
+}
+function init() {
+  try {
+    const theme = localStorage.getItem(THEME_STORAGE_KEY);
+    if (theme === 'dark' || theme === 'light') document.documentElement.dataset.theme = theme;
+  } catch (_) {}
+  bindEvents();
+  if ($('inspector')) $('inspector').hidden = window.innerWidth <= 1100;
+  $('inspector-toggle')?.setAttribute('aria-pressed', String(window.innerWidth > 1100));
+  $('inspector-toggle')?.setAttribute('aria-expanded', String(window.innerWidth > 1100));
+  setRunning(false);
+  conversations = loadConversations();
+  if (!conversations.length) newConversation();
+  else {
+    const recent = [...conversations].sort((a, b) => b.updatedAt - a.updatedAt)[0];
+    void selectConversation(recent.id);
+  }
+  void checkHealth();
+}
+if (!window.__PLAYGROUND_TEST__) init();
 
-function h(s) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
-
-init();
-</script>
+  </script>
 </body>
 </html>
