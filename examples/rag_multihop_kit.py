@@ -61,12 +61,12 @@ DOCS = [
          content="# 骨质疏松禁忌\n肾功能不全患者禁忌使用双膦酸盐类药物M。"),
     dict(logical_id="bisphosphonate-dose", title="双膦酸盐用法",
          content="# 双膦酸盐用法\n双膦酸盐类药物M成人推荐剂量为每周一次70mg，晨起空腹服用。"),
-    # sequential_htn_elderly -- question never says "降压药Y"
+    # sequential_htn_elderly -- question never names antihypertensive Y
     dict(logical_id="htn-firstline", title="一线降压药",
          content="# 一线降压药\n成人高血压一线推荐用药为降压药Y。证据等级：A。"),
     dict(logical_id="htn-elderly-dose", title="老年剂量",
          content="# 老年剂量\n降压药Y在老年人群体的推荐剂量为每日2.5mg，从低剂量起始。"),
-    # sequential_pneumonia_pregnancy -- question never says "抗生素Q"
+    # sequential_pneumonia_pregnancy -- question never names antibiotic Q
     dict(logical_id="pneumonia-firstline", title="感染一线用药",
          content="# 感染一线用药\n成人社区获得性肺炎一线推荐使用抗生素Q。证据等级：A。"),
     dict(logical_id="antibiotic-pregnancy-grade", title="抗生素妊娠分级",
@@ -93,10 +93,10 @@ _DISTRACTOR_TOPICS = [
     ("慢性阻塞性肺疾病管理", "慢性阻塞性肺疾病稳定期首选长效支气管扩张剂，急性加重期需评估是否使用抗生素。"),
     ("骨折术后康复", "骨折内固定术后早期康复应循序渐进，避免过早负重导致内固定失效。"),
     ("急性胃肠炎补液", "急性胃肠炎伴脱水首选口服补液盐，重度脱水或呕吐严重者需静脉补液。"),
-    # These two specifically compete on "老年"+"剂量" lexical overlap with
+    # These two compete on the Chinese terms for "elderly" and "dose" with
     # htn-elderly-dose (verified: without them, a bare single-shot query
-    # for "一线用药在老年人的推荐剂量" finds htn-elderly-dose by keyword
-    # overlap alone, without ever needing to know the drug is 降压药Y --
+    # for "recommended first-line drug dose in elderly patients" finds htn-elderly-dose by keyword
+    # overlap alone, without needing to know the drug is antihypertensive Y --
     # not a real test of the sequential-dependency problem this task is
     # supposed to probe).
     ("他汀类药物老年人剂量", "老年人使用他汀类药物降脂治疗需从低剂量起始，定期监测肝功能。"),

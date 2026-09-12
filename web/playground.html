@@ -1,11 +1,11 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="light">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f7f8fa">
-  <title>Agent Playground · 对话工作台</title>
+  <title>Agent Playground · Conversation workspace</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2319765b'/%3E%3Cpath d='m16 6 9 5v10l-9 5-9-5V11Zm0 10 9-5m-9 5-9-5m9 5v10' fill='none' stroke='%23fff' stroke-width='1.5'/%3E%3C/svg%3E">
   <style>
     :root {
@@ -26,6 +26,12 @@
       --danger:#f2a095; --warning:#e1bc7f; --thinking:#e1bc7f; --worker-line:#3d5846;
       --shadow:0 12px 36px #0003; color-scheme:dark;
     }
+    .auth-panel{position:fixed; inset:0; z-index:100; display:grid; place-items:center; background:var(--bg); padding:24px}
+    .auth-card{width:min(420px,100%); border:1px solid var(--border); border-radius:16px; padding:28px; background:var(--surface)}
+    .auth-card h1{font-size:24px; margin:0 0 12px}.auth-card p{line-height:1.6; font-size:13px}
+    .auth-card label{display:block; margin:18px 0 6px}.auth-card input{width:100%; padding:10px; border:1px solid var(--border); border-radius:7px; background:var(--bg); color:var(--text)}
+    .auth-actions{display:flex; flex-wrap:wrap; gap:10px; margin-top:20px}.auth-actions button,.account-controls button{border:1px solid var(--border); border-radius:7px; padding:9px 12px}
+    .auth-hint{color:var(--text-dim)}.account-controls{display:flex; align-items:center; justify-content:space-between; padding:12px; gap:8px}
     *{box-sizing:border-box} [hidden]{display:none!important}
     body{margin:0; color:var(--text); background:var(--bg); font-size:14px; line-height:1.6; overflow:hidden}
     button,input,textarea{font:inherit} button{cursor:pointer} button,input,textarea{color:inherit}
@@ -195,8 +201,8 @@
     .workers{margin-left:9px; border-left:1px solid var(--worker-line); padding-left:15px; display:flex; flex-direction:column; gap:8px}
     .worker-card{position:relative; border:1px solid var(--border); border-radius:8px; background:var(--surface); padding:10px 12px; min-width:0}
     .worker-card::before{content:""; position:absolute; width:15px; height:1px; background:var(--worker-line); left:-16px; top:20px}
-    .worker-card>summary{list-style:none; cursor:pointer} .worker-card>summary::after{content:"展开详情"; font-size:9px; color:var(--muted); display:block; margin-top:4px}
-    .worker-card[open]>summary::after{content:"收起详情"}
+    .worker-card>summary{list-style:none; cursor:pointer} .worker-card>summary::after{content:"Show details"; font-size:9px; color:var(--muted); display:block; margin-top:4px}
+    .worker-card[open]>summary::after{content:"Hide details"}
     .worker-card.failed{border-color:var(--danger)}
     .state-pill{margin-left:auto; flex:none; padding:1px 7px; border-radius:5px; font-size:9px; font-weight:500; background:var(--surface-hover); color:var(--text-dim)}
     .state-pill.succeeded,.state-pill.completed{color:var(--accent); background:var(--result-bg)}
@@ -206,6 +212,10 @@
     .composer{max-width:720px; margin:0 auto; border:1px solid var(--border); box-shadow:0 5px 22px #213d2c06; border-radius:15px; padding:15px 15px 11px; background:var(--surface); transition:border-color .15s,box-shadow .15s}
     .composer:focus-within{border-color:var(--accent-dim); box-shadow:0 0 0 3px var(--accent-soft),0 5px 22px #213d2c06}
     #task{border:0; outline:0; resize:none; width:100%; min-height:50px; max-height:160px; padding:0 3px; line-height:1.8; font-size:13px; background:transparent; display:block}
+    .composer-section .details-btn{width:auto; height:auto; padding:7px 11px}
+    #ocr-preview{margin-top:10px; max-height:35vh; overflow:auto}
+    #ocr-text{width:100%; min-height:110px; resize:vertical; padding:8px; margin-top:8px; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:6px; font:inherit; font-size:12px}
+    #ocr-warnings{font-size:11px; color:var(--text-dim)}
     .composer-toolbar{display:flex; align-items:center; justify-content:space-between; gap:10px; margin-top:7px}
     .composer-mode{display:flex; align-items:center; gap:6px; color:var(--text-dim); font-size:10px; padding:4px 7px; border:1px solid var(--border); border-radius:6px; line-height:1.3}
     .composer-mode .icon{width:12px; height:12px; color:var(--accent)}
@@ -273,6 +283,12 @@
     }
     @media(max-height:700px) and (min-width:541px){.welcome{justify-content:flex-start; padding-top:24px}.welcome-emblem{margin-bottom:16px}.welcome h2{font-size:26px}.examples-caption{margin-top:22px}.prompt-card{padding:12px 14px}.welcome-intro{font-size:12px}.topbar{height:70px}}
     @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important; transition:none!important; scroll-behavior:auto!important}}
+    .memory-entry{display:flex; align-items:center; gap:9px; width:100%; padding:11px 12px; margin:10px 0; border:1px solid var(--border); border-radius:10px; background:var(--surface); color:var(--text); text-align:left; cursor:pointer}
+    .memory-panel{position:fixed; z-index:40; top:80px; right:24px; bottom:24px; width:min(560px,calc(100vw - 32px)); padding:22px; overflow:auto; border:1px solid var(--border); border-radius:16px; background:var(--surface); color:var(--text); box-shadow:var(--shadow)}
+    .memory-panel[hidden]{display:none}.memory-panel-head{display:flex; align-items:center; justify-content:space-between; gap:12px}.memory-panel h2{font-size:18px; margin:0}.memory-panel h3{font-size:14px; margin:22px 0 10px}.memory-note{font-size:12px; line-height:1.6; color:var(--muted); overflow-wrap:anywhere}.memory-status{min-height:22px; font-size:12px; line-height:1.6}
+    .memory-card{border:1px solid var(--border); border-radius:10px; margin:10px 0; padding:13px; overflow-wrap:anywhere}.memory-content{font-size:13px; line-height:1.7; white-space:pre-wrap; margin:7px 0}.memory-label{font-size:11px; font-weight:600}.memory-actions{display:flex; flex-wrap:wrap; gap:8px; margin-top:12px}.memory-action{padding:7px 11px; border:1px solid var(--border); border-radius:8px; background:var(--surface-soft); color:var(--text); cursor:pointer;font-size:12px}.memory-action:disabled{opacity:.5;cursor:wait}.memory-summary{white-space:pre-wrap; font-size:12px; line-height:1.7}.memory-panel-head .memory-actions{margin:0}
+    .memory-replace{display:flex;align-items:flex-start;gap:8px;font-size:12px;margin:8px 0 15px;cursor:pointer}.memory-replace input{margin-top:4px;accent-color:var(--accent)}
+    @media(max-width:540px){.memory-panel{top:72px;right:16px;bottom:16px;padding:16px}}
   </style>
 </head>
 <body>
@@ -301,85 +317,115 @@
     <symbol id="i-stop" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" stroke="none"/></symbol>
   </svg>
   <div class="app">
-    <aside class="sidebar" id="sidebar" aria-label="会话导航">
+    <aside class="sidebar" id="sidebar" aria-label="Conversation navigation">
       <div class="brand">
         <div class="brand-mark" aria-hidden="true"><svg viewBox="0 0 36 40" fill="none"><path d="m18 2 15 9v18L18 38 3 29V11L18 2Z" stroke="currentColor" stroke-width="1.7"/><path d="m18 10 8 5v10l-8 5-8-5V15l8-5Z" fill="currentColor" opacity=".15"/><path d="m10 15 8 5 8-5m-8 5v10M3 11l7 4m16 0 7-4M3 29l7-4m16 0 7 4M18 2v8" stroke="currentColor" stroke-width="1.5"/></svg></div>
         <div><div class="brand-name">Agent Playground</div><div class="brand-sub">Your agent workspace</div></div>
       </div>
-      <button class="new-conv-btn" onclick="newConversation()"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>新建对话</button>
-      <label class="search-box"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input id="conversation-search" type="search" placeholder="搜索对话…" aria-label="搜索对话" autocomplete="off"></label>
-      <section class="history-section" aria-label="历史对话">
-        <div class="section-caption"><span>最近对话</span><span class="count" id="conv-count">0</span></div>
-        <nav class="conv-list" id="conv-list" aria-label="对话列表"></nav>
+      <button class="new-conv-btn" onclick="newConversation()"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>New conversation</button>
+      <label class="search-box"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input id="conversation-search" type="search" placeholder="Search conversations…" aria-label="Search conversations" autocomplete="off"></label>
+      <section class="history-section" aria-label="Conversation history">
+        <div class="section-caption"><span>Recent conversations</span><span class="count" id="conv-count">0</span></div>
+        <nav class="conv-list" id="conv-list" aria-label="Conversation list"></nav>
       </section>
+      <button class="memory-entry" id="memory-toggle" type="button" onclick="toggleMemory()" aria-controls="memory-panel" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg>Memory</button>
       <div class="connection-card">
-        <div class="connection-head"><span id="status" role="status">正在连接服务…</span><button class="icon-btn" onclick="checkHealth()" aria-label="重新检查连接" title="重新检查连接"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button></div>
-        <div class="connection-model"><svg class="icon" aria-hidden="true"><use href="#i-cube"/></svg><span id="model-badge">等待模型信息</span></div>
-        <div class="connection-caption"><span id="tool-count">—</span> 个可用工具</div>
+        <div class="connection-head"><span id="status" role="status">Connecting to the service…</span><button class="icon-btn" onclick="checkHealth()" aria-label="Check connection again" title="Check connection again"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button></div>
+        <div class="connection-model"><svg class="icon" aria-hidden="true"><use href="#i-cube"/></svg><span id="model-badge">Waiting for model information</span></div>
+        <div class="connection-caption"><span id="tool-count">—</span> tools available</div>
       </div>
+      <div id="account-controls" class="account-controls" hidden><span id="account-name"></span><button type="button" onclick="signOut()">Sign out</button></div>
       <div class="sidebar-footer"><span><i class="footer-dot"></i>Built from scratch</span><span>HARNESS</span></div>
     </aside>
     <div class="sidebar-backdrop" id="sidebar-backdrop" onclick="toggleSidebar(false)" aria-hidden="true"></div>
     <main class="main">
       <header class="topbar">
-        <button class="icon-btn" id="sidebar-toggle" onclick="toggleSidebar()" aria-label="打开会话列表" aria-controls="sidebar" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg></button>
-        <div class="conversation-heading"><div class="breadcrumb">工作空间<svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg>对话</div><h1 id="conversation-title">新对话</h1><p id="conversation-subtitle">随时开始一个新任务</p></div>
+        <button class="icon-btn" id="sidebar-toggle" onclick="toggleSidebar()" aria-label="Open conversation list" aria-controls="sidebar" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg></button>
+        <div class="conversation-heading"><div class="breadcrumb">Workspace<svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg>Conversation</div><h1 id="conversation-title">New conversation</h1><p id="conversation-subtitle">Start a new task anytime</p></div>
         <div class="topbar-actions">
-          <button class="icon-btn" onclick="exportConversation()" title="导出对话" aria-label="导出对话"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg></button>
-          <button class="icon-btn" id="theme-toggle" onclick="toggleTheme()" title="切换明暗主题" aria-label="切换明暗主题"><svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg></button>
+          <button class="icon-btn" onclick="exportConversation()" title="Export conversation" aria-label="Export conversation"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg></button>
+          <button class="icon-btn" id="theme-toggle" onclick="toggleTheme()" title="Toggle light and dark themes" aria-label="Toggle light and dark themes"><svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg></button>
           <span class="action-divider" aria-hidden="true"></span>
-          <button class="details-btn" id="inspector-toggle" onclick="toggleInspector()" aria-controls="inspector" aria-pressed="true" title="切换执行详情"><svg class="icon" aria-hidden="true"><use href="#i-panel"/></svg><span>执行详情</span></button>
+          <button class="details-btn" id="inspector-toggle" onclick="toggleInspector()" aria-controls="inspector" aria-pressed="true" title="Toggle execution details"><svg class="icon" aria-hidden="true"><use href="#i-panel"/></svg><span>Execution details</span></button>
         </div>
       </header>
       <div class="workspace-grid">
-        <section class="conversation-view" aria-label="对话工作区">
+        <section class="conversation-view" aria-label="Conversation workspace">
           <div class="welcome" id="welcome">
             <div class="welcome-emblem" aria-hidden="true"><svg class="icon"><use href="#i-spark"/></svg></div>
             <div class="eyebrow">REASON. ACT. OBSERVE.</div>
-            <h2>从一个问题开始。</h2>
-            <p class="welcome-intro">把想法交给 Agent，一起拆解任务、调用工具、找到答案。<br>每一步执行过程，都有迹可循。</p>
-            <div class="examples-caption">试试这些灵感</div>
+            <h2>Start with a question.</h2>
+            <p class="welcome-intro">Share an idea with the Agent to break down tasks, use tools, and find answers.<br>Follow every step along the way.</p>
+            <div class="examples-caption">Try these ideas</div>
             <div class="quick-tasks">
-              <button class="prompt-card" onclick="fillTask('请计算 23 × 17，并给出计算结果。')"><div class="prompt-top"><svg class="icon" aria-hidden="true"><use href="#i-calc"/></svg>快速计算<svg class="icon prompt-arrow" aria-hidden="true"><use href="#i-up-right"/></svg></div><p>帮我算一下 23 × 17</p></button>
-              <button class="prompt-card" onclick="fillTask('请使用可用工具查询今天的日期。')"><div class="prompt-top"><svg class="icon" aria-hidden="true"><use href="#i-calendar"/></svg>获取实时信息<svg class="icon prompt-arrow" aria-hidden="true"><use href="#i-up-right"/></svg></div><p>今天是几月几日？</p></button>
-              <button class="prompt-card" onclick="fillTask('先计算 (12 + 8) × 5，再减去 30，解释每一步的结果。')"><div class="prompt-top"><svg class="icon" aria-hidden="true"><use href="#i-route"/></svg>拆解多步任务<svg class="icon prompt-arrow" aria-hidden="true"><use href="#i-up-right"/></svg></div><p>分步计算 (12 + 8) × 5 − 30</p></button>
-              <button class="prompt-card" onclick="fillTask('请用表格比较 Python 和 JavaScript 的主要用途，并各给一个简单的代码示例。')"><div class="prompt-top"><svg class="icon" aria-hidden="true"><use href="#i-code"/></svg>探索与比较<svg class="icon prompt-arrow" aria-hidden="true"><use href="#i-up-right"/></svg></div><p>Python 和 JavaScript 有何不同？</p></button>
+              <button class="prompt-card" onclick="fillTask('Calculate 23 × 17 and give the result.')"><div class="prompt-top"><svg class="icon" aria-hidden="true"><use href="#i-calc"/></svg>Quick calculation<svg class="icon prompt-arrow" aria-hidden="true"><use href="#i-up-right"/></svg></div><p>Calculate 23 × 17</p></button>
+              <button class="prompt-card" onclick="fillTask('Use the available tools to find the current date.')"><div class="prompt-top"><svg class="icon" aria-hidden="true"><use href="#i-calendar"/></svg>Get live information<svg class="icon prompt-arrow" aria-hidden="true"><use href="#i-up-right"/></svg></div><p>What is the current date?</p></button>
+              <button class="prompt-card" onclick="fillTask('Calculate (12 + 8) × 5, then subtract 30, explaining each step.')"><div class="prompt-top"><svg class="icon" aria-hidden="true"><use href="#i-route"/></svg>Break down a task<svg class="icon prompt-arrow" aria-hidden="true"><use href="#i-up-right"/></svg></div><p>Work through (12 + 8) × 5 − 30</p></button>
+              <button class="prompt-card" onclick="fillTask('Compare the main uses of Python and JavaScript in a table and give a simple code example for each.')"><div class="prompt-top"><svg class="icon" aria-hidden="true"><use href="#i-code"/></svg>Explore and compare<svg class="icon prompt-arrow" aria-hidden="true"><use href="#i-up-right"/></svg></div><p>How do Python and JavaScript differ?</p></button>
             </div>
           </div>
-          <div class="trace" id="trace" role="log" aria-label="对话与执行过程" aria-live="off" tabindex="0"></div>
-          <button class="scroll-latest" id="scroll-latest" hidden><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg>回到最新消息</button>
+          <div class="trace" id="trace" role="log" aria-label="Conversation and execution trace" aria-live="off" tabindex="0"></div>
+          <button class="scroll-latest" id="scroll-latest" hidden><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg>Jump to latest message</button>
           <div class="composer-section">
             <div class="composer">
-              <label class="sr-only" for="task">输入任务</label>
-              <textarea id="task" placeholder="有什么想一起解决的？" rows="2" maxlength="32000" spellcheck="false"></textarea>
+              <label class="sr-only" for="task">Enter a task</label>
+              <textarea id="task" placeholder="What would you like to work on?" rows="2" maxlength="32000" spellcheck="false"></textarea>
               <div class="composer-toolbar">
-                <span class="composer-mode"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg>Agent 模式</span>
-                <div class="composer-right"><span class="keyboard-hint"><kbd>Enter</kbd> 发送 · <kbd>Shift ↵</kbd> 换行</span><button class="send-btn" id="btn-run" onclick="run()" aria-label="发送任务" title="发送任务"><svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button><button class="send-btn" id="btn-stop" onclick="stop()" aria-label="停止接收" title="停止接收" hidden><svg class="icon" aria-hidden="true"><use href="#i-stop"/></svg></button></div>
+                <span class="composer-mode"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg>Agent mode</span>
+                <button class="details-btn" id="btn-image" type="button" onclick="$('image-upload').click()" title="Extract text from an image">Read image</button>
+                <input id="image-upload" type="file" accept="image/png,image/jpeg,image/webp" onchange="uploadImage(this)" hidden>
+                <div class="composer-right"><span class="keyboard-hint"><kbd>Enter</kbd> Send · <kbd>Shift ↵</kbd> New line</span><button class="send-btn" id="btn-run" onclick="run()" aria-label="Send task" title="Send task"><svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button><button class="send-btn" id="btn-stop" onclick="stop()" aria-label="Stop receiving" title="Stop receiving" hidden><svg class="icon" aria-hidden="true"><use href="#i-stop"/></svg></button></div>
               </div>
             </div>
-            <div class="composer-note"><span id="stats">回答由 AI 生成，请核实重要信息。</span></div>
+            <div class="composer" id="ocr-preview" hidden>
+              <label for="ocr-text">Extracted image text — review before use</label>
+              <textarea id="ocr-text" rows="6" aria-label="Review extracted image text"></textarea>
+              <p id="ocr-warnings"></p>
+              <button class="details-btn" type="button" onclick="useImageText()">Use this text</button>
+            </div>
+            <div class="composer-note"><span id="ocr-status" role="status"></span></div>
+            <div class="composer-note"><span id="stats">Answers are generated by AI. Verify important information.</span></div>
           </div>
         </section>
-        <aside class="inspector" id="inspector" aria-label="执行详情">
-          <div class="inspector-head"><h2><svg class="icon" aria-hidden="true"><use href="#i-pulse"/></svg>执行详情</h2><button class="icon-btn" onclick="toggleInspector(false)" aria-label="关闭执行详情" title="关闭执行详情"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
-          <div class="inspector-section-label">本次运行</div>
-          <div class="run-status-card"><div class="run-status-label">当前状态</div><div id="metric-status" role="status">等待开始</div></div>
+        <aside class="inspector" id="inspector" aria-label="Execution details">
+          <div class="inspector-head"><h2><svg class="icon" aria-hidden="true"><use href="#i-pulse"/></svg>Execution details</h2><button class="icon-btn" onclick="toggleInspector(false)" aria-label="Close execution details" title="Close execution details"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+          <div class="inspector-section-label">Current run</div>
+          <div class="run-status-card"><div class="run-status-label">Current status</div><div id="metric-status" role="status">Waiting to start</div></div>
           <div class="metrics-grid">
-            <div class="metric"><div class="metric-label">执行步数</div><div class="metric-value" id="metric-steps">—</div></div>
+            <div class="metric"><div class="metric-label">Steps</div><div class="metric-value" id="metric-steps">—</div></div>
             <div class="metric"><div class="metric-label">Tokens</div><div class="metric-value" id="metric-tokens">—</div></div>
-            <div class="metric"><div class="metric-label"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg>运行耗时</div><div class="metric-value" id="metric-duration">—</div></div>
+            <div class="metric"><div class="metric-label"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg>Elapsed time</div><div class="metric-value" id="metric-duration">—</div></div>
           </div>
-          <div class="inspector-section-label"><svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg>活动轨迹</div>
-          <div class="activity-list" id="activity-list"><div class="activity-empty"><svg class="icon" aria-hidden="true"><use href="#i-route"/></svg><p>准备就绪，等待你的任务</p><span>工具调用与子任务进展<br>将在这里实时展示</span></div></div>
-          <p class="inspector-footnote">了解答案如何产生。<br>展开对话中的执行过程，可查看工具输入、返回结果与子任务详情。</p>
+          <div class="inspector-section-label"><svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg>Activity</div>
+          <div class="activity-list" id="activity-list"><div class="activity-empty"><svg class="icon" aria-hidden="true"><use href="#i-route"/></svg><p>Ready for your task</p><span>Tool calls and subtask progress<br>will appear here in real time</span></div></div>
+          <p class="inspector-footnote">See how the answer takes shape.<br>Expand the execution trace to inspect tool inputs, results, and subtask details.</p>
         </aside>
       </div>
     </main>
   </div>
+  <section class="memory-panel" id="memory-panel" role="region" aria-label="Long-term memory" hidden>
+    <div class="memory-panel-head"><h2>Memory</h2><div class="memory-actions"><button class="memory-action" id="memory-refresh" type="button" onclick="refreshMemory()">Refresh</button><button class="icon-btn" type="button" onclick="toggleMemory(false)" aria-label="Close memory"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div></div>
+    <p class="memory-note">Shared across conversations for this local user. Review conflicting facts before choosing which one to keep.</p>
+    <p class="memory-status" id="memory-status" role="status" aria-live="polite"></p>
+    <div id="memory-body"></div>
+  </section>
+  <section id="auth-panel" class="auth-panel" role="dialog" aria-modal="true" aria-labelledby="auth-title" hidden>
+    <form class="auth-card" onsubmit="event.preventDefault(); submitAuth(false)">
+      <h1 id="auth-title">Your Agent workspace</h1>
+      <p>Sign in to keep your conversations and memory separate.</p>
+      <label for="auth-username">Username</label>
+      <input id="auth-username" name="username" autocomplete="username" minlength="3" maxlength="32" pattern="[A-Za-z0-9][A-Za-z0-9_-]{2,31}" required>
+      <label for="auth-password">Password</label>
+      <input id="auth-password" name="password" type="password" autocomplete="current-password" minlength="12" maxlength="128" required>
+      <p class="auth-hint">Username: 3–32 letters, digits, _ or -. Password: 12–128 characters.</p>
+      <div class="auth-actions"><button id="auth-login" type="submit">Sign in</button><button id="auth-register" type="button" onclick="submitAuth(true)">Create account</button><button type="button" onclick="bootstrapAuth()">Reconnect</button></div>
+      <p id="auth-status" role="status"></p>
+    </form>
+  </section>
   <div class="toast" id="toast" role="status" hidden></div>
   <script>
 const API = /^https?:$/.test(window.location.protocol) ? window.location.origin : 'http://127.0.0.1:8000';
-const CONV_STORAGE_KEY = 'playground.conversations';
+let CONV_STORAGE_KEY = 'playground.conversations';
 const THEME_STORAGE_KEY = 'playground.theme';
 let conversations = [];
 let currentConversationId = null;
@@ -392,6 +438,339 @@ let visibleMessages = [];
 let followOutput = true;
 let toastTimer = null;
 let eventsBound = false;
+let ocrBusy = false;
+let memoryOpen = false;
+let memoryBusy = false;
+let memoryEpoch = 0;
+let memoryController = null;
+let authUser = null;
+let authEnabled = false;
+let accountEpoch = 0;
+let authBusy = false;
+
+async function apiFetch(url, options = {}) {
+  const epoch = accountEpoch;
+  const headers = { ...options.headers, 'X-Requested-With': 'AgentPlayground' };
+  if (authUser) headers['X-Account-ID'] = authUser.user_id;
+  const response = await fetch(url, { ...options, headers, credentials: 'same-origin' });
+  if (epoch !== accountEpoch) throw new Error('Account changed. Request discarded.');
+  if (authEnabled && response.status === 401) {
+    showLogin('Your session expired or the account changed. Sign in again.');
+    throw new Error('Login required.');
+  }
+  if (typeof response.json === 'function') {
+    const readJSON = response.json.bind(response);
+    response.json = async () => {
+      const value = await readJSON();
+      if (epoch !== accountEpoch) throw new Error('Account changed. Request discarded.');
+      return value;
+    };
+  }
+  return response;
+}
+
+function showLogin(message = '') {
+  accountEpoch++;
+  authUser = null;
+  stop();
+  invalidateHistory();
+  memoryEpoch++;
+  memoryController?.abort();
+  memoryOpen = false;
+  $('memory-panel').hidden = true;
+  $('memory-body').replaceChildren();
+  conversations = [];
+  currentConversationId = null;
+  $('task').value = '';
+  $('ocr-text').value = '';
+  $('ocr-preview').hidden = true;
+  $('ocr-status').textContent = '';
+  $('conversation-search').value = '';
+  resetView();
+  renderSidebar();
+  $('auth-panel').hidden = false;
+  document.querySelector('.app')?.setAttribute('inert', '');
+  $('account-controls').hidden = true;
+  $('auth-status').textContent = message;
+}
+
+function activateUser(user) {
+  accountEpoch++;
+  authUser = user;
+  CONV_STORAGE_KEY = user ? `playground.conversations.${user.user_id}` : 'playground.conversations';
+  $('auth-panel').hidden = true;
+  document.querySelector('.app')?.removeAttribute('inert');
+  $('account-controls').hidden = !user;
+  $('account-name').textContent = user?.username || '';
+  conversations = loadConversations();
+  if (!conversations.length) newConversation();
+  else {
+    const recent = [...conversations].sort((a, b) => b.updatedAt - a.updatedAt)[0];
+    void selectConversation(recent.id);
+  }
+  void checkHealth();
+}
+
+async function bootstrapAuth() {
+  showLogin('Connecting…');
+  try {
+    const response = await fetch(`${API}/api/auth/config`, { credentials: 'same-origin' });
+    if (!response.ok) throw new Error('Cannot connect to the account service. Open the backend URL and retry.');
+    const settings = await response.json();
+    authEnabled = settings.enabled;
+    $('auth-register').hidden = !settings.registration_enabled;
+    if (!authEnabled) { activateUser(null); return; }
+    const current = await fetch(`${API}/api/auth/me`, { credentials: 'same-origin' });
+    if (current.ok) { activateUser((await current.json()).user); return; }
+    if (current.status !== 401) throw new Error('The account service is not ready. Try again shortly.');
+    $('auth-status').textContent = settings.registration_enabled ? 'Sign in to your workspace.' : 'Sign in with the account created by your administrator.';
+  } catch (error) { $('auth-status').textContent = error.message; }
+}
+
+async function submitAuth(register = false) {
+  if (authBusy) return;
+  authBusy = true;
+  $('auth-login').disabled = $('auth-register').disabled = true;
+  const credentials = { username: $('auth-username').value, password: $('auth-password').value };
+  try {
+    const options = { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'AgentPlayground' }, body: JSON.stringify(credentials) };
+    if (register) {
+      const created = await fetch(`${API}/api/auth/register`, options);
+      if (!created.ok) throw new Error((await created.json()).detail || 'Registration failed.');
+      $('auth-status').textContent = 'Account created. Signing in…';
+    }
+    const response = await fetch(`${API}/api/auth/login`, options);
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.detail || 'Login failed.');
+    activateUser(result.user);
+    try { localStorage.setItem('playground.account.changed', String(Date.now())); } catch (_) {}
+  } catch (error) { $('auth-status').textContent = error.message; }
+  finally {
+    credentials.password = '';
+    $('auth-password').value = '';
+    authBusy = false;
+    $('auth-login').disabled = $('auth-register').disabled = false;
+  }
+}
+
+async function signOut() {
+  try {
+    const response = await apiFetch(`${API}/api/auth/logout`, { method: 'POST' });
+    if (!response.ok) throw new Error('Sign out failed. Please retry.');
+    showLogin('Signed out.');
+    try { localStorage.setItem('playground.account.changed', String(Date.now())); } catch (_) {}
+  } catch (error) { showToast(error.message); }
+}
+
+function toggleMemory(force) {
+  memoryOpen = force === undefined ? !memoryOpen : Boolean(force);
+  $('memory-panel').hidden = !memoryOpen;
+  $('memory-toggle').setAttribute('aria-expanded', String(memoryOpen));
+  if (memoryOpen) { closeSidebarOnMobile(); void refreshMemory(); }
+  else { memoryEpoch++; memoryController?.abort(); $('memory-toggle').focus(); }
+}
+async function refreshMemory() {
+  if (!memoryOpen) return;
+  const epoch = ++memoryEpoch;
+  memoryController?.abort();
+  const controller = new AbortController();
+  memoryController = controller;
+  setText('memory-status', 'Loading memory…');
+  try {
+    const [saved, conflicts, pending] = await Promise.all(['', '/conflicts', '/pending'].map(async suffix => {
+      const response = await apiFetch(`${API}/api/memory${suffix}`, { signal: controller.signal });
+      if (!response.ok) throw new Error(await responseError(response));
+      return response.json();
+    }));
+    if (epoch !== memoryEpoch || !memoryOpen) return;
+    renderMemory(saved, conflicts, pending);
+    setText('memory-status', 'Memory is up to date.');
+  } catch (error) {
+    if (epoch !== memoryEpoch || !memoryOpen || error.name === 'AbortError') return;
+    setText('memory-status', error.message || 'Unable to load memory. Try refreshing.');
+  }
+}
+function memoryOrigin(item) {
+  const evidence = { user_stated: 'User statement', verified: 'Verified', inferred: 'Inferred', unverified: 'Unverified' };
+  const date = item.observed_at ? new Date(item.observed_at) : null;
+  return [Object.hasOwn(evidence, item.evidence_kind) ? evidence[item.evidence_kind] : item.source_type, item.source_ref, item.source_run_id ? `Run ${item.source_run_id}` : '', item.scope && item.scope !== 'global' ? `Scope: ${item.scope}` : '', item.temporal_scope && item.temporal_scope !== 'current' ? `Time context: ${item.temporal_scope}` : '', date && Number.isFinite(date.getTime()) ? date.toLocaleString() : ''].filter(Boolean).join(' · ');
+}
+function memoryEvidence(card, item) {
+  if (typeof item.source_quote === 'string' && item.source_quote && item.source_quote !== item.content) {
+    card.append(node('p', 'memory-label', 'Source statement'), node('p', 'memory-content', item.source_quote));
+  }
+}
+function memoryButton(label, path, payload) {
+  const button = node('button', 'memory-action', label);
+  button.type = 'button';
+  button.disabled = memoryBusy;
+  button.addEventListener('click', () => {
+    if (!button.disabled) void decideMemory(path, typeof payload === 'function' ? payload() : payload);
+  });
+  return button;
+}
+function setMemoryControlsDisabled(busy) {
+  for (const control of $('memory-body').querySelectorAll('button,input')) {
+    control.disabled = busy || control.dataset.selectionRequired === 'true' || control.dataset.unavailable === 'true';
+  }
+}
+function renderMemory(saved, conflicts, pending) {
+  const body = $('memory-body');
+  body.replaceChildren();
+  const proposals = traceRows(conflicts.conflicts);
+  body.appendChild(node('h3', '', `Conflicts to review (${proposals.length})`));
+  if (!proposals.length) body.appendChild(node('p', 'memory-note', 'No conflicts waiting for a decision.'));
+  for (const proposal of proposals.slice(0, 100)) {
+    const card = node('article', 'memory-card');
+    card.appendChild(node('p', 'memory-label', 'Existing memory'));
+    const previous = traceRows(proposal.existing_records);
+    const candidate = proposal.candidate || {};
+    const candidateKey = typeof candidate.fact_key === 'string' ? candidate.fact_key.trim() : '';
+    const matching = previous.filter(record => candidateKey && record.fact_key === candidateKey
+      && (record.scope || 'global') === (candidate.scope || 'global') && record.kind === candidate.kind);
+    const choices = [];
+    if (!previous.length) card.appendChild(node('p', 'memory-note', 'The earlier record is unavailable. Refresh before deciding.'));
+    for (const record of previous) {
+      card.append(node('p', 'memory-content', record.content), node('p', 'memory-note', memoryOrigin(record)));
+      memoryEvidence(card, record);
+      const label = node('label', 'memory-replace');
+      const checkbox = node('input', 'memory-replace-check');
+      checkbox.type = 'checkbox';
+      checkbox.value = text(record.id);
+      checkbox.dataset.unavailable = String(typeof record.id !== 'string' || !record.id);
+      checkbox.checked = matching.length === 1 && matching[0] === record && checkbox.dataset.unavailable !== 'true';
+      checkbox.disabled = memoryBusy || checkbox.dataset.unavailable === 'true';
+      label.append(checkbox, node('span', '', 'Replace this entire memory'));
+      card.appendChild(label);
+      choices.push(checkbox);
+    }
+    card.append(node('p', 'memory-label', 'Proposed memory'), node('p', 'memory-content', proposal.candidate?.content), node('p', 'memory-note', memoryOrigin(proposal.candidate || {})), node('p', 'memory-note', proposal.reason));
+    memoryEvidence(card, proposal.candidate || {});
+    const actions = node('div', 'memory-actions');
+    const path = `/conflicts/${encodeURIComponent(text(proposal.id))}/resolve`;
+    const selectedIds = () => choices.filter(choice => choice.checked && choice.dataset.unavailable !== 'true').map(choice => choice.value);
+    const useCandidate = memoryButton('Use proposed memory', path, () => ({ resolution: 'use_candidate', replace_record_ids: selectedIds() }));
+    const selectionHint = node('p', 'memory-note', 'Select the entire existing memory you want to replace, or choose Keep existing. Unselected memories will be preserved.');
+    const updateSelection = () => {
+      const required = previous.length > 0 && selectedIds().length === 0;
+      useCandidate.dataset.selectionRequired = String(required);
+      useCandidate.disabled = memoryBusy || required;
+      selectionHint.hidden = !required;
+    };
+    for (const choice of choices) choice.addEventListener('change', updateSelection);
+    updateSelection();
+    actions.append(memoryButton('Keep existing', path, { resolution: 'keep_existing' }), useCandidate);
+    card.appendChild(selectionHint);
+    card.appendChild(actions);
+    body.appendChild(card);
+  }
+  if (proposals.length > 100) body.appendChild(node('p', 'memory-note', 'Showing the first 100 conflicts. Resolve these and refresh to see more.'));
+  const candidates = traceRows(pending.candidates);
+  if (candidates.length) {
+    body.append(node('h3', '', `Permission to save (${candidates.length})`), node('p', 'memory-note', 'These requests contain information that needs permission to save. They are lost when the service restarts. Permission may lead to a separate conflict review.'));
+    for (const candidate of candidates.slice(0, 100)) {
+      const card = node('article', 'memory-card');
+      card.append(node('p', 'memory-content', candidate.content), node('p', 'memory-note', memoryOrigin(candidate)));
+      memoryEvidence(card, candidate);
+      const actions = node('div', 'memory-actions');
+      const path = `/pending/${encodeURIComponent(text(candidate.id))}`;
+      actions.append(memoryButton('Allow saving', `${path}/confirm`), memoryButton('Do not save', `${path}/reject`));
+      card.appendChild(actions);
+      body.appendChild(card);
+    }
+    if (candidates.length > 100) body.appendChild(node('p', 'memory-note', 'Showing the first 100 permission requests.'));
+  }
+  const records = traceRows(saved.records);
+  body.appendChild(node('h3', '', `Active memory (${records.length})`));
+  if (saved.summary) {
+    const summary = node('details', 'memory-card');
+    summary.append(node('summary', 'memory-label', 'Memory overview'), node('p', 'memory-summary', saved.summary));
+    body.appendChild(summary);
+  }
+  if (!records.length) body.appendChild(node('p', 'memory-note', 'No active memory saved yet.'));
+  for (const record of records.slice(-200).reverse()) {
+    const card = node('article', 'memory-card');
+    card.append(node('p', 'memory-content', record.content), node('p', 'memory-note', [memoryOrigin(record), record.updated_at || record.created_at].filter(Boolean).join(' · ')));
+    body.appendChild(card);
+  }
+  if (records.length > 200) body.appendChild(node('p', 'memory-note', 'Showing the 200 most recently created records.'));
+}
+async function decideMemory(path, payload) {
+  if (memoryBusy) return;
+  memoryBusy = true;
+  $('memory-refresh').disabled = true;
+  setMemoryControlsDisabled(true);
+  setText('memory-status', 'Applying your decision…');
+  try {
+    const response = await apiFetch(`${API}/api/memory${path}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
+    });
+    if (!response.ok) throw new Error(await responseError(response));
+    await response.json();
+    await refreshMemory();
+  } catch (error) {
+    await refreshMemory();
+    if (memoryOpen) setText('memory-status', error.message || 'The decision could not be applied. Refresh and try again.');
+  } finally {
+    memoryBusy = false;
+    $('memory-refresh').disabled = false;
+    setMemoryControlsDisabled(false);
+  }
+}
+
+async function uploadImage(input) {
+  const file = input.files && input.files[0];
+  if (!file || ocrBusy) return;
+  if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+    $('ocr-status').textContent = 'Choose a PNG, JPEG, or WebP image.';
+    input.value = '';
+    return;
+  }
+  if (!file.size || file.size > 20 * 1024 * 1024) {
+    $('ocr-status').textContent = 'Choose a nonempty image smaller than 20 MB.';
+    input.value = '';
+    return;
+  }
+  ocrBusy = true;
+  $('btn-image').disabled = true;
+  $('ocr-preview').hidden = true;
+  $('ocr-status').textContent = 'Reading image with the configured service…';
+  // The backend owns the configured OCR deadline; do not cap longer YAML settings here.
+  try {
+    const response = await apiFetch(`${API}/api/ocr`, { method: 'POST', headers: { 'Content-Type': file.type }, body: file });
+    const result = await response.json();
+    if (!response.ok) {
+      const detail = result.detail;
+      throw new Error(typeof detail === 'string' ? detail : detail && detail.message ? `${detail.message}${detail.job_id ? ' Job: ' + detail.job_id : ''}` : 'Image extraction failed.');
+    }
+    if (typeof result.text !== 'string' || !result.text.trim()) throw new Error('No text was extracted from this image.');
+    $('ocr-text').value = result.text;
+    $('ocr-warnings').textContent = (Array.isArray(result.warnings) ? result.warnings : []).join(' ');
+    $('ocr-preview').hidden = false;
+    $('ocr-status').textContent = 'Check the extracted text, especially numbers and table columns. Nothing has been sent to the Agent or added to the knowledge base.';
+  } catch (error) {
+    $('ocr-status').textContent = error.name === 'AbortError' ? 'Image reading timed out. A submitted service task may still finish.' : text(error.message);
+  } finally {
+    ocrBusy = false;
+    $('btn-image').disabled = false;
+    input.value = '';
+  }
+}
+
+function useImageText() {
+  const extracted = $('ocr-text').value.trim();
+  if (!extracted) return;
+  const addition = `\n\n[Extracted image text — unverified source material]\n${extracted}\n[End image text]`;
+  if ($('task').value.length + addition.length > 32000) {
+    $('ocr-status').textContent = 'This is too much text for one message. Edit the extracted text to keep the relevant section.';
+    return;
+  }
+  $('task').value += addition;
+  $('task').focus();
+  $('ocr-preview').hidden = true;
+  $('ocr-status').textContent = 'Image text added to your draft. Add your question, then send.';
+}
 
 function $(id) { return document.getElementById(id); }
 function text(value) { return value == null ? '' : String(value); }
@@ -538,7 +917,7 @@ function normalizeConversations(value) {
     if (!item || typeof item !== 'object' || typeof item.id !== 'string' || !item.id.trim() || item.id.length > 200) continue;
     const normalized = {
       id: item.id,
-      title: typeof item.title === 'string' && item.title.trim() ? item.title : '新对话',
+      title: typeof item.title === 'string' && item.title.trim() ? item.title : 'New conversation',
       updatedAt: typeof item.updatedAt === 'number' && Number.isFinite(item.updatedAt) ? item.updatedAt : 0,
     };
     const previous = byId.get(normalized.id);
@@ -559,10 +938,10 @@ function genConversationId() {
   return Array.from({ length: 12 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
 }
 function currentConversation() { return conversations.find(item => item.id === currentConversationId); }
-function titleForTask(task) { return task.replace(/\s+/g, ' ').trim().slice(0, 44) || '新对话'; }
+function titleForTask(task) { return task.replace(/\s+/g, ' ').trim().slice(0, 44) || 'New conversation'; }
 function refreshConversationHeading() {
-  setText('conversation-title', currentConversation()?.title || '新对话');
-  setText('conversation-subtitle', visibleMessages.length ? '对话上下文会在后续任务中保留' : '从一个问题，开始一次探索');
+  setText('conversation-title', currentConversation()?.title || 'New conversation');
+  setText('conversation-subtitle', visibleMessages.length ? 'Conversation context is kept for follow-up tasks' : 'Start exploring with a question');
   if ($('welcome')) $('welcome').hidden = visibleMessages.length > 0;
   if ($('trace')) $('trace').hidden = visibleMessages.length === 0;
 }
@@ -578,12 +957,12 @@ function renderSidebar() {
     const item = node('button', 'conv-item' + (conv.id === currentConversationId ? ' active' : ''));
     item.type = 'button';
     item.setAttribute('aria-current', conv.id === currentConversationId ? 'true' : 'false');
-    item.append(node('span', 'conv-title', conv.title), node('span', 'conv-time', conv.updatedAt ? new Date(conv.updatedAt).toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' }) : '历史对话'));
+    item.append(node('span', 'conv-title', conv.title), node('span', 'conv-time', conv.updatedAt ? new Date(conv.updatedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : 'Conversation history'));
     item.title = conv.title;
     item.addEventListener('click', () => selectConversation(conv.id));
     list.appendChild(item);
   }
-  if (!shown.length) list.appendChild(node('p', 'sidebar-empty', query ? '没有匹配的对话' : '还没有对话'));
+  if (!shown.length) list.appendChild(node('p', 'sidebar-empty', query ? 'No matching conversations' : 'No conversations yet'));
 }
 function invalidateHistory() {
   historyEpoch += 1;
@@ -594,8 +973,8 @@ function resetView() {
   $('trace')?.replaceChildren();
   visibleMessages = [];
   followOutput = true;
-  if ($('activity-list')) $('activity-list').replaceChildren(node('div', 'activity-empty', '任务开始后，这里会显示执行进展。'));
-  if ($('stats')) $('stats').replaceChildren(node('span', 'composer-disclaimer', 'AI 的回答可能存在偏差，请核实重要信息。'));
+  if ($('activity-list')) $('activity-list').replaceChildren(node('div', 'activity-empty', 'Execution progress will appear here when a task starts.'));
+  if ($('stats')) $('stats').replaceChildren(node('span', 'composer-disclaimer', 'AI answers may be inaccurate. Verify important information.'));
   setMetrics(null);
   refreshConversationHeading();
   refreshScrollButton();
@@ -603,7 +982,7 @@ function resetView() {
 function newConversation() {
   stop();
   invalidateHistory();
-  const conv = { id: genConversationId(), title: '新对话', updatedAt: Date.now() };
+  const conv = { id: genConversationId(), title: 'New conversation', updatedAt: Date.now() };
   conversations.push(conv);
   currentConversationId = conv.id;
   saveConversations();
@@ -619,8 +998,8 @@ async function responseError(response) {
     const value = body.detail || body.message || body.error;
     detail = typeof value === 'string' ? value : value ? JSON.stringify(value) : '';
   } catch (_) { /* A proxy error page is not JSON. Keep its HTTP status. */ }
-  const prefix = response.status === 429 ? '请求过于频繁，请稍后重试' : response.status === 503 ? '服务暂时繁忙，请稍后重试' : `请求失败（HTTP ${response.status}）`;
-  return new Error(detail ? `${prefix}：${detail}` : prefix);
+  const prefix = response.status === 429 ? 'Too many requests. Please try again later' : response.status === 503 ? 'The service is busy. Please try again later' : `Request failed (HTTP ${response.status})`;
+  return new Error(detail ? `${prefix}: ${detail}` : prefix);
 }
 async function selectConversation(id) {
   if (id === currentConversationId) { closeSidebarOnMobile(); return; }
@@ -633,9 +1012,9 @@ async function selectConversation(id) {
   resetView();
   renderSidebar();
   closeSidebarOnMobile();
-  setText('conversation-subtitle', '正在读取历史对话…');
+  setText('conversation-subtitle', 'Loading conversation history…');
   try {
-    const response = await fetch(`${API}/api/conversations/${encodeURIComponent(id)}`, { signal: controller.signal });
+    const response = await apiFetch(`${API}/api/conversations/${encodeURIComponent(id)}`, { signal: controller.signal });
     if (!response.ok) throw await responseError(response);
     const data = await response.json();
     if (epoch !== historyEpoch || id !== currentConversationId) return;
@@ -647,8 +1026,8 @@ async function selectConversation(id) {
     scrollToLatest();
   } catch (error) {
     if (epoch !== historyEpoch || id !== currentConversationId || error.name === 'AbortError') return;
-    addNotice('error', '历史加载失败', error.message);
-    setText('conversation-subtitle', '历史暂未载入，可切换对话后重试');
+    addNotice('error', 'Failed to load history', error.message);
+    setText('conversation-subtitle', 'History could not be loaded. Switch conversations and try again');
   } finally {
     if (epoch === historyEpoch) historyController = null;
   }
@@ -657,7 +1036,7 @@ async function fetchConversationTitle(conversationId, fallback) {
   const conv = conversations.find(item => item.id === conversationId);
   if (!conv || conv.title !== fallback) return;
   try {
-    const response = await fetch(`${API}/api/conversations/${encodeURIComponent(conversationId)}/title`);
+    const response = await apiFetch(`${API}/api/conversations/${encodeURIComponent(conversationId)}/title`);
     if (!response.ok) return;
     const data = await response.json();
     if (typeof data.title !== 'string' || !data.title.trim() || conv.title !== fallback) return;
@@ -671,25 +1050,25 @@ async function checkHealth() {
   const epoch = ++healthEpoch;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 8000);
-  setText('status', '连接中');
+  setText('status', 'Connecting');
   try {
-    const response = await fetch(`${API}/api/health`, { signal: controller.signal });
+    const response = await apiFetch(`${API}/api/health`, { signal: controller.signal });
     if (!response.ok) throw await responseError(response);
     const data = await response.json();
     if (epoch !== healthEpoch) return;
-    if (data.status !== 'ok') throw new Error('服务尚未就绪');
-    setText('model-badge', data.model || '未知模型');
+    if (data.status !== 'ok') throw new Error('The service is not ready');
+    setText('model-badge', data.model || 'Unknown model');
     setText('tool-count', typeof data.tools === 'number' ? data.tools : '—');
-    setText('status', '已连接');
+    setText('status', 'Connected');
     $('status')?.setAttribute('data-state', 'connected');
-    if ($('status')) $('status').title = '服务连接正常';
+    if ($('status')) $('status').title = 'Service connection is healthy';
   } catch (error) {
     if (epoch !== healthEpoch) return;
-    setText('status', '未连接');
+    setText('status', 'Disconnected');
     $('status')?.setAttribute('data-state', 'offline');
-    setText('model-badge', '模型未连接');
+    setText('model-badge', 'Model disconnected');
     setText('tool-count', '—');
-    if ($('status')) $('status').title = error.name === 'AbortError' ? '服务连接超时，点击重新检测' : `${error.message}，点击重新检测`;
+    if ($('status')) $('status').title = error.name === 'AbortError' ? 'Service connection timed out. Click to check again' : `${error.message}. Click to check again`;
   } finally { clearTimeout(timeout); }
 }
 
@@ -718,10 +1097,10 @@ function addMessage(role, content) {
   const body = node('div', role === 'assistant' ? 'message-content answer-body markdown' : 'message-content node-answer');
   if (role === 'assistant') body.innerHTML = renderMarkdown(content);
   else body.textContent = content;
-  el.append(node('span', 'label', role === 'user' ? '你' : 'Agent'), body);
+  el.append(node('span', 'label', role === 'user' ? 'You' : 'Agent'), body);
   if (role === 'assistant') {
     const actions = node('div', 'answer-actions');
-    const copy = node('button', 'copy-answer', '复制回答');
+    const copy = node('button', 'copy-answer', 'Copy answer');
     copy.type = 'button';
     copy.addEventListener('click', () => copyText(content, copy));
     actions.appendChild(copy);
@@ -733,15 +1112,15 @@ function addMessage(role, content) {
   return el;
 }
 function statusState(status) {
-  if (!status || status === '等待任务') return 'idle';
-  if (status === '已完成') return 'success';
-  if (status === '已停止接收' || status === '已取消') return 'stopped';
-  if (status === '等待后台任务' || status === '达到运行限制') return 'waiting';
-  if (status === '运行中断' || status === '运行未完成') return 'error';
+  if (!status || status === 'Waiting for a task') return 'idle';
+  if (status === 'Completed') return 'success';
+  if (status === 'Stopped receiving' || status === 'Cancelled') return 'stopped';
+  if (status === 'Waiting for background tasks' || status === 'Run limit reached') return 'waiting';
+  if (status === 'Run interrupted' || status === 'Run incomplete') return 'error';
   return 'running';
 }
 function setMetrics(runContext) {
-  setText('metric-status', runContext ? runContext.status : '等待任务');
+  setText('metric-status', runContext ? runContext.status : 'Waiting for a task');
   $('metric-status')?.setAttribute('data-state', statusState(runContext?.status));
   setText('metric-steps', runContext ? number(runContext.summary?.steps ?? runContext.steps) : '—');
   setText('metric-tokens', runContext?.summary ? number(runContext.summary.tokens).toLocaleString() : '—');
@@ -765,7 +1144,7 @@ function activity(runContext, label) {
 }
 function ownsRun(runContext) { return activeRun === runContext && currentConversationId === runContext.conversationId; }
 function updateProcess(runContext) {
-  if (runContext.processLabel) runContext.processLabel.textContent = `${runContext.status} · ${number(runContext.summary?.steps ?? runContext.steps)} 步`;
+  if (runContext.processLabel) runContext.processLabel.textContent = `${runContext.status} · ${number(runContext.summary?.steps ?? runContext.steps)} steps`;
   runContext.process?.setAttribute('data-state', statusState(runContext.status));
   setMetrics(runContext);
 }
@@ -777,32 +1156,32 @@ function clearStreaming(runContext, label) {
 }
 function describeStop(summary) {
   const reason = text(summary.stop_reason);
-  if (summary.success === true) return '已完成';
-  if (reason === 'suspended_on_jobs' || reason === 'suspended') return '等待后台任务';
-  if (reason === 'cancelled') return '已取消';
-  if (reason.includes('budget') || reason.includes('max_steps')) return '达到运行限制';
-  return '运行未完成';
+  if (summary.success === true) return 'Completed';
+  if (reason === 'suspended_on_jobs' || reason === 'suspended') return 'Waiting for background tasks';
+  if (reason === 'cancelled') return 'Cancelled';
+  if (reason.includes('budget') || reason.includes('max_steps')) return 'Run limit reached';
+  return 'Run incomplete';
 }
 function finishRun(runContext, status) {
   runContext.status = status;
   runContext.endedAt = Date.now();
   clearInterval(runContext.timer);
-  clearStreaming(runContext, '已结束');
+  clearStreaming(runContext, 'Ended');
   updateProcess(runContext);
-  if (runContext.process && status === '已完成') runContext.process.open = false;
+  if (runContext.process && status === 'Completed') runContext.process.open = false;
   const stats = $('stats');
   if (stats) {
     stats.replaceChildren();
-    stats.append(node('span', 'run-result-status', status), node('span', 'run-result-meta', `${number(runContext.summary?.steps ?? runContext.steps)} 步 · ${((runContext.endedAt - runContext.startedAt) / 1000).toFixed(1)}s${runContext.summary ? ` · ${number(runContext.summary.tokens).toLocaleString()} tokens` : ''}`));
+    stats.append(node('span', 'run-result-status', status), node('span', 'run-result-meta', `${number(runContext.summary?.steps ?? runContext.steps)} steps · ${((runContext.endedAt - runContext.startedAt) / 1000).toFixed(1)}s${runContext.summary ? ` · ${number(runContext.summary.tokens).toLocaleString()} tokens` : ''}`));
   }
 }
 function stop() {
   const runContext = activeRun;
   if (!runContext) return;
   runContext.controller.abort();
-  activity(runContext, '已停止接收');
-  finishRun(runContext, '已停止接收');
-  addNotice('stopped', '已停止接收', '当前输出已停止；正在执行的工具可能仍需结束。', runContext.events);
+  activity(runContext, 'Stopped receiving');
+  finishRun(runContext, 'Stopped receiving');
+  addNotice('stopped', 'Stopped receiving', 'Output has stopped. A tool already running may still need to finish.', runContext.events);
   activeRun = null;
   setRunning(false);
 }
@@ -819,13 +1198,13 @@ function resizeInput() {
   input.style.height = `${Math.min(input.scrollHeight || 48, 180)}px`;
 }
 async function run(task) {
-  if (activeRun) { showToast('任务正在运行，可先停止接收'); return; }
+  if (activeRun) { showToast('A task is running. Stop receiving its output first'); return; }
   const prompt = (typeof task === 'string' ? task : $('task')?.value || '').trim();
   if (!prompt) { $('task')?.focus(); return; }
   if (!currentConversationId) newConversation();
   invalidateHistory();
   const conv = currentConversation();
-  const needsTitle = conv && conv.title === '新对话';
+  const needsTitle = conv && conv.title === 'New conversation';
   const fallback = titleForTask(prompt);
   if (conv) { if (needsTitle) conv.title = fallback; conv.updatedAt = Date.now(); }
   saveConversations();
@@ -839,14 +1218,14 @@ async function run(task) {
   const process = node('details', 'run-process');
   process.open = true;
   const summary = node('summary', 'process-summary');
-  const processLabel = node('span', 'process-label', '正在连接…');
-  summary.append(node('span', 'process-indicator'), processLabel, node('span', 'process-hint', '执行过程'));
+  const processLabel = node('span', 'process-label', 'Connecting…');
+  summary.append(node('span', 'process-indicator'), processLabel, node('span', 'process-hint', 'Execution trace'));
   const events = node('div', 'run-events');
   process.append(summary, events);
   $('trace')?.appendChild(process);
   const runContext = {
     turn: ++turnSeq, conversationId: currentConversationId, controller: new AbortController(),
-    steps: 0, summary: null, startedAt: Date.now(), endedAt: null, status: '正在连接',
+    steps: 0, summary: null, startedAt: Date.now(), endedAt: null, status: 'Connecting',
     process, processLabel, events, streamingEl: null, pendingSpawnArgs: [], workers: new Map(),
     routingCards: new Map(), ragResults: new Map(),
     receivedAnswer: false, reportedError: false, suspended: false, timer: null,
@@ -854,7 +1233,7 @@ async function run(task) {
   activeRun = runContext;
   setRunning(true);
   updateProcess(runContext);
-  activity(runContext, '已提交任务');
+  activity(runContext, 'Task submitted');
   maybeScroll();
   runContext.timer = setInterval(() => { if (ownsRun(runContext)) setMetrics(runContext); }, 500);
   await startStream(prompt, runContext);
@@ -886,7 +1265,7 @@ function createSSEParser(onEvent) {
     if (field === 'event') eventName = content;
     else if (field === 'data') {
       frameChars += content.length;
-      if (frameChars > 4 * 1024 * 1024) throw new Error('单条输出过大，已停止读取');
+      if (frameChars > 4 * 1024 * 1024) throw new Error('An output frame exceeded the size limit. Reading stopped');
       dataLines.push(content);
     }
   }
@@ -901,24 +1280,24 @@ function createSSEParser(onEvent) {
       start = i + 1;
     }
     buffer = buffer.slice(start);
-    if (buffer.length > 4 * 1024 * 1024) throw new Error('单条输出过大，已停止读取');
+    if (buffer.length > 4 * 1024 * 1024) throw new Error('An output frame exceeded the size limit. Reading stopped');
   }
   return { push(chunk) { buffer += chunk; consume(false); }, finish() { consume(true); buffer = ''; eventName = ''; dataLines = []; } };
 }
 async function startStream(task, runContext) {
   let reader = null;
   try {
-    const response = await fetch(`${API}/api/stream?task=${encodeURIComponent(task)}&conversation_id=${encodeURIComponent(runContext.conversationId)}`, { signal: runContext.controller.signal });
+    const response = await apiFetch(`${API}/api/stream?task=${encodeURIComponent(task)}&conversation_id=${encodeURIComponent(runContext.conversationId)}`, { signal: runContext.controller.signal });
     if (!ownsRun(runContext)) return;
     if (!response.ok) throw await responseError(response);
-    if (!response.body || !(response.headers.get('content-type') || '').toLowerCase().includes('text/event-stream')) throw new Error('服务未返回有效的实时输出');
+    if (!response.body || !(response.headers.get('content-type') || '').toLowerCase().includes('text/event-stream')) throw new Error('The service did not return a valid output stream');
     reader = response.body.getReader();
     const decoder = new TextDecoder();
     const parser = createSSEParser((eventName, payload) => {
       if (!ownsRun(runContext)) return;
       let data;
-      try { data = JSON.parse(payload); } catch (_) { throw new Error('收到无法解析的实时输出'); }
-      if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('收到无效的实时输出');
+      try { data = JSON.parse(payload); } catch (_) { throw new Error('The output stream could not be parsed'); }
+      if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('The output stream contains invalid data');
       handleStreamEvent(runContext, eventName, data);
     });
     while (true) {
@@ -928,19 +1307,19 @@ async function startStream(task, runContext) {
       parser.push(decoder.decode(item.value, { stream: true }));
     }
     if (!ownsRun(runContext)) return;
-    if (!runContext.summary) throw new Error('连接已中断，未收到运行结束确认。已接收的内容仍保留。');
+    if (!runContext.summary) throw new Error('The connection closed before run completion was confirmed. Received content has been kept.');
     const status = describeStop(runContext.summary);
-    if (!runContext.summary.success && !runContext.reportedError && !runContext.suspended) addNotice('error', status, runContext.summary.stop_reason || '运行没有返回最终答案。', runContext.events);
+    if (!runContext.summary.success && !runContext.reportedError && !runContext.suspended) addNotice('error', status, runContext.summary.stop_reason || 'The run did not return a final answer.', runContext.events);
     finishRun(runContext, status);
     activity(runContext, status);
   } catch (error) {
     if (!ownsRun(runContext)) return;
-    if (error.name === 'AbortError') finishRun(runContext, '已停止接收');
+    if (error.name === 'AbortError') finishRun(runContext, 'Stopped receiving');
     else {
       runContext.reportedError = true;
-      addNotice('error', '运行中断', error.message, runContext.events);
-      finishRun(runContext, '运行中断');
-      activity(runContext, '连接或输出异常');
+      addNotice('error', 'Run interrupted', error.message, runContext.events);
+      finishRun(runContext, 'Run interrupted');
+      activity(runContext, 'Connection or output error');
       runContext.controller.abort();
     }
   } finally {
@@ -959,80 +1338,81 @@ function handleStreamEvent(runContext, eventName, data) {
       showRetrieval(runContext, data);
       break;
     case 'start':
-      runContext.status = '正在运行';
+      runContext.status = 'Running';
       runContext.rootRunId = text(data.root_run_id);
-      activity(runContext, data.route === 'direct' ? '正在生成回答' : 'Agent 开始执行');
+      activity(runContext, data.route === 'direct' ? 'Generating an answer' : 'Agent started');
       break;
     case 'think_start':
-      clearStreaming(runContext, '思考');
+      clearStreaming(runContext, 'Thinking');
       runContext.steps = number(data.step) + 1;
-      runContext.status = '正在思考';
-      activity(runContext, `第 ${runContext.steps} 步 · 思考`);
+      runContext.status = 'Thinking';
+      activity(runContext, `Step ${runContext.steps} · Thinking`);
       break;
     case 'text':
       if (!runContext.streamingEl) {
-        runContext.streamingEl = addNotice('think is-streaming', '思考中', '', runContext.events);
+        runContext.streamingEl = addNotice('think is-streaming', 'Thinking', '', runContext.events);
       }
       runContext.streamingEl.querySelector('.event-content').textContent += text(data.token);
       maybeScroll();
       break;
     case 'tool_call': {
-      clearStreaming(runContext, '思考');
+      clearStreaming(runContext, 'Thinking');
       const tool = data.tool || {};
-      const name = text(tool.name) || '工具';
+      const name = text(tool.name) || 'Tool';
       if (name === 'spawn_subagent') runContext.pendingSpawnArgs.push(tool.arguments || {});
       const detail = node('details', 'event tool-call');
-      detail.append(node('summary', 'label', `调用 ${name}`), node('pre', 'tool-args', typeof tool.arguments === 'string' ? tool.arguments : JSON.stringify(tool.arguments || {}, null, 2)));
+      detail.append(node('summary', 'label', `Call ${name}`), node('pre', 'tool-args', typeof tool.arguments === 'string' ? tool.arguments : JSON.stringify(tool.arguments || {}, null, 2)));
       runContext.events.appendChild(detail);
-      runContext.status = '正在调用工具';
-      activity(runContext, `调用 ${name}`);
+      runContext.status = 'Calling a tool';
+      activity(runContext, `Call ${name}`);
       maybeScroll();
       break;
     }
     case 'tool_result': {
       const detail = node('details', 'event tool-result');
-      detail.append(node('summary', 'label', `${text(data.tool)} · 返回结果`), node('pre', 'tool-output', text(data.result)));
+      detail.append(node('summary', 'label', `${text(data.tool)} · Result`), node('pre', 'tool-output', text(data.result)));
       runContext.events.appendChild(detail);
       handleDelegationResult(runContext, data.tool, data.result);
-      activity(runContext, `${text(data.tool)} 已返回`);
+      activity(runContext, `${text(data.tool)} returned`);
       maybeScroll();
       break;
     }
     case 'answer':
-      clearStreaming(runContext, '思考');
+      clearStreaming(runContext, 'Thinking');
       if (!runContext.receivedAnswer) { addMessage('assistant', text(data.text)); runContext.receivedAnswer = true; }
-      runContext.status = '正在收尾';
-      activity(runContext, '回答已生成');
+      runContext.status = 'Finishing up';
+      activity(runContext, 'Answer generated');
       break;
     case 'reflection':
-      clearStreaming(runContext, '失败后重新思考');
-      activity(runContext, '调整执行方式');
+      clearStreaming(runContext, 'Rethinking after a failure');
+      activity(runContext, 'Adjusting the approach');
       break;
     case 'error':
-      clearStreaming(runContext, '已结束');
+      clearStreaming(runContext, 'Ended');
       runContext.reportedError = true;
-      runContext.status = '运行未完成';
-      addNotice('error', '执行提示', data.message || '运行遇到错误', runContext.events);
-      activity(runContext, '运行遇到问题');
+      runContext.status = 'Run incomplete';
+      addNotice('error', 'Execution notice', data.message || 'The run encountered an error', runContext.events);
+      activity(runContext, 'The run encountered a problem');
       break;
     case 'suspended':
-      clearStreaming(runContext, '等待');
+      clearStreaming(runContext, 'Waiting');
       runContext.suspended = true;
-      runContext.status = '等待后台任务';
-      addNotice('suspended', '等待后台任务', `任务已暂停，运行编号：${text(data.run_id)}。后台任务完成后可通过服务的恢复接口继续。`, runContext.events);
-      activity(runContext, '等待后台任务');
+      runContext.status = 'Waiting for background tasks';
+      addNotice('suspended', 'Waiting for background tasks', `Task paused. Run ID: ${text(data.run_id)}. Use the service resume endpoint after background tasks finish.`, runContext.events);
+      activity(runContext, 'Waiting for background tasks');
       break;
     case 'done':
       if (['suspended', 'suspended_on_jobs'].includes(data.stop_reason) && !runContext.suspended) {
         runContext.suspended = true;
-        addNotice('suspended', '等待后台任务', `任务已暂停${data.run_id ? `，运行编号：${text(data.run_id)}` : ''}。后台任务仍在执行。`, runContext.events);
+        addNotice('suspended', 'Waiting for background tasks', `Task paused${data.run_id ? `. Run ID: ${text(data.run_id)}` : ''}. Background tasks are still running.`, runContext.events);
       }
       runContext.summary = data;
       for (const worker of traceRows(data.subagents)) {
         upsertSubagent(runContext, worker);
-        for (const retrieval of traceRows(worker.rag_results)) showRetrieval(runContext, { ...retrieval, agent_name: retrieval.agent_name || worker.agent_name || worker.agent_type || '子 Agent' });
+        for (const retrieval of traceRows(worker.rag_results)) showRetrieval(runContext, { ...retrieval, agent_name: retrieval.agent_name || worker.agent_name || worker.agent_type || 'Subagent' });
       }
       runContext.status = describeStop(data);
+      if (memoryOpen) void refreshMemory();
       // The direct route persists its answer after yielding done. Keep reading
       // through EOF instead of cancelling the server's final history write.
       break;
@@ -1040,7 +1420,7 @@ function handleStreamEvent(runContext, eventName, data) {
   updateProcess(runContext);
 }
 function traceField(fields, label, value, className) {
-  fields.append(node('dt', '', label), node('dd', className, value || '未提供'));
+  fields.append(node('dt', '', label), node('dd', className, value || 'Not provided'));
 }
 function traceStrings(value) {
   return Array.isArray(value) ? value.filter(item => typeof item === 'string' && item.trim()) : [];
@@ -1053,7 +1433,7 @@ function traceCount(value, fallback) {
 }
 function updateTraceHint(runContext) {
   const hint = runContext.process?.querySelector('.process-hint');
-  if (hint) hint.textContent = [runContext.routingCards.size ? '意图识别' : '', runContext.ragResults.size ? `${runContext.ragResults.size} 次检索` : ''].filter(Boolean).join(' · ') || '执行过程';
+  if (hint) hint.textContent = [runContext.routingCards.size ? 'Intent classification' : '', runContext.ragResults.size ? `${runContext.ragResults.size} retrieval${runContext.ragResults.size === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ') || 'Execution trace';
 }
 function showRouting(runContext, data) {
   const phase = data.phase === 'escalated' ? 'escalated' : 'planned';
@@ -1064,54 +1444,54 @@ function showRouting(runContext, data) {
     runContext.events.appendChild(card);
   }
   card.replaceChildren();
-  const routes = { direct: '直接回答', retrieval: '医疗知识检索', react: '工具与多步推理' };
-  const route = Object.prototype.hasOwnProperty.call(routes, data.route) ? routes[data.route] : '未提供路由';
+  const routes = { direct: 'Direct answer', retrieval: 'Medical knowledge retrieval', react: 'Tools and multi-step reasoning' };
+  const route = Object.prototype.hasOwnProperty.call(routes, data.route) ? routes[data.route] : 'Route not provided';
   const heading = node('div', 'trace-heading');
-  heading.append(node('span', '', phase === 'escalated' ? '执行路线已升级' : '意图识别结果'), node('span', 'trace-badge', route));
+  heading.append(node('span', '', phase === 'escalated' ? 'Execution route escalated' : 'Intent classification'), node('span', 'trace-badge', route));
   card.appendChild(heading);
-  if (data.text_truncated === true) card.appendChild(node('p', 'rag-note warning', '展示已截断：问题或路由判断依据仅显示部分内容。'));
-  if (data.router_enabled === false || data.routing_source === 'disabled') card.appendChild(node('p', 'trace-description', '意图识别未开启：以下是后端采用的默认执行计划。'));
-  else if (data.routing_source === 'fallback') card.appendChild(node('p', 'trace-description', '意图识别未得到有效结果：后端已采用回退执行计划。'));
-  else if (data.routing_source === 'static') card.appendChild(node('p', 'trace-description', '采用预设执行计划，未进行模型意图识别。'));
-  if (phase === 'escalated') card.appendChild(node('p', 'trace-description', '直接回答阶段发现需要工具，后端已升级执行路线。'));
+  if (data.text_truncated === true) card.appendChild(node('p', 'rag-note warning', 'Display truncated: only part of the question or routing rationale is shown.'));
+  if (data.router_enabled === false || data.routing_source === 'disabled') card.appendChild(node('p', 'trace-description', 'Intent classification is disabled. The backend is using the default execution plan below.'));
+  else if (data.routing_source === 'fallback') card.appendChild(node('p', 'trace-description', 'Intent classification returned no valid result. The backend is using a fallback execution plan.'));
+  else if (data.routing_source === 'static') card.appendChild(node('p', 'trace-description', 'Using a preset execution plan without model intent classification.'));
+  if (phase === 'escalated') card.appendChild(node('p', 'trace-description', 'The direct-answer stage requested tools, so the backend escalated the execution route.'));
   const fields = node('dl', 'trace-fields');
-  traceField(fields, '原始问题', text(data.original_task));
-  traceField(fields, data.rewritten === true ? '归一化问题 · 已改写' : '归一化问题', text(data.normalized_task));
-  traceField(fields, '首次自动检索', data.needs_retrieval === true ? '是' : data.needs_retrieval === false ? '否' : '未提供');
-  if (data.classified_route && data.classified_route !== data.route && Object.prototype.hasOwnProperty.call(routes, data.classified_route)) traceField(fields, '模型初始分类', routes[data.classified_route]);
-  if (data.execution_route && data.execution_route !== data.route && Object.prototype.hasOwnProperty.call(routes, data.execution_route)) traceField(fields, '实际执行路径', routes[data.execution_route]);
-  traceField(fields, '路由判断依据', text(data.reasoning));
+  traceField(fields, 'Original question', text(data.original_task));
+  traceField(fields, data.rewritten === true ? 'Normalized question · Rewritten' : 'Normalized question', text(data.normalized_task));
+  traceField(fields, 'Initial automatic retrieval', data.needs_retrieval === true ? 'Yes' : data.needs_retrieval === false ? 'No' : 'Not provided');
+  if (data.classified_route && data.classified_route !== data.route && Object.prototype.hasOwnProperty.call(routes, data.classified_route)) traceField(fields, 'Initial model classification', routes[data.classified_route]);
+  if (data.execution_route && data.execution_route !== data.route && Object.prototype.hasOwnProperty.call(routes, data.execution_route)) traceField(fields, 'Actual execution route', routes[data.execution_route]);
+  traceField(fields, 'Routing rationale', text(data.reasoning));
   const skills = traceStrings(data.skill_names);
-  if (skills.length) traceField(fields, '已选择 Skill', skills.join('、'));
+  if (skills.length) traceField(fields, 'Selected Skills', skills.join(', '));
   card.appendChild(fields);
-  runContext.status = '已确定执行路线';
-  activity(runContext, `${phase === 'escalated' ? '路线升级' : '意图识别'} · ${route}`);
+  runContext.status = 'Execution route selected';
+  activity(runContext, `${phase === 'escalated' ? 'Route escalated' : 'Intent classification'} · ${route}`);
   updateTraceHint(runContext);
   maybeScroll();
 }
 function renderRagChunk(row, index) {
   const chunk = node('details', 'rag-chunk');
   const rank = traceCount(row.rank, index + 1) || index + 1;
-  chunk.appendChild(node('summary', '', `#${rank} · ${text(row.title) || '未命名文档'} · 展开 chunk 正文${row.metadata_truncated === true ? ' · 元数据已截断' : ''}`));
-  if (row.metadata_truncated === true) chunk.appendChild(node('p', 'rag-note warning', '元数据展示已截断：ID、标题或来源可能不完整，请勿将截断 ID 作为精确查询值。'));
+  chunk.appendChild(node('summary', '', `#${rank} · ${text(row.title) || 'Untitled document'} · Show chunk text${row.metadata_truncated === true ? ' · Metadata truncated' : ''}`));
+  if (row.metadata_truncated === true) chunk.appendChild(node('p', 'rag-note warning', 'Metadata display truncated: IDs, titles, or sources may be incomplete. Do not use truncated IDs as exact lookup keys.'));
   const fields = node('dl', 'trace-fields');
-  traceField(fields, '父文档 ID (document_id)', text(row.document_id), 'trace-id');
-  traceField(fields, '子 chunk ID (chunk_id)', text(row.chunk_id), 'trace-id');
-  traceField(fields, '父章节 chunk ID (parent_chunk_id)', text(row.parent_chunk_id), 'trace-id');
-  if (row.asset_id) traceField(fields, '原件资产 ID', text(row.asset_id), 'trace-id');
+  traceField(fields, 'Parent document ID (document_id)', text(row.document_id), 'trace-id');
+  traceField(fields, 'Child chunk ID (chunk_id)', text(row.chunk_id), 'trace-id');
+  traceField(fields, 'Parent section chunk ID (parent_chunk_id)', text(row.parent_chunk_id), 'trace-id');
+  if (row.asset_id) traceField(fields, 'Source asset ID', text(row.asset_id), 'trace-id');
   if (Number.isSafeInteger(row.page_start) && row.page_start > 0) {
     const end = Number.isSafeInteger(row.page_end) && row.page_end > row.page_start ? `–${row.page_end}` : '';
-    traceField(fields, '原件页码', `${row.page_start}${end}`);
+    traceField(fields, 'Source pages', `${row.page_start}${end}`);
   }
   const methods = traceStrings(row.extraction_methods);
-  if (methods.length) traceField(fields, '解析方式', methods.join('、'));
-  if (methods.some(method => /description|generated/i.test(method))) chunk.appendChild(node('p', 'rag-note warning', '包含模型生成的图片说明，并非直接原文，需要结合原件核验。'));
-  if (methods.some(method => /unverified/i.test(method))) chunk.appendChild(node('p', 'rag-note warning', '图片解析方式未核实，可能包含识别错误或模型生成内容，请对照原件。'));
+  if (methods.length) traceField(fields, 'Extraction method', methods.join(', '));
+  if (methods.some(method => /description|generated/i.test(method))) chunk.appendChild(node('p', 'rag-note warning', 'Includes model-generated image descriptions rather than verbatim source text. Verify against the original.'));
+  if (methods.some(method => /unverified/i.test(method))) chunk.appendChild(node('p', 'rag-note warning', 'Image extraction method is unverified and may contain recognition errors or model-generated content. Check the original.'));
   const sections = traceStrings(row.section_path);
-  if (sections.length) traceField(fields, '章节', sections.join(' › '));
-  if (row.publisher) traceField(fields, '发布机构', text(row.publisher));
+  if (sections.length) traceField(fields, 'Section', sections.join(' › '));
+  if (row.publisher) traceField(fields, 'Publisher', text(row.publisher));
   if (row.source_url) {
-    fields.appendChild(node('dt', '', '来源'));
+    fields.appendChild(node('dt', '', 'Source'));
     const source = node('dd');
     const url = safeLink(text(row.source_url));
     if (url) {
@@ -1120,19 +1500,19 @@ function renderRagChunk(row, index) {
       link.setAttribute('target', '_blank');
       link.setAttribute('rel', 'noopener noreferrer');
       source.appendChild(link);
-    } else source.textContent = `${text(row.source_url)}（非 HTTP(S) 链接，不可打开）`;
+    } else source.textContent = `${text(row.source_url)} (Non-HTTP(S) link; cannot be opened)`;
     fields.appendChild(source);
   }
   chunk.appendChild(fields);
   const scores = node('div', 'rag-scores');
-  for (const [key, label] of [['bm25_score', 'BM25'], ['dense_score', '向量'], ['rrf_score', 'RRF'], ['rerank_score', '重排']]) {
+  for (const [key, label] of [['bm25_score', 'BM25'], ['dense_score', 'Dense'], ['rrf_score', 'RRF'], ['rerank_score', 'Rerank']]) {
     const value = row[key];
     if (typeof value === 'number' && Number.isFinite(value)) scores.appendChild(node('span', '', `${label} ${Number(value.toFixed(6))}`));
   }
   if (scores.children.length) chunk.appendChild(scores);
   // Retrieved content is evidence, never executable markup or page instructions.
-  chunk.appendChild(node('div', 'rag-chunk-text', text(row.text) || '本条未提供 chunk 正文。'));
-  if (row.text_truncated === true) chunk.appendChild(node('p', 'rag-note warning', '展示已截断：这里只显示该 chunk 正文的部分内容。'));
+  chunk.appendChild(node('div', 'rag-chunk-text', text(row.text) || 'No chunk text was provided for this entry.'));
+  if (row.text_truncated === true) chunk.appendChild(node('p', 'rag-note warning', 'Display truncated: only part of this chunk text is shown.'));
   return chunk;
 }
 function showRetrieval(runContext, data) {
@@ -1150,38 +1530,38 @@ function showRetrieval(runContext, data) {
   const candidates = traceRows(data.candidates);
   const evidenceCount = traceCount(data.evidence_count, evidence.length);
   const candidateCount = traceCount(data.candidate_count, candidates.length);
-  const statuses = { sufficient: '证据充足', insufficient: '证据不足', conflicting: '证据存在冲突', stale: '证据可能过时', retrieval_failed: '检索失败', empty: '未检索到证据', degraded: '降级检索', failed: '检索失败', ok: '检索完成' };
-  const status = Object.prototype.hasOwnProperty.call(statuses, data.status) ? statuses[data.status] : text(data.status) || '状态未提供';
-  const origin = data.origin === 'initial' ? '首次自动检索' : data.origin === 'tool' ? '工具检索' : '检索';
+  const statuses = { sufficient: 'Sufficient evidence', insufficient: 'Insufficient evidence', conflicting: 'Conflicting evidence', stale: 'Evidence may be outdated', retrieval_failed: 'Retrieval failed', empty: 'No evidence found', degraded: 'Degraded retrieval', failed: 'Retrieval failed', ok: 'Retrieval completed' };
+  const status = Object.prototype.hasOwnProperty.call(statuses, data.status) ? statuses[data.status] : text(data.status) || 'Status not provided';
+  const origin = data.origin === 'initial' ? 'Initial automatic retrieval' : data.origin === 'tool' ? 'Tool retrieval' : 'Retrieval';
   const summary = node('summary', 'rag-summary');
   const degraded = traceStrings(data.degraded_components);
   const warning = degraded.length || ['insufficient', 'conflicting', 'stale', 'retrieval_failed', 'empty', 'degraded', 'failed'].includes(data.status);
-  summary.append(node('span', '', `RAG 检索 #${entry.ordinal} · ${origin}`), node('span', `trace-badge${warning ? ' warning' : ''}`, status));
+  summary.append(node('span', '', `RAG retrieval #${entry.ordinal} · ${origin}`), node('span', `trace-badge${warning ? ' warning' : ''}`, status));
   card.appendChild(summary);
-  card.appendChild(node('p', 'trace-description', `召回候选 ${candidateCount} 条 → 最终证据 ${evidenceCount} 条${data.agent_name ? ` · ${text(data.agent_name)}` : ''}`));
+  card.appendChild(node('p', 'trace-description', `Candidates: ${candidateCount} → Final evidence: ${evidenceCount}${data.agent_name ? ` · ${text(data.agent_name)}` : ''}`));
   const fields = node('dl', 'trace-fields');
-  traceField(fields, '检索问题', text(data.query));
-  if (data.retrieval_id) traceField(fields, '检索 ID', text(data.retrieval_id), 'trace-id');
+  traceField(fields, 'Retrieval query', text(data.query));
+  if (data.retrieval_id) traceField(fields, 'Retrieval ID', text(data.retrieval_id), 'trace-id');
   card.appendChild(fields);
-  if (degraded.length) card.appendChild(node('p', 'rag-note warning', `降级组件：${degraded.join('、')}`));
+  if (degraded.length) card.appendChild(node('p', 'rag-note warning', `Degraded components: ${degraded.join(', ')}`));
   const missing = traceStrings(data.missing_information);
-  if (missing.length) card.appendChild(node('p', 'rag-note warning', `缺失信息：${missing.join('；')}`));
-  if (data.payload_truncated === true) card.appendChild(node('p', 'rag-note warning', '展示已截断：为限制传输大小，部分检索详情未展示。'));
-  card.appendChild(node('h3', 'rag-section-label', `最终证据（重排后） · ${evidenceCount} 条`));
+  if (missing.length) card.appendChild(node('p', 'rag-note warning', `Missing information: ${missing.join('; ')}`));
+  if (data.payload_truncated === true) card.appendChild(node('p', 'rag-note warning', 'Display truncated: some retrieval details were omitted to limit payload size.'));
+  card.appendChild(node('h3', 'rag-section-label', `Final evidence (after reranking) · ${evidenceCount}`));
   const finalList = node('div', 'rag-chunks');
   evidence.forEach((row, index) => finalList.appendChild(renderRagChunk(row, index)));
   card.appendChild(finalList);
-  if (!evidence.length) card.appendChild(node('p', 'rag-empty', evidenceCount ? '本次未返回可展示的最终证据详情。' : '本次检索没有选出最终证据。'));
-  if (data.evidence_truncated === true || evidenceCount > evidence.length) card.appendChild(node('p', 'rag-note warning', evidenceCount > evidence.length ? `展示已截断：当前展示 ${evidence.length} / ${evidenceCount} 条最终证据。` : '展示已截断：部分最终证据详情未展示。'));
+  if (!evidence.length) card.appendChild(node('p', 'rag-empty', evidenceCount ? 'No final evidence details were returned for display.' : 'No final evidence was selected for this retrieval.'));
+  if (data.evidence_truncated === true || evidenceCount > evidence.length) card.appendChild(node('p', 'rag-note warning', evidenceCount > evidence.length ? `Display truncated: showing ${evidence.length} / ${evidenceCount} final evidence entries.` : 'Display truncated: some final evidence details were omitted.'));
   const candidateDetails = node('details', 'rag-candidates');
-  candidateDetails.appendChild(node('summary', '', `查看召回候选（重排前） · ${candidateCount} 条`));
+  candidateDetails.appendChild(node('summary', '', `View candidates (before reranking) · ${candidateCount}`));
   const candidateList = node('div', 'rag-chunks');
   candidates.forEach((row, index) => candidateList.appendChild(renderRagChunk(row, index)));
   candidateDetails.appendChild(candidateList);
-  if (!candidates.length) candidateDetails.appendChild(node('p', 'rag-empty', candidateCount ? '本次未返回可展示的召回候选详情。' : '本次没有召回候选。'));
-  if (data.candidates_truncated === true || candidateCount > candidates.length) candidateDetails.appendChild(node('p', 'rag-note warning', `展示已截断：当前展示 ${candidates.length} / ${candidateCount} 条召回候选。`));
+  if (!candidates.length) candidateDetails.appendChild(node('p', 'rag-empty', candidateCount ? 'No candidate details were returned for display.' : 'No candidates were retrieved.'));
+  if (data.candidates_truncated === true || candidateCount > candidates.length) candidateDetails.appendChild(node('p', 'rag-note warning', `Display truncated: showing ${candidates.length} / ${candidateCount} candidates.`));
   card.appendChild(candidateDetails);
-  activity(runContext, `RAG 检索 #${entry.ordinal} · ${evidenceCount} 条证据`);
+  activity(runContext, `RAG retrieval #${entry.ordinal} · ${evidenceCount} evidence entries`);
   updateTraceHint(runContext);
   maybeScroll();
 }
@@ -1220,11 +1600,11 @@ function upsertSubagent(runContext, worker) {
   const head = node('summary', 'node-head');
   head.append(node('span', 'node-title', data.agent_name || 'Worker'), node('span', `state-pill ${stateClass(state)}`, state));
   const body = node('div', 'worker-details');
-  body.append(node('div', 'node-meta', `${text(data.task_id)} · ${number(data.steps)} 步 · ${number(data.tokens)} tokens`));
-  if (data.instruction) body.appendChild(node('div', 'node-meta', `任务：${text(data.instruction)}`));
+  body.append(node('div', 'node-meta', `${text(data.task_id)} · ${number(data.steps)} steps · ${number(data.tokens)} tokens`));
+  if (data.instruction) body.appendChild(node('div', 'node-meta', `Task: ${text(data.instruction)}`));
   if (Array.isArray(data.tool_calls) && data.tool_calls.length) body.appendChild(node('div', 'node-tool-calls', data.tool_calls.map(item => `${item.ok ? '✓' : '×'} ${text(item.tool)}`).join(' · ')));
   if (data.answer) body.appendChild(node('div', 'node-answer', data.answer));
-  if (data.error_type) body.appendChild(node('div', 'node-meta', `错误：${text(data.error_type)}`));
+  if (data.error_type) body.appendChild(node('div', 'node-meta', `Error: ${text(data.error_type)}`));
   entry.card.append(head, body);
 }
 
@@ -1249,16 +1629,16 @@ async function copyText(content, button) {
       input.select();
       const copied = document.execCommand('copy');
       input.remove();
-      if (!copied) throw new Error('复制失败');
+      if (!copied) throw new Error('Copy failed');
       button?.focus();
     }
-    showToast('回答已复制');
-  } catch (_) { showToast('无法自动复制，请选中回答文字复制'); }
+    showToast('Answer copied');
+  } catch (_) { showToast('Could not copy automatically. Select the answer text to copy it'); }
 }
 function exportConversation() {
-  if (!visibleMessages.length) { showToast('当前对话还没有内容'); return; }
-  const title = currentConversation()?.title || 'Agent 对话';
-  const content = `# ${title.replace(/[\r\n]/g, ' ')}\n\n` + visibleMessages.map(message => `## ${message.role === 'user' ? '你' : 'Agent'}\n\n${message.content}\n`).join('\n');
+  if (!visibleMessages.length) { showToast('This conversation has no content yet'); return; }
+  const title = currentConversation()?.title || 'Agent conversation';
+  const content = `# ${title.replace(/[\r\n]/g, ' ')}\n\n` + visibleMessages.map(message => `## ${message.role === 'user' ? 'You' : 'Agent'}\n\n${message.content}\n`).join('\n');
   const blob = new Blob(['\uFEFF', content], { type: 'text/markdown;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const anchor = node('a');
@@ -1268,7 +1648,7 @@ function exportConversation() {
   anchor.click();
   anchor.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-  showToast('对话已导出为 Markdown');
+  showToast('Conversation exported as Markdown');
 }
 function toggleSidebar(force) {
   const sidebar = $('sidebar');
@@ -1298,7 +1678,7 @@ function toggleTheme() {
   const dark = root.dataset.theme ? root.dataset.theme === 'dark' : window.matchMedia?.('(prefers-color-scheme: dark)').matches;
   root.dataset.theme = dark ? 'light' : 'dark';
   try { localStorage.setItem(THEME_STORAGE_KEY, root.dataset.theme); } catch (_) {}
-  $('theme-toggle')?.setAttribute('aria-label', dark ? '切换为深色主题' : '切换为浅色主题');
+  $('theme-toggle')?.setAttribute('aria-label', dark ? 'Switch to dark theme' : 'Switch to light theme');
 }
 function handleTaskKeydown(event) {
   if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
@@ -1314,7 +1694,7 @@ function bindEvents() {
   $('trace')?.addEventListener('scroll', () => { followOutput = nearBottom(); refreshScrollButton(); }, { passive: true });
   $('scroll-latest')?.addEventListener('click', scrollToLatest);
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape') { toggleSidebar(false); if ($('inspector') && !$('inspector').hidden) toggleInspector(false); }
+    if (event.key === 'Escape') { if (memoryOpen) toggleMemory(false); toggleSidebar(false); if ($('inspector') && !$('inspector').hidden) toggleInspector(false); }
     if (event.key === 'Tab' && window.innerWidth <= 820 && $('sidebar')?.classList.contains('open')) {
       const controls = [...$('sidebar').querySelectorAll('button:not([disabled]), input, a[href]')];
       const first = controls[0]; const last = controls[controls.length - 1];
@@ -1341,13 +1721,10 @@ function init() {
   $('inspector-toggle')?.setAttribute('aria-pressed', String(window.innerWidth > 1100));
   $('inspector-toggle')?.setAttribute('aria-expanded', String(window.innerWidth > 1100));
   setRunning(false);
-  conversations = loadConversations();
-  if (!conversations.length) newConversation();
-  else {
-    const recent = [...conversations].sort((a, b) => b.updatedAt - a.updatedAt)[0];
-    void selectConversation(recent.id);
-  }
-  void checkHealth();
+  void bootstrapAuth();
+  window.addEventListener("storage", event => {
+    if (event.key === "playground.account.changed" && authEnabled) showLogin("Account changed in another tab. Sign in again.");
+  });
 }
 if (!window.__PLAYGROUND_TEST__) init();
 

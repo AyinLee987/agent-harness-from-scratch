@@ -1,0 +1,6 @@
+{
+  "created_utc": "2026-09-08T08:23:51.408387+00:00",
+  "git_head": "3f683c514cbeb491f5c71135284f6b491a5d3d1a",
+  "git_status": " M BUGS.md\n M README.md\n?? docs/smc-long-trajectories.md\n?? examples/smc_inflight.py\n?? examples/smc_inflight_experiment.py\n?? examples/smc_inflight_report.py\n?? examples/smc_long_experiment.py\n?? examples/smc_long_tasks.py\n?? examples/smc_virtual.py\n?? experiments/smc/long-inflight-v2-pilot/\n?? experiments/smc/long-virtual-v1/\n?? tests/test_smc_inflight.py\n?? tests/test_smc_inflight_report.py\n?? tests/test_smc_long_experiment.py\n?? tests/test_smc_long_tasks.py\n?? tests/test_smc_virtual.py\n",
+  "reference_directory": "C:\\Users\\Li Zhuoyang\\Desktop\\agent\\agent-harness-from-scratch\\experiments\\smc\\deepseek-v4-flash-v2"
+}

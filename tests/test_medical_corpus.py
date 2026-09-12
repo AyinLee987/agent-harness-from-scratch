@@ -79,7 +79,7 @@ def test_medical_table_rows_keep_conditions_with_all_treatments_in_one_chunk():
     assert len(matching) == 1
     assert "Arrhythmia" in matching[0].text and "pacemaker or ICD" in matching[0].text
     assert "| Condition | Treatment |" in matching[0].text
-    assert matching[0].metadata["source_format"] == "markdown_table_rows"
+    assert matching[0].metadata["source_format"] == "markdown_table"
     assert chunker.validate(result.document, result.chunks).valid
 
 

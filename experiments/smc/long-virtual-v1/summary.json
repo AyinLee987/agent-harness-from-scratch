@@ -1,0 +1,60 @@
+{
+  "run_count": 15,
+  "model": "deepseek-v4-flash",
+  "modes": {
+    "sequential": {
+      "runs": 5,
+      "goal_successes": 5,
+      "strict_successes": 3,
+      "mean_steps": 37.4,
+      "mean_virtual_seconds": 1156.1814274198375,
+      "mean_real_wall_seconds": 34.2711174600292,
+      "mean_real_model_tokens": 137423.2,
+      "mean_simulated_tool_tokens": 374000,
+      "mean_discarded_tool_tokens": 0,
+      "anchor_hits": 0,
+      "macro_actions": 0
+    },
+    "sa": {
+      "runs": 5,
+      "goal_successes": 5,
+      "strict_successes": 3,
+      "mean_steps": 38.6,
+      "mean_virtual_seconds": 1193.2648630998797,
+      "mean_real_wall_seconds": 71.22336300003808,
+      "mean_real_model_tokens": 317641.4,
+      "mean_simulated_tool_tokens": 562000,
+      "mean_discarded_tool_tokens": 176000,
+      "anchor_hits": 0,
+      "macro_actions": 0
+    },
+    "smc": {
+      "runs": 5,
+      "goal_successes": 5,
+      "strict_successes": 3,
+      "mean_steps": 38.6,
+      "mean_virtual_seconds": 1193.657945539849,
+      "mean_real_wall_seconds": 70.91706970001106,
+      "mean_real_model_tokens": 317659.4,
+      "mean_simulated_tool_tokens": 586000,
+      "mean_discarded_tool_tokens": 200000,
+      "anchor_hits": 0,
+      "macro_actions": 0
+    }
+  },
+  "audit": {
+    "source_hashes_match": true,
+    "real_usage_reconciles": true,
+    "known_provider_usage": true,
+    "simulated_usage_reconciles": true,
+    "no_early_observations": true,
+    "one_commit_per_tool": true,
+    "reference_only_retrieval": true,
+    "actor_has_no_references": true,
+    "trajectory_overlap": true,
+    "long_trajectories": true,
+    "grades_recompute": true,
+    "complete_five_by_three": true
+  },
+  "real_model_tokens_total": 3863620
+}

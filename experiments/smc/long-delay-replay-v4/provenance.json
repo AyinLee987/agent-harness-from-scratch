@@ -1,0 +1,6 @@
+{
+  "created_utc": "2026-09-08T11:16:41.332769+00:00",
+  "git_head": "3f683c514cbeb491f5c71135284f6b491a5d3d1a",
+  "input": "C:\\Users\\Li Zhuoyang\\Desktop\\agent\\agent-harness-from-scratch\\experiments\\smc\\long-readiness-v3",
+  "note": "Strict within-source replay; no provider clients constructed"
+}

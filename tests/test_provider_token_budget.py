@@ -141,7 +141,7 @@ def _install_async(monkeypatch, client):
 @pytest.mark.parametrize("usage_only", [False, True])
 def test_stream_sends_cap_handles_both_final_usage_shapes_and_closes_client(monkeypatch, cls, usage_only):
     stream = _Stream([
-        _chunk("hello"),
+        _chunk("hello", finish="stop" if usage_only else None),
         _chunk(usage=SimpleNamespace(prompt_tokens=100, completion_tokens=20), choices=not usage_only, finish="stop"),
     ])
     client = _AsyncClient(stream)
@@ -155,6 +155,7 @@ def test_stream_sends_cap_handles_both_final_usage_shapes_and_closes_client(monk
     assert events == [
         {"type": "text", "data": "hello"},
         {"type": "usage", "data": {"prompt_tokens": 100, "completion_tokens": 20, "estimated": False}},
+        {"type": "finish", "data": {"reason": "stop"}},
     ]
     assert client.requests[0]["max_tokens"] == 73
     assert client.requests[0]["stream_options"] == {"include_usage": True}

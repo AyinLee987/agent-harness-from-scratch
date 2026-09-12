@@ -20,6 +20,8 @@ Public surface:
   :class:`~agent.state.ChromaVectorStore` (optional; requires ``chromadb``)
 """
 
+from .auth import AuthService, AuthStore, InMemoryAuthStore, PasswordHasher, SQLiteAuthStore, User
+
 from .agent import AgentResult, ReActAgent
 from .compression import CompressionResult, ContextCompressor
 from .speculation import (
@@ -69,6 +71,8 @@ from .local_tools import (
     create_local_tools,
 )
 from .memory import (
+    ConservativeMemoryConsolidator,
+    ConsolidationDecision,
     ContextIntegrityError,
     DefaultMemoryPolicy,
     EmbeddingProvider,
@@ -77,13 +81,20 @@ from .memory import (
     InMemorySessionStore,
     InMemoryVectorIndex,
     LLMEmbeddingProvider,
+    LLMMemoryConsolidator,
+    LLMMemoryExtractor,
+    MemoryAction,
     MemoryCandidate,
     MemoryConfigurationError,
+    MemoryConsolidator,
     MemoryDecision,
     MemoryError,
+    MemoryEvidenceKind,
     MemoryKind,
     MemoryManager,
     MemoryNotFoundError,
+    MemoryProposal,
+    MemoryProposalStatus,
     MemoryProtectedError,
     MemoryRecord,
     MemorySearchResult,
@@ -134,14 +145,14 @@ from .retry import (
 )
 from .rag import (
     AssetStore, ContentBlock, DocumentParser, HTTPDocumentParser, InMemoryAssetStore,
-    InMemoryDocumentParser, LocalAssetStore, LocalTextParser, ParsedDocument,
-    ParseLimits, ParserRegistry, PypdfParser, SourceAsset, SourceRegion,
+    InMemoryDocumentParser, LocalAssetStore, LocalTextParser, PaddleOCRParser, PaddleOCRPendingJob,
+    ParsedDocument, ParseLimits, ParserRegistry, PypdfParser, SourceAsset, SourceRegion,
     BM25Retriever, CachedEmbeddingProvider, CallableReranker, Chunk, Citation, CitationCounter, DenseRetriever, Document,
-    DocumentStatus, Evidence, EvidenceBundle, EvidenceConflict, EvidenceStatus,
+    DocumentStatus, Evidence, EvidenceBundle, EvidenceConflict, EvidenceContext, EvidenceStatus,
     HeuristicReranker, InMemoryRAGRepository, LLMQueryDecomposer, LLMReranker, MedicalParentChildChunker,
     MedicalQueryPlanner, QueryDecomposer, QueryDecomposition, RAGConfig, RAGContextProvider,
     RAGIngestionService, RAGPipeline, RetrievalFilters, SQLiteRAGRepository,
-    create_rag_search_tool, format_evidence_context,
+    assemble_evidence_context, create_rag_search_tool, format_evidence_context,
 )
 from .safety import ScanResult, ToolOutputGuard
 from .skills import (
@@ -214,6 +225,7 @@ from .trigger.gateway import (
 __version__ = "0.2.0"
 
 __all__ = [
+    "AuthService", "AuthStore", "InMemoryAuthStore", "PasswordHasher", "SQLiteAuthStore", "User",
     "FileSkillRepository",
     "InMemorySkillRepository",
     "RunContextProvider",
@@ -296,6 +308,15 @@ __all__ = [
     "get_execution_control",
     "use_execution_control",
     # Durable memory
+    "ConservativeMemoryConsolidator",
+    "ConsolidationDecision",
+    "LLMMemoryConsolidator",
+    "LLMMemoryExtractor",
+    "MemoryAction",
+    "MemoryConsolidator",
+    "MemoryEvidenceKind",
+    "MemoryProposal",
+    "MemoryProposalStatus",
     "MemoryManager",
     "MemoryCandidate",
     "MemoryRecord",
@@ -328,14 +349,14 @@ __all__ = [
     # RAG
     "AssetStore", "ContentBlock", "DocumentParser", "HTTPDocumentParser",
     "InMemoryAssetStore", "InMemoryDocumentParser", "LocalAssetStore", "LocalTextParser",
-    "ParsedDocument", "ParseLimits", "ParserRegistry", "PypdfParser", "SourceAsset", "SourceRegion",
+    "PaddleOCRParser", "PaddleOCRPendingJob", "ParsedDocument", "ParseLimits", "ParserRegistry", "PypdfParser", "SourceAsset", "SourceRegion",
     "Document", "DocumentStatus", "Chunk", "Citation", "Evidence",
-    "EvidenceBundle", "EvidenceConflict", "EvidenceStatus", "RetrievalFilters",
+    "EvidenceBundle", "EvidenceConflict", "EvidenceContext", "EvidenceStatus", "RetrievalFilters",
     "MedicalParentChildChunker", "MedicalQueryPlanner", "RAGIngestionService",
     "InMemoryRAGRepository", "SQLiteRAGRepository", "BM25Retriever",
     "DenseRetriever", "HeuristicReranker", "CachedEmbeddingProvider", "CallableReranker", "RAGConfig",
     "RAGPipeline", "RAGContextProvider", "create_rag_search_tool",
-    "format_evidence_context", "QueryDecomposer", "QueryDecomposition",
+    "assemble_evidence_context", "format_evidence_context", "QueryDecomposer", "QueryDecomposition",
     "LLMQueryDecomposer", "LLMReranker", "CitationCounter",
     # Observability
     "configure_logging",

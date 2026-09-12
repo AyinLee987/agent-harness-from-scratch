@@ -101,5 +101,6 @@ class AgentRegistry:
                 f"{spec.name}: {spec.description}"
                 + (f" Capabilities: {', '.join(spec.capabilities)}." if spec.capabilities else "")
                 + (f" Tools: {', '.join(spec.tool_names) or '(none)'}." if spec.tool_names is not None else "")
+                + (" Fallback role; prefer a matching specialist." if spec.is_fallback else "")
                 for spec in self._specs.values() if spec.enabled
             )

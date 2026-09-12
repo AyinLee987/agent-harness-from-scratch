@@ -262,3 +262,95 @@ def test_async_driver_uses_the_same_activation_lifecycle():
     events = asyncio.run(collect())
     assert events[-1].kind == "run_completed"
     assert any("END-OF-SKILL" in message.get("content", "") for message in model.calls[-1])
+
+
+def test_skill_wrapper_validates_non_skill_tools_and_preserves_strict_policy():
+    from agent.tool_execution import BoundedToolExecution
+
+    provider = SkillContextProvider(repository())
+    executor = SkillToolExecution(BoundedToolExecution(1))
+    registry = ToolRegistry(create_skill_tools(provider))
+    executor.validate_registry(registry)
+
+    @tool("read_skill_impostor")
+    def custom_tool() -> str:
+        return "must be classified"
+
+    registry.register(custom_tool)
+    with pytest.raises(ValueError, match="read_skill_impostor"):
+        executor.validate_registry(registry)
+
+
+def test_skill_wrapper_forwards_cleanup_so_workers_retain_occupied_capacity():
+    class PendingExecution:
+        def __init__(self):
+            self.pending = True
+            self.timeout = None
+
+        def has_pending_cleanup(self):
+            return self.pending
+
+        def cleanup_pending(self, reap_timeout_seconds):
+            self.timeout = reap_timeout_seconds
+            self.pending = False
+            return True
+
+    fallback = PendingExecution()
+    executor = SkillToolExecution(fallback)
+    assert executor.has_pending_cleanup()
+    assert executor.cleanup_pending(0.02)
+    assert fallback.timeout == 0.02
+    assert not executor.has_pending_cleanup()
+    assert not SkillToolExecution().has_pending_cleanup()
+    assert SkillToolExecution().cleanup_pending()
+
+
+@pytest.mark.parametrize("expired", [False, True])
+def test_skill_action_does_not_activate_after_worker_cancel_or_deadline(expired):
+    import threading
+    import time
+
+    from agent.execution_control import DeadlineExceeded, ExecutionCancelled, ExecutionControl
+
+    provider = SkillContextProvider(repository())
+    ctx = prepared(provider)
+    cancellation = threading.Event()
+    if not expired:
+        cancellation.set()
+    ctx.state["__execution_control__"] = ExecutionControl(
+        time.monotonic() + (-1 if expired else 10), cancellation,
+    )
+    with pytest.raises(DeadlineExceeded if expired else ExecutionCancelled):
+        SkillToolExecution().execute(
+            ToolRegistry(create_skill_tools(provider)), ctx,
+            "read_skill", {"skill_name": "guide"},
+        )
+    assert ctx.state[SKILL_STATE_KEY]["active"] == []
+
+
+def test_skill_action_propagates_control_and_detects_cancellation_before_return():
+    import threading
+    import time
+
+    from agent.execution_control import (
+        ExecutionCancelled, ExecutionControl, get_execution_control, use_execution_control,
+    )
+
+    cancellation = threading.Event()
+    control = ExecutionControl(time.monotonic() + 10, cancellation)
+
+    class CancellingProvider(SkillContextProvider):
+        def read_skill(self, context, skill_name):
+            assert get_execution_control() is control
+            result = super().read_skill(context, skill_name)
+            cancellation.set()
+            return result
+
+    provider = CancellingProvider(repository())
+    ctx = prepared(provider)
+    with use_execution_control(control), pytest.raises(ExecutionCancelled):
+        SkillToolExecution().execute(
+            ToolRegistry(create_skill_tools(provider)), ctx,
+            "read_skill", {"skill_name": "guide"},
+        )
+    assert [row["name"] for row in ctx.state[SKILL_STATE_KEY]["active"]] == ["guide"]

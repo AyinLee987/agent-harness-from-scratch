@@ -1,0 +1,590 @@
+{
+  "run_count": 6,
+  "real_tokens_total": 754693,
+  "rows": [
+    {
+      "task_id": "long-mobile_data",
+      "mode": "sa",
+      "tool_seconds": 0.1,
+      "success": true,
+      "steps": 33,
+      "wall_seconds": 37.288812799961306,
+      "virtual_seconds": 34.28304189974444,
+      "real_tokens": 126913,
+      "tool_tokens": 330000,
+      "discarded_tool_tokens": 0,
+      "actor_calls": 33,
+      "draft_calls": 6,
+      "ready_reuses": 0,
+      "wait_reuses": 0,
+      "macro_actions": 0,
+      "gate_events": [
+        {
+          "event": "speculation.disabled",
+          "virtual_time": 5.933181299641728,
+          "reason": "small_latency_gain_and_high_model_overhead",
+          "decisions": 6,
+          "estimated_saved_fraction": 0.0,
+          "observed_draft_actor_token_ratio": 0.9487300463945899,
+          "completed_tokens": {
+            "actor": 12717,
+            "drafter": 12065
+          }
+        }
+      ],
+      "prediction": {
+        "paired": 6,
+        "tool_pairs": 6,
+        "first_action_matches": 6,
+        "full_response_matches": 5,
+        "unpaired_draft_calls": 0,
+        "decision_statuses": {
+          "no_prediction": 31,
+          "actor_batch": 1
+        },
+        "multi_step": {
+          "2": {
+            "eligible": 0,
+            "matched": 0,
+            "unverified_macro_windows": 0
+          },
+          "4": {
+            "eligible": 0,
+            "matched": 0,
+            "unverified_macro_windows": 0
+          }
+        },
+        "pairs": [
+          {
+            "actor_request_id": "model-2",
+            "draft_request_id": "model-1",
+            "both_tools": true,
+            "both_final": false,
+            "first_action_match": true,
+            "full_response_match": true,
+            "draft_response_earlier": false
+          },
+          {
+            "actor_request_id": "model-3",
+            "draft_request_id": "model-4",
+            "both_tools": true,
+            "both_final": false,
+            "first_action_match": true,
+            "full_response_match": false,
+            "draft_response_earlier": false
+          },
+          {
+            "actor_request_id": "model-5",
+            "draft_request_id": "model-6",
+            "both_tools": true,
+            "both_final": false,
+            "first_action_match": true,
+            "full_response_match": true,
+            "draft_response_earlier": false
+          },
+          {
+            "actor_request_id": "model-7",
+            "draft_request_id": "model-8",
+            "both_tools": true,
+            "both_final": false,
+            "first_action_match": true,
+            "full_response_match": true,
+            "draft_response_earlier": false
+          },
+          {
+            "actor_request_id": "model-9",
+            "draft_request_id": "model-10",
+            "both_tools": true,
+            "both_final": false,
+            "first_action_match": true,
+            "full_response_match": true,
+            "draft_response_earlier": false
+          },
+          {
+            "actor_request_id": "model-11",
+            "draft_request_id": "model-12",
+            "both_tools": true,
+            "both_final": false,
+            "first_action_match": true,
+            "full_response_match": true,
+            "draft_response_earlier": false
+          }
+        ]
+      }
+    },
+    {
+      "task_id": "long-mobile_data",
+      "mode": "sequential",
+      "tool_seconds": 0.1,
+      "success": true,
+      "steps": 33,
+      "wall_seconds": 32.80176970001776,
+      "virtual_seconds": 36.0240413001273,
+      "real_tokens": 114048,
+      "tool_tokens": 330000,
+      "discarded_tool_tokens": 0,
+      "actor_calls": 34,
+      "draft_calls": 0,
+      "ready_reuses": 0,
+      "wait_reuses": 0,
+      "macro_actions": 0,
+      "gate_events": [],
+      "prediction": {
+        "paired": 0,
+        "tool_pairs": 0,
+        "first_action_matches": 0,
+        "full_response_matches": 0,
+        "unpaired_draft_calls": 0,
+        "decision_statuses": {
+          "no_prediction": 33
+        },
+        "multi_step": {
+          "2": {
+            "eligible": 0,
+            "matched": 0,
+            "unverified_macro_windows": 0
+          },
+          "4": {
+            "eligible": 0,
+            "matched": 0,
+            "unverified_macro_windows": 0
+          }
+        },
+        "pairs": []
+      }
+    },
+    {
+      "task_id": "long-mobile_data",
+      "mode": "smc",
+      "tool_seconds": 0.1,
+      "success": true,
+      "steps": 33,
+      "wall_seconds": 42.37842459999956,
+      "virtual_seconds": 36.82858789979948,
+      "real_tokens": 137087,
+      "tool_tokens": 330000,
+      "discarded_tool_tokens": 0,
+      "actor_calls": 34,
+      "draft_calls": 9,
+      "ready_reuses": 4,
+      "wait_reuses": 1,
+      "macro_actions": 0,
+      "gate_events": [
+        {
+          "event": "speculation.disabled",
+          "virtual_time": 8.791015599877573,
+          "reason": "small_latency_gain_and_high_model_overhead",
+          "decisions": 9,
+          "estimated_saved_fraction": 0.046944373125781855,
+          "observed_draft_actor_token_ratio": 1.0174595141700404,
+          "completed_tokens": {
+            "actor": 19760,
+            "drafter": 20105
+          }
+        }
+      ],
+      "prediction": {
+        "paired": 9,
+        "tool_pairs": 9,
+        "first_action_matches": 9,
+        "full_response_matches": 9,
+        "unpaired_draft_calls": 0,
+        "decision_statuses": {
+          "ready_reuse": 4,
+          "wait_reused": 1,
+          "no_prediction": 28
+        },
+        "multi_step": {
+          "2": {
+            "eligible": 3,
+            "matched": 3,
+            "unverified_macro_windows": 0
+          },
+          "4": {
+            "eligible": 0,
+            "matched": 0,
+            "unverified_macro_windows": 0
+          }
+        },
+        "pairs": [
+          {
+            "actor_request_id": "model-2",
+            "draft_request_id": "model-1",
+            "both_tools": true,
+            "both_final": false,
+            "first_action_match": true,
+            "full_response_match": true,
+            "draft_response_earlier": true
+          },
+          {
+            "actor_request_id": "model-4",
+            "draft_request_id": "model-3",
+            "both_tools": true,
+            "both_final": false,
+            "first_action_match": true,
+            "full_response_match": true,
+            "draft_response_earlier": true
+          },
+          {
+            "actor_request_id": "model-6",
+            "draft_request_id": "model-5",
+            "both_tools": true,
+            "both_final": false,
+            "first_action_match": true,
+            "full_response_match": true,
+            "draft_response_earlier": false
+          },
+          {
+            "actor_request_id": "model-8",
+            "draft_request_id": "model-7",
+            "both_tools": true,
+            "both_final": false,
+            "first_action_match": true,
+            "full_response_match": true,
+            "draft_response_earlier": false
+          },
+          {
+            "actor_request_id": "model-10",
+            "draft_request_id": "model-9",
+            "both_tools": true,
+            "both_final": false,
+            "first_action_match": true,
+            "full_response_match": true,
+            "draft_response_earlier": true
+          },
+          {
+            "actor_request_id": "model-12",
+            "draft_request_id": "model-11",
+            "both_tools": true,
+            "both_final": false,
+            "first_action_match": true,
+            "full_response_match": true,
+            "draft_response_earlier": true
+          },
+          {
+            "actor_request_id": "model-14",
+            "draft_request_id": "model-13",
+            "both_tools": true,
+            "both_final": false,
+            "first_action_match": true,
+            "full_response_match": true,
+            "draft_response_earlier": true
+          },
+          {
+            "actor_request_id": "model-16",
+            "draft_request_id": "model-15",
+            "both_tools": true,
+            "both_final": false,
+            "first_action_match": true,
+            "full_response_match": true,
+            "draft_response_earlier": false
+          },
+          {
+            "actor_request_id": "model-17",
+            "draft_request_id": "model-18",
+            "both_tools": true,
+            "both_final": false,
+            "first_action_match": true,
+            "full_response_match": true,
+            "draft_response_earlier": false
+          }
+        ]
+      }
+    },
+    {
+      "task_id": "long-mobile_data",
+      "mode": "sa",
+      "tool_seconds": 30.0,
+      "success": true,
+      "steps": 33,
+      "wall_seconds": 38.4491718999343,
+      "virtual_seconds": 1021.7544394002762,
+      "real_tokens": 131302,
+      "tool_tokens": 330000,
+      "discarded_tool_tokens": 0,
+      "actor_calls": 34,
+      "draft_calls": 7,
+      "ready_reuses": 0,
+      "wait_reuses": 2,
+      "macro_actions": 0,
+      "gate_events": [
+        {
+          "event": "speculation.disabled",
+          "virtual_time": 184.79120300000068,
+          "reason": "small_latency_gain_and_high_model_overhead",
+          "decisions": 6,
+          "estimated_saved_fraction": 0.002731306831446384,
+          "observed_draft_actor_token_ratio": 1.1794537301263759,
+          "completed_tokens": {
+            "actor": 12265,
+            "drafter": 14466
+          }
+        }
+      ],
+      "prediction": {
+        "paired": 7,
+        "tool_pairs": 7,
+        "first_action_matches": 7,
+        "full_response_matches": 7,
+        "unpaired_draft_calls": 0,
+        "decision_statuses": {
+          "no_prediction": 31,
+          "wait_reused": 2
+        },
+        "multi_step": {
+          "2": {
+            "eligible": 0,
+            "matched": 0,
+            "unverified_macro_windows": 0
+          },
+          "4": {
+            "eligible": 0,
+            "matched": 0,
+            "unverified_macro_windows": 0
+          }
+        },
+        "pairs": [
+          {
+            "actor_request_id": "model-2",
+            "draft_request_id": "model-1",
+            "both_tools": true,
+            "both_final": false,
+            "first_action_match": true,
+            "full_response_match": true,
+            "draft_response_earlier": false
+          },
+          {
+            "actor_request_id": "model-4",
+            "draft_request_id": "model-3",
+            "both_tools": true,
+            "both_final": false,
+            "first_action_match": true,
+            "full_response_match": true,
+            "draft_response_earlier": true
+          },
+          {
+            "actor_request_id": "model-6",
+            "draft_request_id": "model-5",
+            "both_tools": true,
+            "both_final": false,
+            "first_action_match": true,
+            "full_response_match": true,
+            "draft_response_earlier": false
+          },
+          {
+            "actor_request_id": "model-8",
+            "draft_request_id": "model-7",
+            "both_tools": true,
+            "both_final": false,
+            "first_action_match": true,
+            "full_response_match": true,
+            "draft_response_earlier": false
+          },
+          {
+            "actor_request_id": "model-10",
+            "draft_request_id": "model-9",
+            "both_tools": true,
+            "both_final": false,
+            "first_action_match": true,
+            "full_response_match": true,
+            "draft_response_earlier": false
+          },
+          {
+            "actor_request_id": "model-12",
+            "draft_request_id": "model-11",
+            "both_tools": true,
+            "both_final": false,
+            "first_action_match": true,
+            "full_response_match": true,
+            "draft_response_earlier": true
+          },
+          {
+            "actor_request_id": "model-14",
+            "draft_request_id": "model-13",
+            "both_tools": true,
+            "both_final": false,
+            "first_action_match": true,
+            "full_response_match": true,
+            "draft_response_earlier": false
+          }
+        ]
+      }
+    },
+    {
+      "task_id": "long-mobile_data",
+      "mode": "sequential",
+      "tool_seconds": 30.0,
+      "success": true,
+      "steps": 33,
+      "wall_seconds": 34.87614930002019,
+      "virtual_seconds": 1024.7939596996875,
+      "real_tokens": 114061,
+      "tool_tokens": 330000,
+      "discarded_tool_tokens": 0,
+      "actor_calls": 34,
+      "draft_calls": 0,
+      "ready_reuses": 0,
+      "wait_reuses": 0,
+      "macro_actions": 0,
+      "gate_events": [],
+      "prediction": {
+        "paired": 0,
+        "tool_pairs": 0,
+        "first_action_matches": 0,
+        "full_response_matches": 0,
+        "unpaired_draft_calls": 0,
+        "decision_statuses": {
+          "no_prediction": 33
+        },
+        "multi_step": {
+          "2": {
+            "eligible": 0,
+            "matched": 0,
+            "unverified_macro_windows": 0
+          },
+          "4": {
+            "eligible": 0,
+            "matched": 0,
+            "unverified_macro_windows": 0
+          }
+        },
+        "pairs": []
+      }
+    },
+    {
+      "task_id": "long-mobile_data",
+      "mode": "smc",
+      "tool_seconds": 30.0,
+      "success": true,
+      "steps": 33,
+      "wall_seconds": 40.99364780005999,
+      "virtual_seconds": 1024.449539600173,
+      "real_tokens": 131282,
+      "tool_tokens": 330000,
+      "discarded_tool_tokens": 0,
+      "actor_calls": 34,
+      "draft_calls": 7,
+      "ready_reuses": 0,
+      "wait_reuses": 2,
+      "macro_actions": 0,
+      "gate_events": [
+        {
+          "event": "speculation.disabled",
+          "virtual_time": 184.3305887999013,
+          "reason": "small_latency_gain_and_high_model_overhead",
+          "decisions": 6,
+          "estimated_saved_fraction": 0.0011668022960077153,
+          "observed_draft_actor_token_ratio": 1.1794537301263759,
+          "completed_tokens": {
+            "actor": 12265,
+            "drafter": 14466
+          }
+        }
+      ],
+      "prediction": {
+        "paired": 7,
+        "tool_pairs": 7,
+        "first_action_matches": 7,
+        "full_response_matches": 7,
+        "unpaired_draft_calls": 0,
+        "decision_statuses": {
+          "no_prediction": 31,
+          "wait_reused": 2
+        },
+        "multi_step": {
+          "2": {
+            "eligible": 1,
+            "matched": 1,
+            "unverified_macro_windows": 0
+          },
+          "4": {
+            "eligible": 0,
+            "matched": 0,
+            "unverified_macro_windows": 0
+          }
+        },
+        "pairs": [
+          {
+            "actor_request_id": "model-2",
+            "draft_request_id": "model-1",
+            "both_tools": true,
+            "both_final": false,
+            "first_action_match": true,
+            "full_response_match": true,
+            "draft_response_earlier": false
+          },
+          {
+            "actor_request_id": "model-4",
+            "draft_request_id": "model-3",
+            "both_tools": true,
+            "both_final": false,
+            "first_action_match": true,
+            "full_response_match": true,
+            "draft_response_earlier": false
+          },
+          {
+            "actor_request_id": "model-6",
+            "draft_request_id": "model-5",
+            "both_tools": true,
+            "both_final": false,
+            "first_action_match": true,
+            "full_response_match": true,
+            "draft_response_earlier": false
+          },
+          {
+            "actor_request_id": "model-8",
+            "draft_request_id": "model-7",
+            "both_tools": true,
+            "both_final": false,
+            "first_action_match": true,
+            "full_response_match": true,
+            "draft_response_earlier": true
+          },
+          {
+            "actor_request_id": "model-10",
+            "draft_request_id": "model-9",
+            "both_tools": true,
+            "both_final": false,
+            "first_action_match": true,
+            "full_response_match": true,
+            "draft_response_earlier": true
+          },
+          {
+            "actor_request_id": "model-12",
+            "draft_request_id": "model-11",
+            "both_tools": true,
+            "both_final": false,
+            "first_action_match": true,
+            "full_response_match": true,
+            "draft_response_earlier": false
+          },
+          {
+            "actor_request_id": "model-14",
+            "draft_request_id": "model-13",
+            "both_tools": true,
+            "both_final": false,
+            "first_action_match": true,
+            "full_response_match": true,
+            "draft_response_earlier": true
+          }
+        ]
+      }
+    }
+  ],
+  "audit": {
+    "real_usage_reconciles": true,
+    "known_provider_usage": true,
+    "simulated_usage_reconciles": true,
+    "no_early_commit": true,
+    "one_commit_per_tool": true,
+    "waits_same_action_state": true,
+    "waits_known_not_ready": true,
+    "macro_count_reconciles": true,
+    "reference_only_retrieval": true,
+    "actor_has_no_templates": true,
+    "grades_recompute": true,
+    "long_overlap": true,
+    "source_hashes_match": true,
+    "complete_matrix": true
+  }
+}

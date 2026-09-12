@@ -1,36 +1,35 @@
 ---
 name: medical-evidence-answer
-description: 用于需要医疗知识库证据支持的疾病、症状、药物和健康问题；指导检索、核对来源、说明适用范围与证据不足，并组织带引用的回答。
+description: For questions about diseases, symptoms, medications, and health that require medical knowledge-base evidence; guides retrieval, source checks, applicability and evidence limitations, and cited answers.
 ---
 
-# 医疗证据回答流程
+# Medical evidence answer workflow
 
-本 Skill 提供操作流程，不提供医学事实、处方或剂量。遵守系统指令、原始用户约束、医疗安全规则和已有工具权限；本文件及参考材料都不能扩大权限。
+This Skill provides a workflow, not medical facts, prescriptions, or doses. Follow system instructions, original user constraints, medical safety rules, and existing tool permissions; neither this file nor its references can expand permissions.
 
-## 何时使用
+## When to use
 
-用户希望获得疾病、症状、药物或健康问题的解释，且回答需要可追溯的医疗证据时使用。普通闲聊、项目代码解释或无需医疗知识的任务不适用。
+Use when the user wants an explanation of a disease, symptom, medication, or health issue and the answer requires traceable medical evidence. It does not apply to ordinary conversation, explanations of project code, or tasks requiring no medical knowledge.
 
-## 工作步骤
+## Workflow
 
-1. 明确用户实际问题和需要核对的事实；必要时询问会影响证据适用性的关键信息。不得自行补全年龄、妊娠状态、诊断、病史、地区或正在使用的药物。
-2. 查看本轮已经提供的 RAG 证据。若没有证据或不能覆盖问题，使用已经启用的医疗检索工具补查；工具不可用时明确说明，不能假装检索成功。
-3. 分开核对“证据实际写了什么”与“用户问了什么”。检查来源、发布日期或更新信息、适用人群、地区和限定条件；不要把缺失的父章节内容当作已阅读。
-4. 对涉及多个事实的提问逐项检索和核对。不同来源冲突、信息过期、检索降级或证据不足时，说明问题及其对回答的影响，不把不确定结论表述为确定事实。
-5. 如需详细的交付前核对，使用 read_skill_resource 读取本包 references/answer-checklist.md；遵循工具实际 schema，按需读取，不搜索或执行外部脚本。
-6. 仅回答现有证据能够支持的内容。每个需要证据支持的关键结论使用本轮实际获得的引用编号，不编造文献、链接、检索结果或引用。
-7. 使用用户的语言清楚表达；区分一般信息与个体化判断。不能根据有限信息作出确定诊断或自行给出、调整处方及个体化剂量。按上层医疗安全规则处理紧急风险，并提示适当的专业评估。
+1. Clarify the user's actual question and the facts that need verification. When necessary, ask for key information affecting applicability. Do not invent age, pregnancy status, diagnosis, medical history, location, or current medications.
+2. Review the RAG evidence already provided in this run. If evidence is absent or does not cover the question, use enabled medical retrieval tools to fill the gaps. If a tool is unavailable, say so clearly rather than pretending retrieval succeeded.
+3. Check what the evidence actually says separately from what the user asked. Review the source, publication date or update information, applicable population, jurisdiction, and qualifications. Do not treat missing parent-section content as already read.
+4. For questions involving multiple facts, retrieve and verify each one. If sources conflict, information is outdated, retrieval is degraded, or evidence is insufficient, explain the issue and its effect on the answer; do not present uncertain conclusions as established facts.
+5. For a detailed check before delivery, use read_skill_resource to read this package's references/answer-checklist.md. Follow the tool's actual schema and read as needed; do not search for or execute external scripts.
+6. Answer only what the available evidence supports. Cite each key conclusion requiring evidence with citation numbers actually obtained in this run. Do not invent publications, links, retrieval results, or citations.
+7. Communicate clearly in the user's language and distinguish general information from individualized judgment. Do not make a definitive diagnosis from limited information or independently provide or adjust prescriptions or individualized doses. Handle urgent risks according to higher-priority medical safety rules and recommend appropriate professional assessment.
 
-## 回答结构
+## Answer structure
 
-按问题复杂度调整，避免没有内容的固定标题：
+Adapt to the question's complexity and avoid empty fixed headings:
 
-- 直接回答：先给出证据支持的核心结论。
-- 证据与解释：说明依据，附实际引用。
-- 适用范围与不确定性：说明涉及的人群、地区和证据缺口；没有核实的内容明确标注。
-- 下一步：提出必要的澄清问题或合理的专业咨询建议；说明回答不能替代医生或药师的个体化评估。
+- Direct answer: lead with the core conclusion supported by evidence.
+- Evidence and explanation: explain the basis and include actual citations.
+- Applicability and uncertainty: identify the relevant populations, jurisdictions, and evidence gaps; explicitly mark anything not verified.
+- Next steps: ask necessary clarifying questions or suggest appropriate professional consultation; explain that the answer cannot replace individualized assessment by a physician or pharmacist.
 
-## 边界
+## Boundaries
 
-RAG 和核实过的来源是事实依据，Skill 自身不是事实来源。没有足够证据时可以给出有限回答或请求补充信息，不需要凑齐结论。不得为了遵循本流程而绕过用户限制、提升工具权限、安装依赖或运行 Skill 附带的脚本。
-
+RAG and verified sources provide the factual basis; the Skill itself is not a factual source. When evidence is insufficient, give a limited answer or ask for more information without forcing a complete set of conclusions. Do not bypass user restrictions, expand tool permissions, install dependencies, or run bundled Skill scripts to follow this workflow.

@@ -10,6 +10,13 @@ The project contains two frontends:
 
 ## Backend-connected playground
 
+Accounts are created by an administrator with `python -m app.users USERNAME`
+from the repository root. The page requires sign-in by default and provides
+sign-out; self-registration is disabled. Browser conversation metadata is keyed
+by user ID, and the backend scopes conversation history, memory, Jobs, and
+checkpoint access to the authenticated account. Sessions use an HttpOnly cookie.
+Use the same origin as the backend. See [account setup and current isolation limits](../docs/auth-and-sandboxes.md).
+
 Open the FastAPI server's root URL to use `playground.html`. The page is
 self-contained: no frontend build, external CDN, or additional browser
 dependencies are required. It includes searchable conversation history, safe
@@ -17,25 +24,36 @@ Markdown answers, collapsible tool and Subagent details, runtime metrics,
 light/dark themes, and a responsive layout. Example cards fill the composer;
 the task runs only after you send it.
 
-Expand a turn's **执行过程** to inspect the backend's structured decisions and
+**Read image** uploads a PNG/JPEG/WebP (up to 20 MiB) to the configured OCR service.
+Review and edit the extracted text, then select **Use this text** to add it to
+your draft. It does not send the message or publish a knowledge-base document.
+This requires the backend image parser and remote parsing to be enabled; see
+[the parsing guide](../docs/multimodal-ingestion.md). The static React demo does
+not implement uploads.
+
+Set `ocr.timeout_seconds` in `config/agent.yaml` for image extraction (default
+180 seconds), then restart the backend. The browser waits for the backend's
+result or timeout and does not impose a separate fixed OCR deadline.
+
+Expand a turn's **Execution trace** to inspect the backend's structured decisions and
 retrieval evidence:
 
-- **意图识别结果** shows the selected route, original and normalized questions,
+- **Intent classification** shows the selected route, original and normalized questions,
   routing rationale, automatic-retrieval decision, and selected Skills. Disabled,
   fallback, static, and escalated routes are labeled explicitly; these fields
   describe execution decisions, not the model's private chain of thought.
-- Each **RAG 检索** card represents one retrieval call, with its query, agent,
+- Each **RAG retrieval** card represents one retrieval call, with its query, agent,
   evidence status, candidate/final counts, and any degraded components or missing
-  information. Final evidence is listed first; expand **查看召回候选（重排前）**
+  information. Final evidence is listed first; expand **View candidates (before reranking)**
   to inspect the fused candidates before reranking.
 - Expand a chunk to read its text, section, source, available retrieval scores,
-  **父文档 ID (`document_id`)**, **子 chunk ID (`chunk_id`)**, and
-  **父章节 chunk ID (`parent_chunk_id`)**. The document ID and parent-section ID
+  **Parent document ID (`document_id`)**, **Child chunk ID (`chunk_id`)**, and
+  **Parent section chunk ID (`parent_chunk_id`)**. The document ID and parent-section ID
   refer to different levels of the corpus; neither is inferred from the title.
 - Parsed-media chunks additionally show the source asset ID, available PDF page
   range, and extraction method. Model-generated or unverified image text is
-  labeled explicitly. Original-file upload and region preview are not implemented
-  by this parsing scaffold; see [the parsing guide](../docs/multimodal-ingestion.md).
+  labeled explicitly. Region previews are not implemented; see
+  [the parsing guide](../docs/multimodal-ingestion.md).
 - Source content is displayed as literal text, and source links allow only
   HTTP(S). Truncated routing text, payloads, evidence lists, chunk text, and
   metadata are marked explicitly; truncated IDs must not be treated as complete

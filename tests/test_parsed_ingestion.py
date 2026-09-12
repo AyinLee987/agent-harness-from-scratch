@@ -52,8 +52,8 @@ def test_unknown_image_extraction_is_not_rendered_as_verified_original():
     repository, bm25, dense, service = _runtime()
     _ingest(service, parsed)
     text = format_evidence_context(RAGPipeline(repository, bm25, dense).retrieve("First page source"))
-    assert "图片解析方式未核实" in text
-    assert "不能将其当作已核实原文" in text
+    assert "the image extraction method is unverified" in text
+    assert "do not treat this as verified source text" in text
 
 
 def test_nfkc_projection_maps_both_parent_and_child_to_original_pages():
@@ -95,9 +95,10 @@ def test_explicit_table_spans_do_not_attribute_intermediate_rows_to_later_chunks
                      block_id="table-row-two", source_regions=[SourceRegion(page=3)]),
     ])
     _, _, _, service = _runtime()
+    service.chunker = MedicalParentChildChunker(target_tokens=20, min_tokens=5, max_tokens=25)
     result = _ingest(service, parsed)
     last = next(chunk for chunk in result.chunks if chunk.chunk_type == "child" and "second recommendation" in chunk.text)
-    assert last.metadata["source_format"] == "markdown_table_rows"
+    assert last.metadata["source_format"] == "markdown_table"
     assert last.metadata["parsing"]["block_ids"] == ["table-header", "table-row-two"]
     assert {region["page"] for region in last.metadata["parsing"]["source_regions"]} == {1, 3}
     assert (last.page_start, last.page_end) == (1, 3)
@@ -114,7 +115,7 @@ def test_structural_sections_remain_in_context_and_ocr_columns_are_not_invented(
     result = _ingest(service, parsed)
     child = next(chunk for chunk in result.chunks if chunk.chunk_type == "child" and "10" in chunk.text)
     assert child.section_path == ["指南", "儿童"]
-    assert "markdown_table_rows" != child.metadata.get("source_format")
+    assert "markdown_table" != child.metadata.get("source_format")
     assert child.metadata["parsing"]["extraction_methods"] == ["ocr"]
     assert "10      20" in child.text
     assert child.page_start is None and child.page_end is None

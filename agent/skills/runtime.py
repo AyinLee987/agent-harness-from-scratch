@@ -12,6 +12,7 @@ import json
 from typing import Any, Dict, List, Optional, Sequence
 
 from ..errors import FatalToolError, RecoverableToolError
+from ..execution_control import get_execution_control, use_execution_control
 from ..memory.integrity import ContextIntegrityError, context_digest
 from ..state.context import ExecutionContext
 from ..tool_execution import InProcessToolExecution, ToolExecution
@@ -338,13 +339,36 @@ class SkillToolExecution:
     def __init__(self, fallback: Optional[ToolExecution] = None) -> None:
         self.fallback = fallback if fallback is not None else InProcessToolExecution()
 
+    def validate_registry(self, registry: ToolRegistry) -> None:
+        validate = getattr(self.fallback, "validate_registry", None)
+        if callable(validate):
+            validate(ToolRegistry([
+                item for name in registry.names()
+                if (item := registry.get(name)) is not None and not isinstance(item, _SkillTool)
+            ]))
+
+    def has_pending_cleanup(self) -> bool:
+        pending = getattr(self.fallback, "has_pending_cleanup", None)
+        return bool(pending()) if callable(pending) else False
+
+    def cleanup_pending(self, reap_timeout_seconds: float = 0.1) -> bool:
+        cleanup = getattr(self.fallback, "cleanup_pending", None)
+        return bool(cleanup(reap_timeout_seconds)) if callable(cleanup) else True
+
     def execute(
         self, registry: ToolRegistry, ctx: ExecutionContext, name: str, arguments: Dict[str, Any]
     ) -> str:
         item = registry.get(name)
         if isinstance(item, _SkillTool):
-            try:
-                return item.run_in_context(ctx, arguments)
-            except ContextIntegrityError as exc:
-                raise FatalToolError(str(exc)) from exc
+            control = ctx.state.get("__execution_control__") or get_execution_control()
+            with use_execution_control(control):
+                if control is not None:
+                    control.check()
+                try:
+                    result = item.run_in_context(ctx, arguments)
+                except ContextIntegrityError as exc:
+                    raise FatalToolError(str(exc)) from exc
+                if control is not None:
+                    control.check()
+                return result
         return self.fallback.execute(registry, ctx, name, arguments)

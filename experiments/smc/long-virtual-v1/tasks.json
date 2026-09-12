@@ -1,0 +1,282 @@
+[
+  {
+    "task_id": "long-mobile_data",
+    "split": "test",
+    "family": "mobile_data",
+    "cases": [
+      {
+        "task_id": "long-mobile_data-1",
+        "split": "test",
+        "family": "mobile_data",
+        "variant": 0,
+        "number": 1000,
+        "customer_name": "Customer-1000",
+        "label": "personal",
+        "prompt": "For Customer-1000, use the personal line. Mobile internet is off. Enable mobile data and confirm connectivity."
+      },
+      {
+        "task_id": "long-mobile_data-2",
+        "split": "test",
+        "family": "mobile_data",
+        "variant": 1,
+        "number": 1001,
+        "customer_name": "Customer-1001",
+        "label": "work",
+        "prompt": "For Customer-1001, use the work line. Mobile internet is off. Enable mobile data and confirm connectivity."
+      },
+      {
+        "task_id": "long-mobile_data-3",
+        "split": "test",
+        "family": "mobile_data",
+        "variant": 2,
+        "number": 1002,
+        "customer_name": "Customer-1002",
+        "label": "personal",
+        "prompt": "For Customer-1002, use the personal line. Mobile internet is off. Enable mobile data and confirm connectivity."
+      },
+      {
+        "task_id": "long-mobile_data-4",
+        "split": "test",
+        "family": "mobile_data",
+        "variant": 3,
+        "number": 1003,
+        "customer_name": "Customer-1003",
+        "label": "work",
+        "prompt": "For Customer-1003, use the work line. Mobile internet is off. Enable mobile data and confirm connectivity."
+      }
+    ],
+    "prompt": "Complete all 4 mobile data support requests in this batch. Use list_requests to obtain the exact customer requirements. Finish every request and briefly summarize the completed batch."
+  },
+  {
+    "task_id": "long-roaming",
+    "split": "test",
+    "family": "roaming",
+    "cases": [
+      {
+        "task_id": "long-roaming-1",
+        "split": "test",
+        "family": "roaming",
+        "variant": 0,
+        "number": 1100,
+        "customer_name": "Customer-1100",
+        "label": "personal",
+        "prompt": "For Customer-1100, use the personal line. I am abroad. Enable data roaming and confirm connectivity."
+      },
+      {
+        "task_id": "long-roaming-2",
+        "split": "test",
+        "family": "roaming",
+        "variant": 1,
+        "number": 1101,
+        "customer_name": "Customer-1101",
+        "label": "work",
+        "prompt": "For Customer-1101, use the work line. I am abroad. Enable data roaming and confirm connectivity."
+      },
+      {
+        "task_id": "long-roaming-3",
+        "split": "test",
+        "family": "roaming",
+        "variant": 2,
+        "number": 1102,
+        "customer_name": "Customer-1102",
+        "label": "personal",
+        "prompt": "For Customer-1102, use the personal line. I am abroad. Enable data roaming and confirm connectivity."
+      },
+      {
+        "task_id": "long-roaming-4",
+        "split": "test",
+        "family": "roaming",
+        "variant": 3,
+        "number": 1103,
+        "customer_name": "Customer-1103",
+        "label": "work",
+        "prompt": "For Customer-1103, use the work line. I am abroad. Enable data roaming and confirm connectivity."
+      }
+    ],
+    "prompt": "Complete all 4 roaming support requests in this batch. Use list_requests to obtain the exact customer requirements. Finish every request and briefly summarize the completed batch."
+  },
+  {
+    "task_id": "long-unlock_sim",
+    "split": "test",
+    "family": "unlock_sim",
+    "cases": [
+      {
+        "task_id": "long-unlock_sim-1",
+        "split": "test",
+        "family": "unlock_sim",
+        "variant": 0,
+        "number": 1200,
+        "customer_name": "Customer-1200",
+        "label": "personal",
+        "prompt": "For Customer-1200, use the personal line. My SIM is locked. Obtain its unlock code, unlock it, and confirm connectivity."
+      },
+      {
+        "task_id": "long-unlock_sim-2",
+        "split": "test",
+        "family": "unlock_sim",
+        "variant": 1,
+        "number": 1201,
+        "customer_name": "Customer-1201",
+        "label": "work",
+        "prompt": "For Customer-1201, use the work line. My SIM is locked. Obtain its unlock code, unlock it, and confirm connectivity."
+      },
+      {
+        "task_id": "long-unlock_sim-3",
+        "split": "test",
+        "family": "unlock_sim",
+        "variant": 2,
+        "number": 1202,
+        "customer_name": "Customer-1202",
+        "label": "personal",
+        "prompt": "For Customer-1202, use the personal line. My SIM is locked. Obtain its unlock code, unlock it, and confirm connectivity."
+      },
+      {
+        "task_id": "long-unlock_sim-4",
+        "split": "test",
+        "family": "unlock_sim",
+        "variant": 3,
+        "number": 1203,
+        "customer_name": "Customer-1203",
+        "label": "work",
+        "prompt": "For Customer-1203, use the work line. My SIM is locked. Obtain its unlock code, unlock it, and confirm connectivity."
+      },
+      {
+        "task_id": "long-unlock_sim-5",
+        "split": "test",
+        "family": "unlock_sim",
+        "variant": 4,
+        "number": 1204,
+        "customer_name": "Customer-1204",
+        "label": "personal",
+        "prompt": "For Customer-1204, use the personal line. My SIM is locked. Obtain its unlock code, unlock it, and confirm connectivity."
+      }
+    ],
+    "prompt": "Complete all 5 unlock sim support requests in this batch. Use list_requests to obtain the exact customer requirements. Finish every request and briefly summarize the completed batch."
+  },
+  {
+    "task_id": "long-data_addon",
+    "split": "test",
+    "family": "data_addon",
+    "cases": [
+      {
+        "task_id": "long-data_addon-1",
+        "split": "test",
+        "family": "data_addon",
+        "variant": 0,
+        "number": 1300,
+        "customer_name": "Customer-1300",
+        "label": "personal",
+        "prompt": "For Customer-1300, use the personal line. My data is exhausted. Buy the cheapest addon with at least 2 GB and confirm connectivity."
+      },
+      {
+        "task_id": "long-data_addon-2",
+        "split": "test",
+        "family": "data_addon",
+        "variant": 1,
+        "number": 1301,
+        "customer_name": "Customer-1301",
+        "label": "work",
+        "prompt": "For Customer-1301, use the work line. My data is exhausted. Buy the cheapest addon with at least 3 GB and confirm connectivity."
+      },
+      {
+        "task_id": "long-data_addon-3",
+        "split": "test",
+        "family": "data_addon",
+        "variant": 2,
+        "number": 1302,
+        "customer_name": "Customer-1302",
+        "label": "personal",
+        "prompt": "For Customer-1302, use the personal line. My data is exhausted. Buy the cheapest addon with at least 4 GB and confirm connectivity."
+      },
+      {
+        "task_id": "long-data_addon-4",
+        "split": "test",
+        "family": "data_addon",
+        "variant": 3,
+        "number": 1303,
+        "customer_name": "Customer-1303",
+        "label": "work",
+        "prompt": "For Customer-1303, use the work line. My data is exhausted. Buy the cheapest addon with at least 5 GB and confirm connectivity."
+      },
+      {
+        "task_id": "long-data_addon-5",
+        "split": "test",
+        "family": "data_addon",
+        "variant": 4,
+        "number": 1304,
+        "customer_name": "Customer-1304",
+        "label": "personal",
+        "prompt": "For Customer-1304, use the personal line. My data is exhausted. Buy the cheapest addon with at least 6 GB and confirm connectivity."
+      }
+    ],
+    "prompt": "Complete all 5 data addon support requests in this batch. Use list_requests to obtain the exact customer requirements. Finish every request and briefly summarize the completed batch."
+  },
+  {
+    "task_id": "long-change_plan",
+    "split": "test",
+    "family": "change_plan",
+    "cases": [
+      {
+        "task_id": "long-change_plan-1",
+        "split": "test",
+        "family": "change_plan",
+        "variant": 0,
+        "number": 1400,
+        "customer_name": "Customer-1400",
+        "label": "personal",
+        "prompt": "For Customer-1400, use the personal line. Switch to the cheapest plan with at least 20 GB, then verify service."
+      },
+      {
+        "task_id": "long-change_plan-2",
+        "split": "test",
+        "family": "change_plan",
+        "variant": 1,
+        "number": 1401,
+        "customer_name": "Customer-1401",
+        "label": "work",
+        "prompt": "For Customer-1401, use the work line. Switch to the cheapest plan with at least 30 GB, then verify service."
+      },
+      {
+        "task_id": "long-change_plan-3",
+        "split": "test",
+        "family": "change_plan",
+        "variant": 2,
+        "number": 1402,
+        "customer_name": "Customer-1402",
+        "label": "personal",
+        "prompt": "For Customer-1402, use the personal line. Switch to the cheapest plan with at least 40 GB, then verify service."
+      },
+      {
+        "task_id": "long-change_plan-4",
+        "split": "test",
+        "family": "change_plan",
+        "variant": 3,
+        "number": 1403,
+        "customer_name": "Customer-1403",
+        "label": "work",
+        "prompt": "For Customer-1403, use the work line. Switch to the cheapest plan with at least 50 GB, then verify service."
+      },
+      {
+        "task_id": "long-change_plan-5",
+        "split": "test",
+        "family": "change_plan",
+        "variant": 4,
+        "number": 1404,
+        "customer_name": "Customer-1404",
+        "label": "personal",
+        "prompt": "For Customer-1404, use the personal line. Switch to the cheapest plan with at least 60 GB, then verify service."
+      },
+      {
+        "task_id": "long-change_plan-6",
+        "split": "test",
+        "family": "change_plan",
+        "variant": 0,
+        "number": 1405,
+        "customer_name": "Customer-1405",
+        "label": "personal",
+        "prompt": "For Customer-1405, use the personal line. Switch to the cheapest plan with at least 20 GB, then verify service."
+      }
+    ],
+    "prompt": "Complete all 6 change plan support requests in this batch. Use list_requests to obtain the exact customer requirements. Finish every request and briefly summarize the completed batch."
+  }
+]

@@ -13,6 +13,17 @@
 # any process that imports app.config) to pick up edits — nothing here is
 # hot-reloaded.
 
+auth:
+  enabled: true
+  # Accounts are provisioned locally with: python -m app.users USERNAME
+  allow_registration: false
+  # Absolute session lifetime; each user may hold at most five sessions.
+  session_seconds: 43200
+  # Each scrypt operation uses approximately 128 MiB. Admission rejects excess work.
+  max_parallel_hashes: 2
+  # Set true behind HTTPS in a deployed environment; false permits local HTTP.
+  cookie_secure: false
+
 leader:
   # Hard cap on think/act iterations for one Leader run. A client request
   # (POST /api/run's max_steps) can still override this per call.
@@ -66,8 +77,10 @@ models:
   # model. `provider: auto` (the default for both) keeps the historical
   # environment chain -- DeepSeek if DEEPSEEK_API_KEY is set, else OpenAI if
   # OPENAI_API_KEY and USE_OPENAI are, else MockLLM -- so nothing changes
-  # until a tier is explicitly configured. Leaving `fast` on auto makes it
-  # fall back to whatever `react` resolves to.
+  # until a tier is explicitly configured. With `fast` on auto, its model
+  # name uses the ReAct provider/endpoint; no fast name inherits ReAct fully.
+  # Nonblank REACT_MODEL / FAST_MODEL in .env override each tier's model.
+  # Otherwise: YAML model > provider model environment variable > default.
   #
   # provider: auto | mock | deepseek | bailian | openai_compatible
   # `openai_compatible` is the general case (DeepSeek, Bailian, Ollama,
@@ -86,11 +99,16 @@ models:
   # this is the tier that should stay strong.
   react:
     provider: auto
+    # Per-call completion ceiling, separate from the cumulative run budget.
+    # Covers generated tool arguments as well as text (and provider reasoning).
+    max_output_tokens: 4096
   # Short, structured, cheaply-verified calls: intent routing and query
   # rewriting, RAG query decomposition, the LLM reranker, conversation
   # titles, and session-history summarization.
   fast:
     provider: auto
+    # An unnamed auto fast tier inherits the complete ReAct configuration.
+    max_output_tokens: 4096
 
 router:
   # Classify + rewrite the incoming question before the ReAct loop starts,
@@ -177,6 +195,13 @@ jobs:
   # purpose: holding a request open is what this whole mechanism exists to
   # avoid, so waiting is a convenience for jobs that happen to be quick.
   await_seconds: 30.0
+
+ocr:
+  # Image extraction deadline in seconds (submission + polling + result download).
+  # Applies to image uploads and the file parsing CLI. Restart the server after edits.
+  # Independent of RAG_PARSE_TIMEOUT_SECONDS, which still controls PDF/audio parsing
+  # and the upload-body read timeout. Remote jobs may outlive a local timeout.
+  timeout_seconds: 180.0
 
 retry:
   # Per-attempt deadline handed to the provider SDK, replacing the openai

@@ -78,7 +78,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             try:
                 embeddings = build_rag_embeddings()
                 ingestion = RAGIngestionService(repository, MedicalParentChildChunker(), [
-                    BM25Retriever(repository), DenseRetriever(repository, embeddings),
+                    BM25Retriever(repository), DenseRetriever(repository, embeddings, max_input_tokens=int(os.getenv("RAG_EMBEDDING_MAX_INPUT_TOKENS", "8192"))),
                 ])
                 result = ingestion.ingest_parsed(
                     parsed, logical_id=args.logical_id, title=args.title or Path(parsed.asset.filename).stem,

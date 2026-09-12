@@ -39,6 +39,12 @@ ideas applied to a specific situation.
 
 ## 2. Module and docstring voice
 
+Use English for code comments, docstrings, runtime prompts, UI text, script
+output labels, and maintainer documentation. Preserve original-language
+recognition patterns, multilingual test fixtures, source corpora, and
+historical experiment artifacts. The explicitly linked Chinese counterpart
+of the README sequence diagrams remains available as bilingual documentation.
+
 Every module's top docstring explains **why it exists**, not just what's in
 it — read `compression.py`'s opening paragraph or `session.py`'s one-liner
 (*"Conversation-level message storage separate from a single run

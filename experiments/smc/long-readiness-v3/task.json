@@ -1,0 +1,48 @@
+{
+  "task_id": "long-mobile_data",
+  "split": "test",
+  "family": "mobile_data",
+  "cases": [
+    {
+      "task_id": "long-mobile_data-1",
+      "split": "test",
+      "family": "mobile_data",
+      "variant": 0,
+      "number": 1000,
+      "customer_name": "Customer-1000",
+      "label": "personal",
+      "prompt": "For Customer-1000, use the personal line. Mobile internet is off. Enable mobile data and confirm connectivity."
+    },
+    {
+      "task_id": "long-mobile_data-2",
+      "split": "test",
+      "family": "mobile_data",
+      "variant": 1,
+      "number": 1001,
+      "customer_name": "Customer-1001",
+      "label": "work",
+      "prompt": "For Customer-1001, use the work line. Mobile internet is off. Enable mobile data and confirm connectivity."
+    },
+    {
+      "task_id": "long-mobile_data-3",
+      "split": "test",
+      "family": "mobile_data",
+      "variant": 2,
+      "number": 1002,
+      "customer_name": "Customer-1002",
+      "label": "personal",
+      "prompt": "For Customer-1002, use the personal line. Mobile internet is off. Enable mobile data and confirm connectivity."
+    },
+    {
+      "task_id": "long-mobile_data-4",
+      "split": "test",
+      "family": "mobile_data",
+      "variant": 3,
+      "number": 1003,
+      "customer_name": "Customer-1003",
+      "label": "work",
+      "prompt": "For Customer-1003, use the work line. Mobile internet is off. Enable mobile data and confirm connectivity."
+    }
+  ],
+  "prompt": "Complete all 4 mobile data support requests in this batch. Use list_requests to obtain the exact customer requirements. Finish every request and briefly summarize the completed batch."
+}

@@ -24,12 +24,22 @@ def build_parser_registry(config: ParsingConfig, *, transport=None) -> ParserReg
     ):
         if settings.provider == "disabled":
             continue
+        limits = config.image_limits if family == "image" else config.limits
+        if settings.provider == "paddleocr":
+            from agent.rag.parsing.paddle import PaddleOCRParser
+            parser = PaddleOCRParser(
+                settings.base_url, settings.api_key, model=settings.model,
+                allow_remote=config.allow_remote, limits=limits, transport=transport,
+                options=settings.options,
+            )
+            parsers.update({media_type: parser for media_type in types})
+            continue
         from agent.rag.parsing.remote import HTTPDocumentParser
 
         parser = HTTPDocumentParser(
             settings.base_url, settings.api_key, media_type_family=family,
             endpoint=settings.endpoint, allow_remote=config.allow_remote,
-            model=settings.model, limits=config.limits, transport=transport,
+            model=settings.model, limits=limits, transport=transport,
         )
         parsers.update({media_type: parser for media_type in types})
     return ParserRegistry(parsers)

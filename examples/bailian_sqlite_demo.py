@@ -5,7 +5,7 @@ Run it directly::
     # Without API key — uses MockLLM (deterministic, zero cost):
     python examples/bailian_sqlite_demo.py
 
-    # With 百炼 (Bailian) API key — real embeddings:
+    # With Bailian API key — real embeddings:
     set BAILIAN_API_KEY=sk-...
     python examples/bailian_sqlite_demo.py
 
@@ -132,7 +132,7 @@ def _pick_llm():
     Priority: BAILIAN_API_KEY → OPENAI_API_KEY → MockLLM (free, offline).
     """
     if os.environ.get("BAILIAN_API_KEY"):
-        print("[llm] Using Bailian (百炼) — qwen-plus + text-embedding-v3")
+        print("[llm] Using Bailian — qwen-plus + text-embedding-v3")
         return BailianLLM()
 
     if os.environ.get("OPENAI_API_KEY"):

@@ -51,7 +51,7 @@ def test_medical_chunking_preserves_structure_and_parent_links():
     assert children
     assert all(item.parent_chunk_id in parents for item in children)
     assert any("推荐意见" in item.text and item.evidence_grade == "A" for item in children)
-    assert any("表头:" in item.text and "表行:" in item.text for item in children)
+    assert any(item.metadata.get("table_id") and "|" in item.text for item in children)
     assert repository.get_document(result.document.id).status == DocumentStatus.ACTIVE
 
 
@@ -95,11 +95,11 @@ def test_evidence_context_exposes_region_and_summary_review_status():
         metadata={"summary_only": True, "review_required": True},
     )
     context = format_evidence_context(RAGPipeline(repository, bm25, dense).retrieve("asthma"))
-    assert "适用地区: US" in context
-    assert "原文语言: en" in context
-    assert "资料类型: health_topic" in context
-    assert "仅摘要: True" in context
-    assert "需专业复核: True" in context
+    assert "Jurisdiction: US" in context
+    assert "Source language: en" in context
+    assert "Document type: health_topic" in context
+    assert "Summary only: True" in context
+    assert "Professional review required: True" in context
 
 
 def test_one_retriever_can_fail_without_losing_available_evidence():
@@ -160,7 +160,7 @@ def test_rag_context_is_injected_before_first_model_call():
     agent.run("妊娠患者有什么禁忌？")
     assert llm.messages[0]["role"] == "system"
     assert llm.messages[1]["role"] == "system"
-    assert "证据状态:" in llm.messages[1]["content"]
+    assert "Evidence status:" in llm.messages[1]["content"]
     assert "chunk_id=" in llm.messages[1]["content"]
     assert llm.messages[2]["role"] == "user"
 
@@ -171,7 +171,7 @@ def test_follow_up_search_is_a_recoverable_agent_tool():
     tool = create_rag_search_tool(RAGPipeline(repository, bm25, dense))
     output = tool.run(query="成人用量")
     assert tool.name == "medical_evidence_search"
-    assert "证据状态:" in output
+    assert "Evidence status:" in output
     assert "[E1]" in output
 
 

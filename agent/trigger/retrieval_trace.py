@@ -37,7 +37,7 @@ def capture_run_retrievals(context: ExecutionContext, agent_name: str) -> Iterat
                     "evidence_count": payload.get("evidence_count", 0),
                     "candidates": [], "evidence": [],
                     "degraded_components": [],
-                    "missing_information": ["本轮检索展示已达到数量或大小上限，后续诊断内容不再保留；不影响实际检索与回答。"],
+                    "missing_information": ["The retrieval display has reached its count or size limit. Further diagnostic details are not retained; retrieval and answer generation are unaffected."],
                     "payload_truncated": True, "candidates_truncated": True,
                     "evidence_truncated": True, "trace_limit_reached": True,
                 }

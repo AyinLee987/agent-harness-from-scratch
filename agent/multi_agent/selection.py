@@ -81,12 +81,27 @@ def _contains_phrase(query: str, phrase: str) -> bool:
     return re.search(r"(?<![a-z0-9_])" + re.escape(value) + r"(?![a-z0-9_])", query) is not None
 
 
+def _select_fallback(
+    fallbacks: Sequence[AgentSpec], reason: str, scores: Dict[str, float],
+    excluded: Dict[str, List[str]],
+) -> AgentSelection:
+    if len(fallbacks) != 1:
+        raise RecoverableToolError(
+            "agent_selection.ambiguous: multiple eligible fallback Workers; choose a role. "
+            + json.dumps({
+                "fallbacks": [spec.name for spec in fallbacks],
+                "scores": scores, "excluded": excluded,
+            }, ensure_ascii=False)
+        )
+    return AgentSelection(fallbacks[0].name, reason, scores=scores, excluded=excluded)
+
+
 def select_agent(
     specs: Sequence[AgentSpec], role: str, task: str,
     contract: Optional[DelegationContract] = None,
     *, min_score: float = 1.0, ambiguity_margin: float = 0.75,
 ) -> AgentSelection:
-    """Respect explicit roles; auto mode must justify a unique eligible candidate."""
+    """Respect explicit roles; prefer matching specialists before a unique fallback."""
 
     candidates: List[AgentSpec] = []
     excluded: Dict[str, List[str]] = {}
@@ -113,11 +128,17 @@ def select_agent(
             "agent_selection.no_match: no eligible Worker. "
             + json.dumps({"excluded": excluded}, ensure_ascii=False)
         )
+    fallbacks = [spec for spec in candidates if spec.is_fallback]
+    candidates = [spec for spec in candidates if not spec.is_fallback]
+    if not candidates:
+        return _select_fallback(
+            fallbacks, "fallback Worker; no eligible specialist", {}, excluded,
+        )
     if len(candidates) == 1 and contract is not None and (
         contract.required_capabilities or contract.required_tools
     ):
         return AgentSelection(
-            candidates[0].name, "only Worker satisfying required capabilities/tools", excluded=excluded,
+            candidates[0].name, "only specialist Worker satisfying required capabilities/tools", excluded=excluded,
         )
 
     documents = {
@@ -141,6 +162,10 @@ def select_agent(
     ranked = sorted(candidates, key=lambda spec: (-scores[spec.name], spec.name))
     first = ranked[0]
     if scores[first.name] < min_score:
+        if fallbacks:
+            return _select_fallback(
+                fallbacks, "fallback Worker; insufficient specialist task/capability match", scores, excluded,
+            )
         raise RecoverableToolError(
             "agent_selection.no_match: insufficient task/capability match; clarify the task or choose a role. "
             + json.dumps({"scores": scores, "excluded": excluded}, ensure_ascii=False)

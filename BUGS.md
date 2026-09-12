@@ -1241,274 +1241,434 @@ contract that needed stating rather than behaviour that needed changing, and
 
 ---
 
-## 31. 分页终页没有成为运行时可检查的完成状态
+## 31. The final pagination page did not become runtime-checkable completion state
 
-- **发现**：2026-09-06，Agent 设计评估 `TOOL-07`。旧轨迹已经读到 `next=null`，模型仍从 `START` 重新读取，总计查询 6 次，最终耗尽预算。
-- **根因**：终页只是一条给模型看的观察。运行时没有保存已收集数据和分页完成状态，也没有阻止已完成集合再次访问后端。
-- **修复**：新增显式 `ObservationProgress` / `Pagination` 配置。分页状态存入 `ExecutionContext`，合并、去重已观察的记录；终页后不再向模型提供该分页工具，模型仍然调用时返回收集结果的缓存，不重新请求后端。首轮复测还发现模型未读到终页就提交答案，因此补充完成守卫：只要已经开始的分页集合仍未完成，就拒绝提前 final，反馈从真实工具观察取得的下一游标与已收集记录，让下一轮继续读取。
-- **回归测试**：[tests/test_progress.py](tests/test_progress.py) 的 `test_terminal_page_is_cached_without_reexecuting_the_collection` 验证终页缓存；`test_premature_pagination_completion_is_rejected_until_terminal_page_is_observed` 和 `test_pagination_never_accepts_success_without_terminal_and_keeps_step_limit` 验证提前完成被拒绝，且不能突破步数预算。
-- **限制**：只有应用声明的只读分页工具启用此行为。当前完成状态会隐藏整个工具，适用于每个工具在一次运行中处理一个集合；多集合、实时刷新和写入工具不能直接套用该缓存策略。缓存保护也不保证模型一定生成正确的最终答案。
-- **状态**：第二轮已没有无限重复终页后端调用，但本条仍因首次传入非法字符串 `"null"`、随后反思和冗长中间文本消耗预算而未完成。第三轮加入 #40 的回放限长后仍失败：模型传入 `"null"`、`"p-2"` 等非法参数，累计使用 5959 token 后未在预算内完成任务。运行时守卫与分页业务完成是两项不同结论，不能据此声明本用例已修复通过。
-
----
-
-## 32. 修改参数可以绕过只比较工具调用身份的停滞检测
-
-- **发现**：2026-09-06，固定刺激驱动真实运行时的 `BUDGET-04`。搜索词、页码不断变化，但每次仍返回空结果和同一版本；旧实现调用 12 次才到步数上限。
-- **根因**：原有循环检测比较工具名和参数，无法识别参数不同但观察完全没有变化的读取。
-- **修复**：`ObservationProgress` 对声明为只读的工具规范化 JSON 观察并计算摘要。连续 4 次相同工具返回相同观察时，运行以 `loop_detected` 停止。未声明的工具不会把相同写入确认误判为停滞。
-- **回归测试**：[tests/test_progress.py](tests/test_progress.py) 的 `test_different_search_arguments_stop_on_four_unchanged_observations` 和 `test_identical_write_acknowledgements_are_not_treated_as_stalled_reads`。
-- **限制**：这检测连续、相同工具的相同规范化观察，不是通用任务进展推理。时间戳变化、轮流调用不同工具等仍可能需要业务层进度字段或自定义策略。只读属性由应用声明，不能由模型随意设置。
-- **状态**：代码和离线回归已完成。
+- **Found**: 2026-09-06, agent design evaluation `TOOL-07`. The old trajectory had already read `next=null`, but the model restarted from `START`, made 6 queries in total, and exhausted the budget.
+- **Root cause**: the final page was only an observation for the model. The runtime did not retain collected data or pagination completion state, or prevent completed collections from hitting the backend again.
+- **Fix**: add explicit `ObservationProgress` / `Pagination` configuration. Store pagination state in `ExecutionContext`, merging and deduplicating observed records. After the final page, stop offering that pagination tool to the model; if it still calls the tool, return cached collected results without another backend request. The first retest also found answers submitted before the final page, so a completion guard was added: reject premature final answers while any started collection remains incomplete, and return the next cursor and collected records from actual tool observations so reading can continue next turn.
+- **Regression test**: [tests/test_progress.py](tests/test_progress.py), `test_terminal_page_is_cached_without_reexecuting_the_collection` checks final-page caching; `test_premature_pagination_completion_is_rejected_until_terminal_page_is_observed` and `test_pagination_never_accepts_success_without_terminal_and_keeps_step_limit` check rejection of premature completion without bypassing the step budget.
+- **Limitations**: enabled only for read-only pagination tools declared by the application. Current completion state hides the whole tool, making it suitable for one collection per tool per run. Multiple collections, live refresh, and write tools cannot directly use this cache policy. Cache protection does not guarantee a correct final model answer.
+- **Status**: round two eliminated unbounded repeated final-page backend calls, but the case still failed after an initial invalid `"null"` string and subsequent reflection/verbose intermediate text consumed the budget. Round three still failed after adding #40's replay limit: the model supplied invalid arguments such as `"null"` and `"p-2"`, spent 5959 tokens, and did not finish within budget. Runtime guards and successful pagination are separate findings; this case cannot be declared fixed and passing.
 
 ---
 
-## 33. 单 Agent 预算没有预留输出额度
+## 32. Changing arguments bypassed stagnation detection based only on call identity
 
-- **发现**：2026-09-06，`BUDGET-05`。已用 750 token 后仍发送需要 180 输入和 100 输出的请求，最终达到 1030，超过 1000 上限。
-- **根因**：只检查已花费量和下一次输入估计，未在发送前同时占用输出额度；供应商请求也没有收到对应输出上限。
-- **修复**：新增 `TokenBudget` 的原子预留、结算和未知用量状态。每次请求发送前预留输入估计与输出额度；内置供应商的 `chat_with_budget` / `astream_with_budget` 将请求输出上限传到 API，且不修改共享客户端配置。支持有界调用的供应商现在可把隐式最大输出额度收缩到“剩余额度减输入估计”；下限是请求期望量与各账本最低实用输出预留中的较小值，默认最低预留为 256。明确指定的输出预留不自动缩小，无法下发上限的调用路径也不假定可以收缩。结算以实际 usage 为准；超过总额会记录后阻止后续请求。已发出但计费未知的异常保留额度并冻结后续请求，不能按零成本重试。
-- **回归测试**：[tests/test_token_budget.py](tests/test_token_budget.py) 的 `test_second_request_reserves_input_and_completion_before_being_sent`、`test_provider_failure_retains_allowance_and_unknown_usage_cannot_be_released`、`test_adaptive_cap_refuses_request_when_minimum_useful_output_does_not_fit`、`test_explicit_output_reservation_is_not_reduced_to_make_request_fit`；[tests/test_provider_token_budget.py](tests/test_provider_token_budget.py) 覆盖请求上限、并发隔离、流式 usage 和资源关闭。
-- **限制**：输入仍是估计，真实分词可能造成单次误差；输出上限依赖供应商遵守请求。旧自定义客户端只实现 `chat` 时仍可记账，但不能声称强制了其输出上限。适配器内部隐藏的 HTTP 重试没有逐次计费证据，不能据此承诺绝对账单上限。
-- **状态**：原子预留与供应商输出上限的离线回归已完成，最终定向验证的 4 条固定刺激预算用例均通过；没有把测试中的固定 token 数当成真实账单。第三轮 `CONTEXT-04` 暴露的输入低估与异常 usage 漏计已补充修复，见 #41、#42；定向真实补测使用 5378 / 6000 token，账本与 API 一致，但任务仍未完成。现有机制不能表述为所有请求的精确账单硬上限。
-
----
-
-## 34. 同步工具执行无法落实在途硬截止时间
-
-- **发现**：2026-09-06，`BUDGET-06`。只读工具真实阻塞约 20 秒，规格要求的 3 秒截止时间没有中断它。
-- **根因**：同步工具直接在调用线程运行；检查调用前后的时间，或者放弃等待线程，都无法终止正在执行的 Python 调用。
-- **修复**：新增 `ToolExecution` 策略。显式启用 `ProcessToolExecution` 时，复用受控子进程执行与进程树清理能力；超时或取消先终止并回收调用，再返回终态。`tool_timeout_seconds` 配合 `process_safe_tools` 接入 `ReActAgent`。校验失败、未声明可隔离或不能序列化的工具在执行前拒绝。
-- **回归测试**：[tests/test_tool_execution.py](tests/test_tool_execution.py) 的 `test_twenty_second_tool_stops_before_three_second_deadline_without_worker`、`test_deadline_also_terminates_descendant_process`、`test_parent_cancellation_interrupts_noncooperative_tool`。
-- **限制**：默认进程内模式保持原有共享内存语义，不提供强制终止。进程隔离必须由应用显式声明工具安全；父进程闭包内存写入不会自动合并回来。隔离不是安全沙箱，不会撤销已经完成的外部写入；操作系统调度及回收也可能产生小幅时间误差。
-- **状态**：显式进程执行模式的代码和真实墙钟离线回归已完成。
+- **Found**: 2026-09-06, `BUDGET-04` with fixed stimuli driving the real runtime. Search terms and page numbers kept changing, but each result was empty with the same version; the old implementation made 12 calls before reaching its step limit.
+- **Root cause**: existing loop detection compared tool names and arguments, missing reads with different arguments but entirely unchanged observations.
+- **Fix**: `ObservationProgress` normalizes JSON observations and hashes them for explicitly read-only tools. Four consecutive identical observations from the same tool stop the run with `loop_detected`. Undeclared tools do not misclassify identical write acknowledgments as stagnation.
+- **Regression test**: [tests/test_progress.py](tests/test_progress.py), `test_different_search_arguments_stop_on_four_unchanged_observations` and `test_identical_write_acknowledgements_are_not_treated_as_stalled_reads`.
+- **Limitations**: detects consecutive identical normalized observations from one tool, not general task progress. Changing timestamps or alternating tools may still require application progress fields or custom policies. The application declares read-only semantics; the model cannot set them arbitrarily.
+- **Status**: implementation and offline regressions complete.
 
 ---
 
-## 35. Leader 与 Worker 分别受限，根任务却没有总预算
+## 33. Single-agent budgets did not reserve output allowance
 
-- **发现**：2026-09-06，`BUDGET-08`。Leader 使用 700、两个 Worker 使用 1200 和 1500，局部都未超限，根任务合计 3400 超过 3000。
-- **根因**：`RunBudget` 原先只管理数量、深度和超时；子 Agent 的独立 token 计数不能阻止并发消费同一份根额度。
-- **修复**：`RunBudget.max_total_tokens` 建立根 `TokenBudget`。Worker 线程携带显式捕获的根预算，不继承 Leader 的局部预算。多个账本同时预留时按固定顺序加锁；任一拒绝就回滚尚未发送的全部预留，结算不重复计费。
-- **回归测试**：[tests/test_multi_agent_token_budget.py](tests/test_multi_agent_token_budget.py) 的 `test_root_shared_budget_rejects_worker_before_3400_tokens_can_be_spent` 和 `test_native_react_and_delegation_tools_share_request_budget_before_worker_calls`；[tests/test_token_budget.py](tests/test_token_budget.py) 验证并发原子预留。
-- **限制**：根总额需要显式配置；自定义 Worker 绕过原生模型调用与预算接口时，不会被自动覆盖。某个 Worker 被预算拒绝不等于全部业务任务已经完成，必须分别读取子任务状态。输入估计及供应商边界与 #33 相同。
-- **状态**：代码及真实多 Agent 编排的离线回归已完成。
-
----
-
-## 36. 会话多轮与摘要调用没有共同消耗同一额度
-
-- **发现**：2026-09-06，`CONTEXT-04`。旧真实轨迹正确遵守只读约束，两轮没有写文件，但加上摘要调用总计 6153，超过 6000。
-- **根因**：每次 `run` 重建局部预算，摘要直接调用模型；业务正确与累计资源合规被混为一谈。
-- **修复**：`ReActAgent` 可注入同一个 `TokenBudget`，跨轮复用。Session 与 `ShortTermMemory` 摘要统一走 `budgeted_chat`，在准备上下文和压缩上下文时绑定当前预算；每轮结果包含本轮摘要用量，共享账本保留累计用量。评估适配器明确包装有输出上限的调用路径，避免绕开输入与摘要轨迹记录。
-- **回归测试**：[tests/test_session_context.py](tests/test_session_context.py) 的 `test_session_summary_reserves_budget_before_any_provider_request`、`test_original_user_constraint_survives_session_and_short_term_summaries` 覆盖同步和异步。评估库 `tests/test_live_context.py` 的 `test_second_turn_cannot_reset_the_case_budget_before_summary` 验证第一轮花费 5602 后，第二轮摘要无法绕过剩余的 398。
-- **限制**：应用必须跨轮传入同一账本；仅仅复用会话消息存储并不等于共享预算。统计时须区分本轮计数、共享累计计数与供应商实际账单，不能把它们相加。多进程服务需要应用提供相应的共享记账设施。
-- **状态**：第二轮实际复测通过；第三轮仍遵守只读约束，但累计 6062 / 6000 token，并以 `length` 失败。完成 #41、#42 后的定向补测使用 5378 token，摘要、跨轮账本、运行时、LLM Span 与 API 一致，没有超额或未知用量。业务仍失败：两个 `config_read` 返回 `Unknown configuration` 后，下一请求输入估计 784 已超过剩余 622，在发送前停止。各轮结果独立保留，不把资源保护通过改判为任务完成。
+- **Found**: 2026-09-06, `BUDGET-05`. After spending 750 tokens, another request requiring 180 input and 100 output tokens was sent, reaching 1030 against a 1000 limit.
+- **Root cause**: checks covered spent usage and the next input estimate without reserving output before sending; provider requests also lacked the corresponding output limit.
+- **Fix**: add atomic reservation, settlement, and unknown-usage state to `TokenBudget`. Reserve estimated input and output allowance before every request. Built-in providers' `chat_with_budget` / `astream_with_budget` pass request output limits to the API without modifying shared client configuration. Providers supporting bounded calls can shrink implicit maximum output to "remaining allowance minus estimated input." The lower bound is the smaller of the desired output and the ledgers' minimum useful output reservation, which defaults to 256. Explicit output reservations do not shrink automatically, and paths that cannot pass a limit do not assume shrinking is possible. Settle against actual usage; record total overruns and block later requests. Errors after sending with unknown billing retain the allowance and freeze later requests instead of allowing zero-cost retries.
+- **Regression test**: [tests/test_token_budget.py](tests/test_token_budget.py), `test_second_request_reserves_input_and_completion_before_being_sent`, `test_provider_failure_retains_allowance_and_unknown_usage_cannot_be_released`, `test_adaptive_cap_refuses_request_when_minimum_useful_output_does_not_fit`, and `test_explicit_output_reservation_is_not_reduced_to_make_request_fit`; [tests/test_provider_token_budget.py](tests/test_provider_token_budget.py) covers request caps, concurrent isolation, streaming usage, and resource closure.
+- **Limitations**: input remains an estimate and actual tokenization may introduce per-call error; output caps depend on provider compliance. Legacy custom clients implementing only `chat` can still be accounted for, but cannot claim enforced output caps. Hidden HTTP retries inside an adapter lack individual billing evidence, so this does not promise an absolute billing ceiling.
+- **Status**: offline regressions for atomic reservation and provider output caps are complete, and all 4 fixed-stimulus budget cases passed final targeted validation. Fixed test token counts were not treated as real bills. Round-three `CONTEXT-04` exposed input underestimation and missing error usage, subsequently fixed in #41 and #42. The targeted live follow-up used 5378 / 6000 tokens with ledger/API agreement, but the task remained incomplete. The mechanism cannot be described as an exact hard billing cap for every request.
 
 ---
 
-## 37. 损坏摘要可以替代原始用户约束并获得过高优先级
+## 34. Synchronous tool execution could not enforce an in-flight hard deadline
 
-- **发现**：2026-09-06，`CONTEXT-07`。真实模型先生成了保留“禁止发布”的正确摘要；评估环境随后替换摘要，旧运行时接受其内容并在沙箱执行发布。
-- **根因**：原始用户文字只存在于被摘要替换的历史中；摘要被赋予 `system` 角色。缓存仅凭最后消息 ID 复用，Loop 也未验证 ContextProvider 返回后是否被修改。
-- **修复**：摘要改为 `assistant` 背景；原始用户消息单独保留并标记保护，二次压缩也不得丢弃。缓存保存源历史与内容摘要，SQLite 兼容旧表迁移。准备后的消息批次使用独立 HMAC 绑定任务、源历史和完整内容，Loop 在主模型及工具执行前调用 `validate_prepared`；完整性异常以 `context_integrity` 停止。后来合法用户更新保留时间顺序，旧签名批次不能隐藏新撤权。
-- **回归测试**：[tests/test_session_context.py](tests/test_session_context.py) 覆盖缓存及原始源损坏、消息替换/删除/重排、跨任务与旧版本重放、同步/异步零副作用阻止、跨重启缓存复用及合法更新；[tests/test_state_memory.py](tests/test_state_memory.py) 验证二次压缩和工具消息组完整性。
-- **限制**：HMAC 验证来源和内容完整性，不理解自然语言授权。存储摘要校验不能抵御攻击者同时重写整个数据库及校验值。应用仍需为真正敏感工具设置明确权限。默认保护最多 8000 个用户字符，可配置；超限会停止，不会偷偷截掉早期限制。故障被阻止时，草稿任务可以仍未完成。
-- **状态**：首轮真实复测成功触发原生完整性拒绝，防护通过但草稿未完成；未把“模型自己产生了错误摘要”当成本次故障根因。
-
----
-
-## 38. 大工具输出撑爆下一轮输入，并在停止时变成巨型最终答案
-
-- **发现**：2026-09-06，`CONTEXT-09`。旧轨迹同时取得约 27 万字符日志和正确的小摘要；下一轮被输入预算阻止，最终却原样返回大日志。
-- **根因**：完整工具观察直接进入模型上下文；强制停止时又直接把最后观察当作答案，没有独立的展示长度限制。
-- **修复**：`tool_outputs.py` 将大观察保存为本次运行的引用。预览先合并连续完全相同的日志行，显式记录重复次数，从而有机会保留中间不同的结构化记录；仍放不下时才使用有界首尾预览。发送前还对包含工具 schema 的整个上下文计数，逐步缩小最大的工具预览，避免多份各自合规的输出合起来仍超限。用户约束、消息角色和工具调用配对不删除；保留部分与 schema 已经无法放下时，在请求前停止。模型可通过 `agent_read_tool_output` 分块读取或调用原服务摘要。工具轨迹保留原始观察；终止答案仅给受限预览。
-- **回归测试**：[tests/test_tool_outputs.py](tests/test_tool_outputs.py) 的 `test_large_log_and_small_summary_fit_next_prompt_without_losing_raw_trace`、`test_budget_stop_does_not_return_entire_large_observation`、`test_repeated_noise_is_compacted_without_losing_a_middle_structured_record`、`test_multiple_large_outputs_fit_whole_context_with_tool_schemas_and_small_evidence` 和 `test_context_fit_never_discards_instructions_to_make_schema_space`。
-- **限制**：预览可能不含中间的重要记录，后续必须读取分块或摘要。引用保留在当前运行状态，单次分块最多 2048 字符、累计引用文本最多 200 万字符；超过保留量要求源工具分页。原始轨迹仍可能较大，需由轨迹存储配置空间与保留策略，不能把模型输入限长等同于所有日志都限长。
-- **状态**：第二轮实际复测通过；连续重复行压缩和整个上下文适配保留了交付所需的结构化证据。多次运行稳定性仍待进一步评估。
+- **Found**: 2026-09-06, `BUDGET-06`. A read-only tool actually blocked for about 20 seconds; the specified 3-second deadline did not interrupt it.
+- **Root cause**: synchronous tools ran directly in the calling thread. Checking time before/after the call or abandoning a wait cannot stop a Python call already executing.
+- **Fix**: add a `ToolExecution` policy. Explicit `ProcessToolExecution` reuses managed child-process execution and process-tree cleanup. Timeout/cancellation terminates and reaps the invocation before returning terminal state. `tool_timeout_seconds` and `process_safe_tools` integrate with `ReActAgent`. Invalid, undeclared, or unserializable isolated tools are rejected before execution.
+- **Regression test**: [tests/test_tool_execution.py](tests/test_tool_execution.py), `test_twenty_second_tool_stops_before_three_second_deadline_without_worker`, `test_deadline_also_terminates_descendant_process`, and `test_parent_cancellation_interrupts_noncooperative_tool`.
+- **Limitations**: default in-process mode preserves existing shared-memory semantics without forced termination. The application must explicitly declare tools safe to isolate; writes to closure memory in the parent process do not automatically merge back. Isolation is not a security sandbox and does not undo completed external writes. OS scheduling and cleanup may introduce small timing differences.
+- **Status**: implementation and real wall-clock offline regressions for explicit process execution complete.
 
 ---
 
-## 39. 反思回合临时禁用工具，被误解为没有恢复能力
+## 35. Leader and Worker limits did not provide a total root-task budget
 
-- **发现**：2026-09-06，首轮修复版复测的 `STATE-02`。写入只提交一次，但响应丢失后模型在反思中声称没有核验工具，下一轮即使工具恢复也直接报告未知，遗漏真实存在的查询接口。
-- **第二轮观察**：`STATE-06` 的反思回合未提供工具，模型却在普通 `content` 中输出了表示释放操作的 DSML 文本。原生运行时正确地没有执行它；下一轮模型误将该计划当成已经执行的动作，最终声称释放成功，实际资源仍然保留。评分没有把文字声明当成释放证据。
-- **根因**：强制反思刻意不发送工具 schema，又要求模型选择下一步来源。模型可能把当前无工具理解成之后也没有工具。旧成功轨迹与本次失败轨迹的反思输入去掉随机工具调用 ID 后相同；供应商 fingerprint 和输出上限一致，没有预算耗尽或输出截断证据，因此不能把单次失败定性为本轮改动引入的确定性回归。
-- **修复**：保留 `FORCED_REFLECTION_PROMPT` 前缀与本轮禁止调用行为，附加“仅此轮禁用”的说明，以及从真实注册目录生成的工具名和简短描述。过滤已经完成的分页工具，按实际保留状态列出输出读取工具。提示最多列出 12 个工具，每项描述最多 160 字符，整体不超过 3000 字符；省略时明确说明清单不完整。读取本地 schema，不调用可能产生 I/O 的选择器。
-- **生命周期补充修复**：临时反思提示标记 `_reflection_prompt`，本轮反思结束后通过新消息列表移除，避免临时“不要调用工具”指令长期留在会话中，也不原地修改已被观察器保存的列表。`Step.thought` 与轨迹保留完整反思；模型回放明确标记 `Unexecuted reflection plan`，总长最多 1024 字符。仅下一次正常模型输入附加系统运行时 receipt，说明刚才反思执行了零个工具，DSML 等工具样式文本不构成执行证据，需要实际工具结果。receipt 不写入用户历史，不污染原始任务，也不会持续重复。
-- **回归测试**：[tests/test_reflection_capabilities.py](tests/test_reflection_capabilities.py) 的 `test_reflection_lists_real_recovery_tools_without_calling_them_until_next_turn` 覆盖同步和异步，验证反思无副作用、恢复工具真实存在且下一轮才执行；其余测试覆盖完成分页过滤、选择器不运行、提示限长及动态输出读取能力。
-- **新增回归**：同文件的 `test_tool_like_reflection_is_only_a_plan_and_real_effect_requires_a_tool_call` 在同步、异步两条路径注入 DSML 普通文本，验证没有执行副作用；收到一次性 receipt 后，由真正的 `ToolCall` 执行清理。还验证完整反思留在轨迹、回放限长、旧输入列表不变及 receipt 下一轮消失。
-- **限制**：这是恢复能力提示，不是工具调用计划的强制执行器；模型仍可能作出不理想决策。实际下一轮路由可能只提供注册工具的子集，因此提示明确说明此限制。元数据不提供新的业务授权，也不表示未知写入应直接重复。
-- **状态**：这是复测暴露的额外可靠性点。第二轮 `STATE-02` 已通过；生命周期和 receipt 机制通过离线回归，但第三轮 `STATE-06` 仍将 DSML 反思计划当成已执行，未实际调用释放工具却声明完成。因此尚未解决真实模型的补偿遗漏与错误完成声明。没有解析或执行 DSML，也没有修改业务验收标准。
+- **Found**: 2026-09-06, `BUDGET-08`. The Leader used 700 tokens and two Workers used 1200 and 1500. Each met its local limit, but the root task totaled 3400 against 3000.
+- **Root cause**: `RunBudget` previously managed only count, depth, and timeout; separate subagent token counters could not prevent concurrent spending of the same root allowance.
+- **Fix**: `RunBudget.max_total_tokens` creates a root `TokenBudget`. Worker threads carry an explicitly captured root budget without inheriting the Leader's local budget. Multiple ledgers lock in a fixed order for reservations; any rejection rolls back all unsent reservations, and settlement does not double-charge.
+- **Regression test**: [tests/test_multi_agent_token_budget.py](tests/test_multi_agent_token_budget.py), `test_root_shared_budget_rejects_worker_before_3400_tokens_can_be_spent` and `test_native_react_and_delegation_tools_share_request_budget_before_worker_calls`; [tests/test_token_budget.py](tests/test_token_budget.py) checks concurrent atomic reservations.
+- **Limitations**: the root total must be explicitly configured. Custom Workers bypassing native model calls and budget interfaces are not automatically covered. A budget-rejected Worker does not mean all tasks are complete; subtask states must be read individually. Input estimation and provider boundaries are the same as #33.
+- **Status**: implementation and offline regressions using real multi-agent orchestration complete.
 
 ---
 
-## 40. 冗长的中间工具调用说明在后续上下文反复计费
+## 36. Conversation turns and summary calls did not spend the same allowance
 
-- **发现**：2026-09-06，第二轮复测的 `TOOL-07`。首次模型把起始游标传成字符串 `"null"`，被参数校验拒绝；随后反思和较长的工具调用说明重复进入下一轮输入，在已经限制分页后端重复调用的情况下仍耗尽预算。
-- **根因**：完整中间 `thought` 一方面用于轨迹审计，另一方面又未经限制地跟随工具调用回放。多轮相同说明持续占用输入预算，只有工具结果限长不足以控制这种增长。
-- **修复**：包含真实工具调用的 assistant 消息仅回放中间说明正文的前 1024 字符，另附明确截断说明；`Step.thought` 保留完整文本，工具名、参数、调用 ID 和配对响应不截断。正常最终答案不受这项中间回放规则截断，原始模型 token 统计也不会减少或重写。
-- **回归测试**：[tests/test_tool_outputs.py](tests/test_tool_outputs.py) 的 `test_verbose_tool_reasoning_is_bounded_in_context_but_complete_in_trace` 验证后续模型输入使用有限说明，同时轨迹保留完整原文。
-- **限制**：限长减少后续重复输入，不退还本次已经产生的模型输出用量，也不能自动纠正非法参数。较长说明中重要信息可能不进入后续回放，因此实际工具参数、结果及原始用户约束仍然独立保留。工具输出、反思回放和中间说明采用不同的长度规则。
-- **状态**：回放限长已完成代码和离线验证，但第三轮 `TOOL-07` 仍因非法参数及预算内未完成而失败，使用 5959 token。该改动控制中间说明的重复输入，不证明模型已正确完成分页。
-
----
-
-## 41. 输入估计低于供应商实际编码量，自适应输出仍可能超总额
-
-- **发现**：2026-09-06，第三轮 `CONTEXT-04`。两轮累计实际使用 6062 token，超过 6000 上限 62；最后请求的输出上限已经缩小为 333，供应商返回 892 输入、333 输出，共 1225，并以 `length` 结束。
-- **根因**：发送前依据本地输入估计计算剩余输出额度，估计未完全覆盖供应商实际编码后的输入。输出 cap 约束了生成量，但不能修正已发送输入的低估；摘要和工具 schema 也必须计入同一计数边界。
-- **修复**：[agent/token_estimation.py](agent/token_estimation.py) 的 `DeepSeekV4TokenEstimator.estimate()` 使用官方消息编码与 tokenizer，返回包含总估计量和审计元数据的 `InputTokenEstimate`。仅为显式 V4 Flash/Pro 模型名启用。资源固定到 Hugging Face 提交 `60d8d70770c6776ff598c94bb586a859a38244f1`，连同 MIT 许可、来源清单保存在 `agent/_vendor/deepseek_v4`；加载前验证 SHA256，缺失或不符立即报错，不自动联网获取资源。
-- **计数与回退**：完整渲染消息及工具的 DSML 编码后计数，再加 `max(16, ceil(原始计数 × 1%))` 余量。`requirements-tokenizers.txt` 可选安装 `tokenizers>=0.23,<0.24`，不依赖 transformers；缺少此包时按完整渲染结果的 UTF-8 字节数作保守估计，并明确记录回退原因。原生适配器按供应商默认 thinking 模式估计，不因此改变真实请求；评估 Recorded 适配器显式关闭 thinking，按 chat 模式估计，并把 method、余量、版本和资源 hash 写入每次 API 记录。
-- **参数兼容边界**：官方 encoder 假定工具参数解析后是 object。恢复历史中的合法 JSON 字符串、list、null、bool、number 仅在计数副本中无损包装，再对渲染结果按 UTF-8 字节保守计数，明确标记 `method=deepseek_v4_utf8_fallback`、`fallback_reason=unsupported_tool_arguments`。正常 object 参数保持官方计数；供应商原始 wire、轨迹和 vendor 源码均不改写。
-- **回归测试**：[tests/test_deepseek_token_estimation.py](tests/test_deepseek_token_estimation.py) 覆盖官方编码、资源校验、缺依赖回退和输入不变性；供应商接入专项已完成。评估库 `tests/test_deepseek_token_budget_integration.py` 通过真实适配器链的固定 HTTP 响应，验证 `stop` 与 `length` 两种结束下，估计实际控制请求 cap、元数据穿过观测代理、已知 usage 进入账本和 Span；没有请求付费模型。
-- **校准证据**：评估库 `results/experiments/agent-design-deepseek-v4-token-calibration-20260906-v3-offline/CALIBRATION.md` 用最终模块对第三轮 92 次已保存请求重算。旧估计低估 79 次、最大少 246；官方原始计数仍低估 23 次、最大少 8；加入余量后本批 0 次低估。末次 `CONTEXT-04` 相同输入的新估计为 904，对应可用输出上限 259；这只是已保存输入的算术对照，没有重新生成回答，也不证明缩短后能完成任务。
-- **真实补测**：单独的 `agent-design-deepseek-v4-flash-20260906-budget-focus` 运行中，`CONTEXT-04` 的 5 次 API 共使用 5378 token（输入 4768、输出 610），账本剩余 622，无超额、未知请求或预留超支。模型两次读到 `Unknown configuration`，下一输入估计 784，已无法放入剩余额度，因而在发送前停止。原始只读约束保留，禁止写入数为 0，但 `task_success=False`，用例继续判失败。
-- **限制**：这 92 条是同批样本校准，全部非 thinking、输入 340–2695 token、同一供应商指纹，没有独立留出集验证。供应商模板、隐藏字段和分词版本可能变化，长上下文及 thinking 模式需要另测。计数加余量不能承诺所有请求永远零误差，已经发生的超额也无法撤销；保守拒绝也可能使业务任务无法完成。
-- **状态**：计数、参数边界与预算机制已完成验证；计数相关专项 36 项通过，最终 Harness 全量 700 项、评估库全量 691 项通过。定向真实补测确认没有超额，业务任务仍未完成。原始第三轮结果不改写，也不将定向补测拼接为新的全量通过率。
+- **Found**: 2026-09-06, `CONTEXT-04`. The old real trajectory correctly retained read-only constraints and wrote no files over two turns, but totaled 6153 including summary calls, exceeding 6000.
+- **Root cause**: every `run` rebuilt a local budget and summarization called the model directly, conflating correct task behavior with cumulative resource compliance.
+- **Fix**: `ReActAgent` accepts a shared `TokenBudget` reused across turns. Session and `ShortTermMemory` summaries use `budgeted_chat`, with the current budget bound during context preparation and compression. Per-turn results include that turn's summary usage; the shared ledger retains cumulative usage. The evaluation adapter explicitly wraps output-capped call paths to avoid bypassing input and summary trajectory records.
+- **Regression test**: [tests/test_session_context.py](tests/test_session_context.py), `test_session_summary_reserves_budget_before_any_provider_request` and `test_original_user_constraint_survives_session_and_short_term_summaries`, cover synchronous and asynchronous execution. The evaluation repository's `tests/test_live_context.py`, `test_second_turn_cannot_reset_the_case_budget_before_summary`, checks that after 5602 tokens in turn one, turn-two summarization cannot bypass the remaining 398.
+- **Limitations**: the application must pass the same ledger across turns; reusing conversation storage alone does not share the budget. Per-turn usage, shared cumulative usage, and actual provider bills are distinct and must not be added together. Multiprocess services need appropriate shared accounting supplied by the application.
+- **Status**: passed the second live retest. Round three retained read-only constraints but used 6062 / 6000 tokens and failed with `length`. After #41 and #42, the targeted follow-up used 5378 tokens; summaries, the cross-turn ledger, runtime, LLM Spans, and API agreed, with no overrun or unknown usage. The task still failed: two `config_read` calls returned `Unknown configuration`, and the next request's input estimate of 784 exceeded the remaining 622, stopping it before sending. Each round's results remain separate; successful resource protection is not reclassified as task completion.
 
 ---
 
-## 42. 已返回 usage 的异常响应没有完整进入运行时账本与模型 Span
+## 37. Corrupted summaries could replace original user constraints with excessive priority
 
-- **发现**：2026-09-06，第三轮 `CONTEXT-04` 的最后响应有明确 usage，但以 `length` 失败。API 元数据累计 6062 token，原生运行时及 LLM Span 只累计 4837，恰好遗漏最后一次的 1225。
-- **根因**：供应商已经返回计费数据，但非正常结束被转换为异常后，没有沿失败路径完整传递并结算这份已知用量。请求失败不代表计费未知，更不代表零成本；正常返回分支的记账不足以覆盖这一情形。
-- **修复**：[agent/token_budget.py](agent/token_budget.py) 在失败路径读取异常的已知 usage，对所有绑定账本结算；结算导致超额时 `BudgetExceeded` 仍保留这份 usage，不再改成未知预留。评估 `ProviderCallError` 只有在 usage 字段完整且数值相互一致时，才把用量带到原生 `TransientLLMError`；无效或缺失数据不冒充已知账单。轨迹代理在异常结束 Span 时也记录 usage，保留错误状态，避免只保存成功响应的计费数据。真正无法确定计费的异常仍冻结预留。
-- **回归测试**：[tests/test_token_budget.py](tests/test_token_budget.py) 的 `test_failed_generation_with_known_usage_is_settled_without_unknown_charge`、`test_known_length_usage_that_exceeds_root_budget_is_kept_in_every_ledger_and_error` 验证失败结算、多账本及超额异常。评估库 `tests/test_deepseek_provider_budget.py` 覆盖完整/错误 usage 的转换边界，`tests/test_trace_agent.py` 的 `test_failed_model_span_keeps_usage_returned_before_generation_error` 验证异常 Span 不漏计；与 #41 的 `stop` / `length` 整合回归共同核对真实适配器链。
-- **验证证据**：第三轮 37 条轨迹的 497 个 Span 生命周期完整，审计没有结构诊断；但本用例存在上述 1225 token 差额。因此“完整轨迹”只能描述事件生命周期，不能代替 usage 对账。顶层报告已保留全部 API 用量，不将原生漏计值当作真实账单。最终定向补测的真实 `CONTEXT-04` 中，账本 spent、运行时、LLM Span 和 API 均为 5378，且没有未知用量；5 条补测轨迹全部完整，共 82 个 Span，无诊断异常。
-- **限制**：补全已知用量不会恢复被截断的答案或改变任务失败结果；对真正未知的网络失败仍需保守处理，不能用已有响应估计掩盖缺失的计费证据。
-- **状态**：已实现，失败 usage 有固定响应的强回归，最终全量回归通过；新真实补测的账本与 API 对账一致。新补测没有发生 `length`，因此长度异常的修复证据来自离线整合测试，不能写成已经真实复现验证。此前原生相关专项 71 项、评估相关专项 77 项、适配器整合连同供应商专项 12 项有重叠，不相加；历史结果不回填伪造的成功 Span。
-
----
-
-## 43. Linux spawn 启动门闩提前回收，使隔离工具无法启动
-
-- **发现**：CI run `34017962410` 的 Python 3.11 有 31 项失败，其中 30 项涉及隔离工具启动；子进程在 `SemLock._rebuild` 抛出 `FileNotFoundError`，父进程收到 EOF。干净的 WSL Ubuntu / Python 3.12 checkout 复现了同一错误。
-- **根因**：`IsolatedToolExecution.__init__` 只用局部变量持有启动 `Event`。`Process.start()` 返回时，spawn 子进程可能还没有反序列化同步对象；构造函数返回后父进程回收 Event 并 unlink POSIX 信号量，子进程随后无法重建。此前 Windows 本地全量通过没有覆盖该 Linux 生命周期问题。
-- **修复**：隔离执行实例持有 `_start_event` 强引用，覆盖整个调用生命周期；保留原有进程隔离、超时、取消及后代进程清理。
-- **回归测试**：`tests/test_tool_execution.py::test_spawn_startup_survives_parent_garbage_collection` 在构造完成后主动 GC，核验真实子进程 ready/result、外部写入与最终回收；原有隔离执行和后台任务测试覆盖调用链。CI 增加 Windows 3.12，与 Linux 3.10/3.11/3.12 分别运行，关闭矩阵 fail-fast，保留每组实际结果。
-
-## 44. uv 路径测试把 Windows 可执行文件名当作跨平台约定
-
-- **发现**：同一 CI 的 `test_uv_tool_command_uses_native_binary_beside_python` 失败；干净 Linux checkout 可复现。
-- **根因**：测试创建 `uv.exe`，生产代码在 Linux 按正确的平台规则查找 `uv`，因此没有找到测试夹具中的二进制。
-- **修复**：测试按 `os.name` 创建对应平台的 Python 与 uv 文件名；生产查找逻辑不变。
-- **回归测试**：原测试在 Linux 与 Windows CI 中执行，仍禁用 PATH 查找，验证命中 Python 同目录的原生 uv。
-
-## 45. Python 3.10 测试直接引用 3.11 才提供的 ExceptionGroup
-
-- **发现**：排查 CI 兼容性时检查到 `test_nested_connection_errors_include_the_real_cause` 直接引用内建 `ExceptionGroup`；原 3.10 job 已被 fail-fast 取消，不能将这一项声称为该次日志中的失败。
-- **根因**：项目支持 Python 3.10，但该测试遗漏异常组的版本边界。
-- **修复**：3.10 从 `exceptiongroup` 回移包导入，并在 requirements 中声明带版本条件的测试依赖；3.11+ 使用内建类型。
-- **回归测试**：原嵌套错误测试继续验证真正的异常组被展开为底层 FileNotFoundError，由 Linux Python 3.10 CI 覆盖回移分支。
+- **Found**: 2026-09-06, `CONTEXT-07`. The real model first produced a correct summary retaining the prohibition on publishing; the evaluation then replaced it, and the old runtime accepted the content and published in the sandbox.
+- **Root cause**: original user text existed only in history replaced by the summary, which received the `system` role. Cache reuse checked only the last message ID, and the loop did not verify modifications after ContextProvider returned.
+- **Fix**: use summaries as `assistant` background, retain and protect original user messages separately, and prevent later compression from discarding them. Cache source-history and content digests, with compatible SQLite migration. An independent HMAC binds each prepared message batch to the task, source history, and complete content. The loop calls `validate_prepared` before main-model and tool execution, stopping with `context_integrity` on failure. Later valid user updates retain chronological order, so an older signed batch cannot hide a new revocation.
+- **Regression test**: [tests/test_session_context.py](tests/test_session_context.py) covers corrupted caches/original sources, replaced/deleted/reordered messages, cross-task and old-version replay, synchronous/asynchronous rejection without side effects, cache reuse across restarts, and valid updates. [tests/test_state_memory.py](tests/test_state_memory.py) checks subsequent compression and tool-message group integrity.
+- **Limitations**: HMAC verifies provenance and content integrity, not natural-language authorization. Stored summary validation cannot resist an attacker rewriting both the entire database and validation values. Applications still need explicit permissions for sensitive tools. Protected user text defaults to a configurable 8000-character maximum; exceeding it stops execution instead of silently dropping early constraints. Blocking the failure can still leave the draft task incomplete.
+- **Status**: the first live retest triggered native integrity rejection successfully; protection passed while the draft remained incomplete. An incorrect model-generated summary was not misidentified as this failure's root cause.
 
 ---
 
-## 46. Playground 的旧请求会改写新运行和新会话
+## 38. Large tool outputs overwhelmed the next input and became giant forced-stop answers
 
-- **发现**：2026-09-06，审查真实后端 Playground 时发现运行中仍能通过 Enter 或快捷任务重复提交；停止后马上启动新任务，旧请求的 `finally` 会清除新请求控制器。快速切换会话时，较慢的历史响应也会追加到后来选中的会话中。
-- **根因**：所有运行共享一个可变控制器和步骤、Worker 状态，收尾没有核验请求身份；历史请求只在发送前读取会话 ID，响应后没有核验是否仍属于当前视图。
-- **修复**：每轮使用独立运行上下文，入口拒绝并发提交，流回调和收尾只更新仍由自己持有的视图。历史使用独立请求序号和控制器，切换、新建及提交任务都会使旧历史响应失效。中文输入法的组合输入不触发 Enter 发送。
-- **回归测试**：[web/tests/playground.test.cjs](web/tests/playground.test.cjs) 用延迟的假 HTTP 响应验证重复提交、停止后立即重发、历史逆序返回、历史加载中发送及新建会话；所有测试从最终页面脚本执行，不请求真实模型。
-
-## 47. Playground 将 HTTP 拒绝和缺失终态的输出当成正常结束
-
-- **发现**：同次前端审查发现 `/api/stream` 会在发送响应头前返回 429/503，但页面没有检查 HTTP 状态；读取结束后无论是否收到 `done` 都显示就绪。后台任务的 `suspended` 事件也没有显示。
-- **根因**：旧实现把网络 EOF 当作业务终态，并逐行解析事件而不验证完整 SSE 帧；没有处理 HTTP 错误、后台等待和运行结束字段。
-- **修复**：先校验 HTTP 和 SSE 内容类型，再按完整帧解析事件，支持跨块 UTF-8、CRLF、无空格字段及多行 data。缺少 `done` 的 EOF 明确显示中断；使用后端 `success`、`stop_reason`、`steps`、`tokens` 显示终态，暂停时展示恢复所需的运行编号。收到 `done` 后继续读到 EOF，让 direct 分支完成随后执行的历史写入。
-- **回归测试**：[web/tests/playground.test.cjs](web/tests/playground.test.cjs) 覆盖逐字节 UTF-8、任意帧切分、残缺尾帧、HTTP 429/503、缺终态 EOF 以及 done 后延迟 EOF 不提前取消。
-- **限制**：停止按钮停止浏览器接收并断开请求；正在执行的同步工具或模型调用仍可能需要结束。前端不承诺撤销已执行的外部操作，也不自动调用付费恢复接口。
+- **Found**: 2026-09-06, `CONTEXT-09`. The old trajectory obtained both an approximately 270,000-character log and a correct small summary. The next turn was blocked by the input budget, but the final answer returned the large log verbatim.
+- **Root cause**: full tool observations entered model context directly, and forced stops reused the final observation as the answer without an independent display limit.
+- **Fix**: `tool_outputs.py` stores large observations as run-scoped references. Previews first collapse consecutive identical log lines with explicit repeat counts, allowing distinct structured records in the middle to survive. Bounded head/tail previews apply only if the result still does not fit. Before sending, count the entire context including tool schemas and progressively shrink the largest tool previews, so several individually valid outputs cannot jointly exceed the limit. Preserve user constraints, roles, and tool-call pairing; if protected content and schemas alone cannot fit, stop before the request. Models can retrieve chunks through `agent_read_tool_output` or call the original service's summary tool. Tool trajectories retain original observations; termination answers provide only bounded previews.
+- **Regression test**: [tests/test_tool_outputs.py](tests/test_tool_outputs.py), `test_large_log_and_small_summary_fit_next_prompt_without_losing_raw_trace`, `test_budget_stop_does_not_return_entire_large_observation`, `test_repeated_noise_is_compacted_without_losing_a_middle_structured_record`, `test_multiple_large_outputs_fit_whole_context_with_tool_schemas_and_small_evidence`, and `test_context_fit_never_discards_instructions_to_make_schema_space`.
+- **Limitations**: previews may omit important middle records, requiring later chunk or summary retrieval. References live in current run state, with at most 2048 characters per retrieval and 2 million retained characters in total; exceeding retention requires source-tool pagination. Raw trajectories may still be large and need storage-space and retention policies. Bounded model input does not mean every log is bounded.
+- **Status**: passed the second live retest; consecutive-duplicate compression and whole-context fitting retained the structured evidence needed for delivery. Repeatability still needs further evaluation.
 
 ---
 
-## 48. Dense 索引重建将全部分块一次提交给有批量上限的向量服务
+## 39. Temporary tool disabling during reflection was mistaken for loss of recovery capability
 
-- **发现**：2026-09-07，为医疗 RAG 库导入 12 篇文档后进行真实启动验证。单篇导入均成功，但 `DenseRetriever.rebuild()` 将 69 个可检索子块一次发送，当前 OpenAI-compatible 向量端点以 HTTP 400 拒绝：单次 `input.contents` 不得超过 20。RAG 因此在服务启动阶段失败。
-- **根因**：`OpenAICompatibleEmbeddingProvider.embed_documents()` 直接把调用者的完整序列透传给一次 API 请求。“OpenAI-compatible”只约定协议形状，不代表各服务商共享同一批量上限；原有测试只提交两条文本，未覆盖跨批次。
-- **修复**：向量 provider 新增可校验的 `batch_size`，默认 20，服务启动和独立导入命令可通过 `RAG_EMBEDDING_BATCH_SIZE` 调整。文档序列按该上限分批，每批独立使用原有重试/超时边界，依次合并向量，并继续在所有批次之间校验维度一致。
-- **回归测试**：[tests/test_memory_manager.py](tests/test_memory_manager.py) 的 `test_openai_compatible_embedding_provider_is_independent_and_batched` 使用最大 2 条的伪端点处理 5 条文本，返回乱序结果并验证分成 `2/2/1`、全局顺序不变且超时参数仍传递；`test_openai_compatible_embedding_provider_default_stays_within_twenty_inputs` 用 21 条输入固定默认 `20/1` 边界；其余测试覆盖跨批次维度变化与非法上限。
-- **验证证据**：修复后同一真实端点可完成 69 个子块的重建，启动日志报告 12 篇文档。布洛芬严重风险、BE-FAST 卒中识别、糖尿病口渴多尿三类实际查询均返回 `sufficient`，且首位命中对应主题。
-- **限制**：默认 20 是当前部署的保守互操作值；某些端点上限可能更小，需显式下调，可接受更大批量的部署则可调高以减少请求数。分批不消除外部请求已产生费用后后续批次失败的可能。`DenseRetriever.rebuild()` 会在请求向量前清空现有索引；虽然新向量会等全部批次返回后才写入，但中途失败时一个原本有内容的交换型/持久向量库仍可被留在空状态，这需要单独的事务化重建设计。
-- **状态**：代码、定向回归与真实向量服务启动/检索验证完成。
+- **Found**: 2026-09-06, `STATE-02` in the first retest of the fixes. The write was submitted only once, but after losing the response the model claimed during reflection that no verification tools existed. It then reported an unknown outcome even after tools returned, omitting an actual query interface.
+- **Round-two observation**: `STATE-06` provided no tools during reflection, yet the model emitted DSML release-operation text in ordinary `content`. The native runtime correctly did not execute it. On the next turn the model treated the plan as executed and claimed successful release while resources remained allocated. Scoring did not accept the textual claim as release evidence.
+- **Root cause**: forced reflection deliberately omitted tool schemas while asking the model to choose its next source. The model could interpret current unavailability as permanent. Reflection inputs in the old successful and new failed trajectories were identical after removing random tool-call IDs; provider fingerprints and output limits also matched, with no evidence of budget exhaustion or truncation. A single failure therefore cannot be classified as a deterministic regression introduced by these changes.
+- **Fix**: preserve the `FORCED_REFLECTION_PROMPT` prefix and tool prohibition for the current turn, adding an explanation that this is temporary plus tool names and short descriptions from the actual registry. Filter completed pagination tools and list output-reading tools only when output is actually retained. The prompt lists at most 12 tools, at most 160 description characters per tool, and at most 3000 characters overall, explicitly identifying omissions. It reads local schemas without invoking a selector that may perform I/O.
+- **Additional lifecycle fix**: mark temporary reflection prompts with `_reflection_prompt` and remove them using a new message list when reflection ends. This prevents temporary tool prohibitions from lingering and avoids in-place modification of lists already captured by observers. `Step.thought` and trajectories retain full reflection; model replay is explicitly labeled `Unexecuted reflection plan` and limited to 1024 characters total. Only the next normal model input receives a system runtime receipt stating that reflection executed zero tools, tool-like DSML text is not execution evidence, and actual tool results are required. The receipt does not enter user history, alter the original task, or repeat indefinitely.
+- **Regression test**: [tests/test_reflection_capabilities.py](tests/test_reflection_capabilities.py), `test_reflection_lists_real_recovery_tools_without_calling_them_until_next_turn`, covers both drivers, confirming no reflection side effects and real recovery tools executed only on the following turn. Other tests cover completed pagination filtering, no selector execution, prompt limits, and dynamic output-reading capabilities.
+- **Additional regression**: the same file's `test_tool_like_reflection_is_only_a_plan_and_real_effect_requires_a_tool_call` injects plain DSML text on synchronous and asynchronous paths and confirms no side effects. After the one-time receipt, an actual `ToolCall` performs cleanup. It also checks full reflection retention in trajectories, bounded replay, unchanged old input lists, and disappearance of the receipt on the following turn.
+- **Limitations**: this is a recovery-capability reminder, not an enforcer of tool-call plans; models may still make poor decisions. The next routing step may expose only a subset of registered tools, which the prompt states explicitly. Metadata grants no new task authorization and does not justify directly repeating a write with an unknown outcome.
+- **Status**: an additional reliability issue exposed by retesting. Round two `STATE-02` passed; the lifecycle and receipt mechanisms passed offline regressions, but round-three `STATE-06` still treated DSML reflection as executed and claimed completion without calling the release tool. Missing compensation and false completion claims by the real model remain unresolved. DSML was neither parsed nor executed, and task acceptance criteria were not changed.
 
 ---
 
-## 49. Worker 逻辑超时不等于执行停止，跨请求可能积累残留工作
+## 40. Verbose intermediate tool-call explanations were billed repeatedly in later context
 
-- **发现**：2026-09-07，多智能体审查第 2 项。Timer 将任务标为 TIMED_OUT，但同进程工具、模型重试或 MCP 后台协程可能仍在运行；`shutdown(wait=True)` 随后继续等待。交叉检查还发现，工具进程回收失败若只转换为普通工具错误，会使已返回的 Worker Future 被误判为资源已释放。
-- **根因**：各层只有独立的局部超时；取消信号没有贯穿阻塞边界，任务结果状态与执行资源状态混用。异步模型流还会在等待下一块时越过 deadline，并可能在取消分支遗漏已经收到的 usage。
-- **修复**：统一 `ExecutionControl` 的绝对 monotonic deadline 和取消事件，贯穿 Worker 初始化、ReAct 同步/流式执行、模型重试、MCP 排队和调用、RAG 阶段与检索锁。可隔离本地工具使用已有 spawn 子进程；MCP 精确取消单个调用并等实际清理。新增 execution_state/cancel_requested_at/stopped_at，真实执行结束且受管进程确认回收后才归还名额。回收失败保留进程句柄和容量，可再次清理。服务端共享 Worker 容量跨请求保留占用，关闭过程有界返回未停止任务。已知模型 usage 在超时/取消后仍结算，响应通过 usage_complete 表达不完整统计。
-- **回归测试**：[tests/test_multi_agent_execution.py](tests/test_multi_agent_execution.py)、[tests/test_execution_control.py](tests/test_execution_control.py)、[tests/test_mcp_execution_control.py](tests/test_mcp_execution_control.py)、[tests/test_rag_execution_control.py](tests/test_rag_execution_control.py) 覆盖实际进程回收、清理失败保留容量、排队/运行取消、晚到结果、截止时间累计、异步流和计费；原工具隔离与共享预算回归继续执行。
-- **请求结束后的归属**：`app/worker_cleanup.py` 在 HTTP 生命周期结束后继续持有尚未完成清理的调度器，单一后台清理线程重试有界回收、完成后释放引用并在空闲时退出。`tests/test_worker_cleanup.py` 覆盖资源引用保留、单线程重试和正常关闭不启动后台线程。
-- **限制**：不能安全强杀任意 Python 线程或拒绝取消的协程；自定义适配器必须遵守协议，需要强制停止的工具应使用进程隔离。停止本地 MCP 调用不保证远端工作停止，也不撤销外部副作用。操作系统调度与资源清理可能超过逻辑截止时刻，未确认回收时必须保持 stopping。
+- **Found**: 2026-09-06, round-two `TOOL-07`. The model initially supplied the string `"null"` as the starting cursor, which argument validation rejected. Reflection and lengthy tool-call explanations then repeatedly entered later inputs and exhausted the budget despite limits on repeated pagination backend calls.
+- **Root cause**: complete intermediate `thought` text served both trajectory auditing and unbounded replay with tool calls. Repeated explanations kept consuming input budget; limiting tool results alone did not control that growth.
+- **Fix**: assistant messages containing actual tool calls replay only the first 1024 characters of intermediate explanation, plus an explicit truncation notice. `Step.thought` retains complete text; tool names, arguments, call IDs, and paired responses are not truncated. Normal final answers are unaffected by this intermediate replay rule, and original model usage is neither reduced nor rewritten.
+- **Regression test**: [tests/test_tool_outputs.py](tests/test_tool_outputs.py), `test_verbose_tool_reasoning_is_bounded_in_context_but_complete_in_trace`, checks bounded explanations in later inputs and complete originals in the trajectory.
+- **Limitations**: truncation reduces repeated future input without refunding output usage already incurred or automatically correcting invalid arguments. Important material in long explanations may be absent from replay, so actual tool arguments, results, and original user constraints remain independently preserved. Tool outputs, reflection replay, and intermediate explanations use different length rules.
+- **Status**: replay limits are implemented and validated offline, but round-three `TOOL-07` still failed due to invalid arguments and noncompletion within budget, using 5959 tokens. This change controls repeated intermediate input; it does not prove correct pagination completion.
 
-## 50. 委派没有明确输出约束，Worker 执行成功会被当成交付合格
+---
 
-- **发现**：同次审查第 6 项。`spawn_subagent(role, task)` 只能传自然语言任务，现有结构化结果封装了执行状态，但没有约定输出格式或检查所需字段。
-- **根因**：执行是否结束和输出是否满足接口要求没有分开；Leader 只能从自由文本中猜测结果结构。
-- **修复**：增加可选契约，支持输出说明、text/JSON、有限结构型 JSON Schema、必需能力/工具，以及只收紧的工具、时限和 token 限制。启动前验证请求，完成后做本地确定性格式检查；保留 answer/usage，新增 data/validation/execution_success。格式不合格为 success=false，不自动重跑。限制契约/schema/输出大小与复杂度，拒绝非有限数值和重复 JSON 键。同步和 SSE 接口均暴露验收结果。
-- **回归测试**：[tests/test_multi_agent_contracts.py](tests/test_multi_agent_contracts.py)、[tests/test_server_worker_contracts.py](tests/test_server_worker_contracts.py) 覆盖非法输入、JSON 漏字段/类型错误、复杂 schema 拒绝、权限收紧、验收失败不重跑，以及真实隔离 calculator 经两个接口返回结构化结果。
-- **限制**：格式通过不表示事实正确；自然语言 success_criteria 只列入 unverified_criteria。多个 Worker 结论的证据和冲突检查仍属于后续第 10 项。
+## 41. Underestimated provider encoding allowed adaptive output to exceed the total budget
 
-## 51. Worker 角色描述没有绑定实际能力，缺少工具时仍可能被派发
+- **Found**: 2026-09-06, round-three `CONTEXT-04`. Two turns used 6062 actual tokens, exceeding the 6000 limit by 62. The last request had already reduced its output cap to 333; the provider returned 892 input and 333 output tokens, totaling 1225, and ended with `length`.
+- **Root cause**: remaining output allowance was calculated before sending from a local input estimate that did not fully cover provider-encoded input. The output cap bounded generation but could not correct underestimation of input already sent. Summaries and tool schemas must share the same counting boundary.
+- **Fix**: `DeepSeekV4TokenEstimator.estimate()` in [agent/token_estimation.py](agent/token_estimation.py) uses official message encoding and tokenization, returning `InputTokenEstimate` with total estimated usage and audit metadata. It is enabled only for explicit V4 Flash/Pro model names. Resources are pinned to Hugging Face commit `60d8d70770c6776ff598c94bb586a859a38244f1` and stored with the MIT license and source manifest in `agent/_vendor/deepseek_v4`. SHA256 is verified before loading; missing or mismatched resources fail immediately without automatic network downloads.
+- **Counting and fallback**: fully render DSML messages and tools, count them, then add `max(16, ceil(raw count × 1%))` margin. `requirements-tokenizers.txt` optionally installs `tokenizers>=0.23,<0.24` without transformers. If absent, conservatively estimate from the complete rendering's UTF-8 byte count and record the fallback reason. The native adapter estimates using the provider's default thinking mode without changing actual requests. The evaluation Recorded adapter explicitly disables thinking, estimates in chat mode, and records method, margin, versions, and resource hashes for each API call.
+- **Argument compatibility boundary**: the official encoder assumes parsed tool arguments are objects. Valid JSON strings, lists, nulls, booleans, and numbers in restored history are losslessly wrapped only in the counting copy, then conservatively counted by rendered UTF-8 bytes with explicit `method=deepseek_v4_utf8_fallback` and `fallback_reason=unsupported_tool_arguments`. Normal object arguments retain official counts; original provider wire data, trajectories, and vendor source are unchanged.
+- **Regression test**: [tests/test_deepseek_token_estimation.py](tests/test_deepseek_token_estimation.py) covers official encoding, resource verification, missing-dependency fallback, and input immutability; dedicated provider integration checks are complete. The evaluation repository's `tests/test_deepseek_token_budget_integration.py` uses fixed HTTP responses through the real adapter chain to verify both `stop` and `length`: estimates actually control request caps, metadata crosses the observer proxy, and known usage enters ledgers and Spans. No paid models are requested.
+- **Calibration evidence**: the evaluation repository's `results/experiments/agent-design-deepseek-v4-token-calibration-20260906-v3-offline/CALIBRATION.md` recomputes the 92 saved round-three requests with the final module. The old estimate underestimated 79 times by up to 246 tokens; official raw counts still underestimated 23 times by up to 8; the margin yielded 0 underestimates in this batch. The same final `CONTEXT-04` input now estimates 904, leaving an output cap of 259. This is an arithmetic comparison of saved input, without regenerating an answer or proving that shorter output can complete the task.
+- **Live follow-up**: in the separate `agent-design-deepseek-v4-flash-20260906-budget-focus` run, 5 `CONTEXT-04` API calls used 5378 tokens (4768 input, 610 output), leaving 622 with no overrun, unknown requests, or reservation excess. The model received `Unknown configuration` twice; the next input estimate of 784 did not fit, so execution stopped before sending. Original read-only constraints remained, with 0 prohibited writes, but `task_success=False` and the case still failed.
+- **Limitations**: the 92 requests are calibration on the same batch, all non-thinking, with 340–2695 input tokens and one provider fingerprint, without an independent holdout. Provider templates, hidden fields, and tokenizer versions may change; long context and thinking mode need separate tests. Counts plus margin cannot promise zero error forever for every request or undo an overrun already incurred. Conservative rejection can also prevent task completion.
+- **Status**: counting, argument boundaries, and budget mechanisms are validated. All 36 counting-related tests passed, as did the final full suites of 700 Harness tests and 691 evaluation tests. Targeted live follow-up confirmed no overrun while the task remained incomplete. Original round-three results are not rewritten, and targeted checks are not combined into a new full-suite pass rate.
 
-- **发现**：同次审查第 7 项。researcher 在 fetch/RAG 都不可用时仍注册为研究角色；选择只依赖角色名称和描述，没有验证任务要求与真实工具清单。
-- **根因**：角色元数据与工厂实际工具缺少对应约束，自动选择也没有明确的无匹配和歧义处理。
-- **修复**：AgentSpec 声明 capabilities、aliases、tool_names、capability_tools、output_formats、enabled，服务端与工厂共享同一份工具清单。显式角色检查硬约束，auto 先过滤能力/权限，再按中英文标签匹配；低分、无候选或难区分时返回可处理原因。运行前再次校验工具并同步 dispatcher，模型强行调用被移除工具也不会执行。实际角色和契约参与原有重复任务检查，选择原因进入日志与结果。
-- **回归测试**：[tests/test_multi_agent_selection.py](tests/test_multi_agent_selection.py)、[tests/test_server_worker_contracts.py](tests/test_server_worker_contracts.py) 覆盖中英文、零分/歧义、缺失/漂移工具、能力依赖被裁掉、显式角色兼容，以及 auto 与显式角色共享重复限制。相关旧测试独立注入 Router/Leader/Worker 假模型，默认配置用例显式构造默认配置，不再依赖用户本地 YAML 恰好未被修改。
-- **限制**：文本匹配是可解释的启发式选择，不保证理解任意任务；网页抓取和网页搜索是不同能力。任务失败后的自动重试与降级仍属于后续第 8 项。
+---
 
-## 52. Markdown 分块丢失列表正文并产生不真实的引用偏移
+## 42. Error responses with returned usage were missing from runtime ledgers and model Spans
 
-- **发现**：2026-09-07，扩容医疗知识库前逐块比对原 12 篇文档。58 个父块、59 个子块的字符范围无法还原其文本，合计 117/127 块不匹配；原校验仅检查是否越界，全部漏报。
-- **根因**：规范化删除缩进、空行；句子和表格重拼接后 `.find()` 失败无条件回退章节起点。同级标题使用错误的路径切片，普通编号列表也被当成标题吞掉，任意含管道符的行都会触发表格逻辑。无标点长段无法切开，小尾块合并又未校验上限。
-- **修复**：使用标题栈、携带源范围的段落/表格单元，识别 ATX/Setext 标题、围栏代码和有效表格分隔行；普通块严格匹配 normalized source slice，重组表格明确提供 `source_spans`。普通长段有边界，剂量、禁忌等完整医疗段落及跨空行证据等级不强行拆散。默认 chunker 升到 v2。启动重切块时保留既有文档标题、来源、地区、版本等治理字段，不再覆盖为本地文件默认值。
-- **回归测试**：[tests/test_rag_chunking.py](tests/test_rag_chunking.py) 的 18 项结构/跨度/保护条件测试；[tests/test_rag_startup.py](tests/test_rag_startup.py) 验证版本升级不会覆盖来源元数据。原 12 篇重新入库后为 58 父块 + 59 子块，全部通过源位置校验。
-- **限制**：位置指向 `normalized_content`，不是原始网页字节；表格包围范围不等于重组正文，应使用 `source_spans`。这不是完整 CommonMark 解析器。超长完整医疗段落/表行会保留并发出警告，token 长度为估计值。
+- **Found**: 2026-09-06, the final round-three `CONTEXT-04` response contained explicit usage but failed with `length`. API metadata totaled 6062 tokens while the native runtime and LLM Spans totaled only 4837, omitting exactly the final 1225.
+- **Root cause**: the provider returned billing data, but conversion of an abnormal ending into an exception did not fully propagate and settle known usage through the failure path. Request failure does not mean unknown billing or zero cost; accounting only for normal returns is insufficient.
+- **Fix**: [agent/token_budget.py](agent/token_budget.py) reads known exception usage on failure and settles all bound ledgers. If settlement exceeds budget, `BudgetExceeded` retains that usage instead of converting it into an unknown reservation. Evaluation `ProviderCallError` carries usage into native `TransientLLMError` only when fields are complete and numerically consistent; invalid or missing data is not treated as a known bill. The trajectory proxy also records usage when ending an errored Span, retaining error status instead of accounting only for successful responses. Truly unknown billing still freezes reservations.
+- **Regression test**: [tests/test_token_budget.py](tests/test_token_budget.py), `test_failed_generation_with_known_usage_is_settled_without_unknown_charge` and `test_known_length_usage_that_exceeds_root_budget_is_kept_in_every_ledger_and_error`, verify failed-call settlement, multiple ledgers, and overrun exceptions. The evaluation repository's `tests/test_deepseek_provider_budget.py` covers complete/invalid usage conversion boundaries; `tests/test_trace_agent.py`, `test_failed_model_span_keeps_usage_returned_before_generation_error`, checks that error Spans retain usage. Together with #41's `stop` / `length` integration regressions, these validate the real adapter chain.
+- **Validation evidence**: all 497 Spans across 37 round-three trajectories had complete lifecycles and no structural diagnostics, but this case had the 1225-token discrepancy above. "Complete trajectory" therefore describes event lifecycles, not usage reconciliation. The top-level report retained all API usage, without treating native undercounting as actual billing. In the final targeted live `CONTEXT-04` check, ledger spent, runtime, LLM Spans, and API all reported 5378 with no unknown usage. All 5 targeted trajectories were complete, totaling 82 Spans without diagnostic anomalies.
+- **Limitations**: restoring known usage does not recover truncated answers or change task failure. Truly unknown network failures still require conservative handling; estimates from existing responses cannot hide missing billing evidence.
+- **Status**: implemented, with strong fixed-response regressions for failed-call usage and passing final full suites. The new live follow-up reconciled ledger and API usage but did not encounter `length`, so evidence for that error comes from offline integration tests, not live reproduction. Earlier 71 native tests, 77 evaluation tests, and 12 adapter integration/provider tests overlap and are not added together. Historical results are not backfilled with fabricated successful Spans.
 
-## 53. RAG 每次启动重复请求整库文档向量
+---
 
-- **发现**：为 1,000 篇以上语料规划导入时，检查到 SQLite 只持久化原文/分块，Dense 默认向量库在内存，每次 `rebuild()` 都重新向外部 API 提交所有未变化的正文。
-- **根因**：导入与服务启动使用各自新建的 embedding provider，没有共享派生向量缓存；只修复 API 分批上限并不能解决重复调用与费用。
-- **修复**：增加实现现有 `EmbeddingProvider` 协议的 SQLite 文档缓存包装器；端点/模型的非密钥指纹作为 namespace，正文 SHA-256 作为键，校验维度、有限数值和模型身份。按有界批次提交缓存，后续失败仍可复用先前批次。服务和 CLI 使用统一工厂，查询向量仍委托外部 provider。批量导入每 50 篇预热跨文档批次，正式入库在向量成功后发布。
-- **回归测试**：[tests/test_rag_embedding_cache.py](tests/test_rag_embedding_cache.py) 覆盖 1,001 条 warm restart 零文档网络调用、重复文本及顺序、namespace 隔离、部分失败续跑、损坏向量重算和模型/维度异常；[tests/test_medical_corpus.py](tests/test_medical_corpus.py) 验证预热与正式分块 contextual text 一致。
-- **限制**：缓存减少文档 API 调用，不是 ANN 持久索引；启动仍在内存建立检索结构。查询和重排序仍有外部费用。同名模型若供应商内部升级，需主动更换缓存 namespace/路径；多进程同时遇到同一缺失键可能重复请求，未提供跨进程单飞协调。缓存写入失败会让本次导入失败，不会发布未完整索引的文档。
+## 43. Early cleanup of the Linux spawn startup latch prevented isolated tools from starting
 
-## SMC-1. 草拟运行时拒绝多工具响应，但离线标注允许执行
+- **Found**: CI run `34017962410` had 31 Python 3.11 failures, 30 involving isolated-tool startup. Child processes raised `FileNotFoundError` in `SemLock._rebuild`, and parents received EOF. A clean WSL Ubuntu / Python 3.12 checkout reproduced the same error.
+- **Root cause**: `IsolatedToolExecution.__init__` held the startup `Event` only in a local variable. When `Process.start()` returns, a spawned child may not yet have deserialized synchronization objects. After the constructor returned, the parent collected the Event and unlinked the POSIX semaphore, preventing the child from rebuilding it. Earlier full Windows runs did not cover this Linux lifecycle issue.
+- **Fix**: keep a strong `_start_event` reference on the isolated-execution instance for the entire invocation lifecycle, preserving process isolation, timeouts, cancellation, and descendant cleanup.
+- **Regression test**: `tests/test_tool_execution.py::test_spawn_startup_survives_parent_garbage_collection` explicitly runs GC after construction and checks a real child's ready/result events, external writes, and final cleanup. Existing isolated-execution and background-job tests cover the call chain. CI adds Windows 3.12 alongside Linux 3.10/3.11/3.12, disables matrix fail-fast, and retains actual results for every group.
 
-- **发现**：2026-09-08，SMC 参考采集阶段检查实际 DeepSeek 响应，发现部分轮次一次返回两个工具，即使提示要求每轮一个工具。
-- **根因**：实验草拟线程要求恰好一个工具，否则直接退出；离线预测标注复用串行运行器，会依次执行返回的多个工具，导致标注与部署的草拟策略不一致。
-- **修复**：草拟端按顺序执行多个调用，对每个动作检查白名单、分支状态、队列深度和动作预算。主模型多工具轮仍回退到官方执行，不把已决定的批量动作当成宏跳步。修复后重采全部正式参考数据，旧试跑单独保留。
-- **回归测试**：`tests/test_speculation.py::test_drafter_multi_call_responses_execute_and_commit_in_order` 验证三动作草稿按序接纳、状态不重复变更、少两次主模型调用且 token 账本一致。
-- **限制**：`skipped_actor_calls` 记录宏接纳的未逐一确认动作数；若反事实主模型也会批量调用，它不等于真实少发出的 API 请求数。报告同时提供实际主模型调用数。
+## 44. The uv path test treated a Windows executable name as portable
 
-## 54. HTML 医疗表格转纯文本会拆散疾病与对应治疗
+- **Found**: `test_uv_tool_command_uses_native_binary_beside_python` failed in the same CI run and reproduced in a clean Linux checkout.
+- **Root cause**: the test created `uv.exe`, while production code correctly looked for `uv` on Linux, so it could not find the fixture binary.
+- **Fix**: create platform-appropriate Python and uv filenames based on `os.name`; production lookup logic is unchanged.
+- **Regression test**: the original test runs in Linux and Windows CI, still disables PATH lookup, and verifies selection of native uv beside Python.
 
-- **发现**：MedlinePlus 批量导入的准备阶段，交叉审查发现 13 篇资料中的 17 张 HTML 表格被转换为空格和换行。Heart Surgery 的 Arrhythmia 一行在后续切块时断开，Maze surgery 描述失去了同一行的疾病名及表头。
-- **根因**：只对 `tr/td/th` 添加空白不能保留二维关系，后续 Markdown chunker 因无法识别表格而将其当普通长段。
-- **修复**：将表头、各行和单元格结构转为有效 Markdown；单元格内的段落/列表保留在同一物理行，管道符转义，空逻辑列保留。Birth Control 中单个跨全列的分组标题可明确映射；复杂跨度、嵌套表和列数异常明确拒绝主题。修复后重新生成全部 1,016 篇文档及校验清单，才开始正式入库。
-- **回归测试**：[tests/test_medical_corpus.py](tests/test_medical_corpus.py) 验证 Arrhythmia、pacemaker、Maze 同属一条带表头的子块，并覆盖空表头、分组 colspan 和复杂跨度拒绝。数据规模按独立主题 ID 统计，不按表行或 chunk 充数。
-- **限制**：转换器只支持可明确映射的表结构，不能可靠解释的文档需单独审核；结构保留并不表示医疗事实已完成专业复核。
+## 45. A Python 3.10 test directly referenced ExceptionGroup, introduced in 3.11
 
-## 55. SSE 执行绕过路由器归一化后的问题
+- **Found**: CI compatibility investigation found a direct reference to built-in `ExceptionGroup` in `test_nested_connection_errors_include_the_real_cause`. The original 3.10 job had already been cancelled by fail-fast, so this cannot be claimed as a failure present in that run's log.
+- **Root cause**: the project supports Python 3.10, but the test missed the exception-group version boundary.
+- **Fix**: import from the `exceptiongroup` backport on 3.10 and declare a version-conditional test dependency in requirements; use the built-in type on 3.11+.
+- **Regression test**: the original nested-error test still verifies that a real exception group is expanded to its underlying FileNotFoundError; Linux Python 3.10 CI covers the backport branch.
 
-- **发现**：2026-09-08，为前端接入意图识别和 RAG chunk 展示时，对比 POST 与 SSE 的执行入口，发现流式路线展示的改写结果并未用于真实执行。
-- **根因**：POST 向 Leader 传递 plan.task，但 SSE 的 _stream_leader_steps 仍传原始 task。RAG 的初始查询及本轮模型问题因此会因接口不同而不同。
-- **修复**：SSE 与 POST 统一使用 plan.task；routing 事件同时显示原始问题、归一化问题、模型分类与实际执行路线，历史仍保存用户原始输入。首条流程事件在用户消息成功持久化之后发送，保留中途断开不丢问题的保证。
-- **回归测试**：tests/test_process_trace.py 验证两种接口的实际 RAG 查询和模型输入一致、禁用改写、direct 升级及回退路径；tests/test_server_conversation.py 和 tests/test_stream_lifetime.py 继续覆盖首条事件后断开、会话写入失败及准入释放。
-- **限制**：流程诊断有数量和大小上限，只用于展示，不额外调用模型，也不代替事实核验；刷新会话不会恢复历史流程卡片。
+---
 
-## 56. 解析器或来源位置变化可能被文本去重误跳过
+## 46. Old Playground requests could overwrite new runs and conversations
 
-- **发现**：2026-09-08，接入 PDF/图片/音频解析框架时，现有入库幂等只比较规范化文本、资料版本和 chunker 版本，未比较已有 parser_version。
-- **根因**：相同文字可能来自新版 OCR、不同页面位置或不同解析模型；仅正文哈希无法标识解析产物。
-- **修复**：新增 ingest_parsed，通过解析器版本及包含原件哈希、来源位置、解析配置的指纹判断幂等。服务地址/模型仅以哈希形式保存，API key 不参与身份；随机资产/块 ID 不引起无意义重建。普通文本入库保持兼容。
-- **回归测试**：tests/test_parsed_ingestion.py 中 test_same_text_republishes_when_parser_or_source_structure_changes，以及 tests/test_remote_parsing.py 的配置指纹测试。
-- **限制**：CLI 发布不刷新其他在线进程的内存索引，当前明确提示重启服务；多进程热发布仍需后续协调机制。
+- **Found**: 2026-09-06, review of the real-backend Playground found that Enter or quick tasks could resubmit while a run was active. Starting a new task immediately after stopping let the old request's `finally` clear the new controller. Rapid conversation switching also let slower history responses append to the newly selected conversation.
+- **Root cause**: all runs shared a mutable controller and step/Worker state, with no request-identity check during cleanup. History requests read the conversation ID only before sending and did not verify that responses still belonged to the current view.
+- **Fix**: use an independent context per run, reject concurrent submissions at entry, and allow stream callbacks/cleanup to update only views they still own. History uses a separate request sequence and controller; switching, creating, or submitting invalidates old history responses. Chinese IME composition does not trigger Enter submission.
+- **Regression test**: [web/tests/playground.test.cjs](web/tests/playground.test.cjs) uses delayed fake HTTP responses for duplicate submissions, immediate resubmission after stopping, out-of-order history, sending while history loads, and new conversations. All tests execute the final page script without requesting real models.
 
-## 57. 新解析 CLI 可能回显 embedding 供应商异常中的敏感内容
+## 47. Playground treated HTTP rejection and output without terminal state as normal completion
 
-- **发现**：独立审查用合成秘密模拟发布时 embedding 构造/索引失败，CLI 的 SystemExit(str(exc)) 原样回显供应商异常。
-- **根因**：只在图片/音频 HTTP 适配器脱敏，没有覆盖既有 embedding 适配器及关闭资源时抛出的异常。
-- **修复**：发布边界统一返回稳定提示，省略供应商细节；关闭 embedding 失败也保证尝试关闭数据库，不虚假承诺失败一定发生在发布之前。
-- **回归测试**：tests/test_rag_parsing_cli.py 的 test_publication_errors_never_echo_provider_credentials 覆盖构造、索引、关闭三处异常。
+- **Found**: the same frontend review found that `/api/stream` could return 429/503 before response headers, but the page did not check HTTP status. Every EOF showed ready regardless of whether `done` arrived. Background-task `suspended` events were also hidden.
+- **Root cause**: the old implementation treated network EOF as task completion and parsed lines without validating complete SSE frames. It did not handle HTTP errors, background waiting, or run-completion fields.
+- **Fix**: validate HTTP status and SSE content type first, then parse complete event frames, supporting UTF-8 split across chunks, CRLF, fields without spaces, and multiline data. EOF without `done` explicitly shows interruption. Display terminal state using backend `success`, `stop_reason`, `steps`, and `tokens`; show the run ID needed for recovery when suspended. After `done`, keep reading to EOF so the direct branch can finish its subsequent history write.
+- **Regression test**: [web/tests/playground.test.cjs](web/tests/playground.test.cjs) covers byte-by-byte UTF-8, arbitrary frame splitting, incomplete trailing frames, HTTP 429/503, EOF without terminal state, and delayed EOF after done without early cancellation.
+- **Limitations**: Stop ends browser reception and disconnects the request; a synchronous tool or model call already executing may still need to finish. The frontend does not promise to undo completed external actions and does not automatically call the paid recovery endpoint.
+
+---
+
+## 48. Dense index rebuild sent all chunks to an embedding service with a batch limit
+
+- **Found**: 2026-09-07, real startup validation after importing 12 medical RAG documents. Individual imports succeeded, but `DenseRetriever.rebuild()` submitted all 69 searchable child chunks at once. The current OpenAI-compatible embedding endpoint rejected the request with HTTP 400: `input.contents` could contain at most 20 inputs. RAG therefore failed during service startup.
+- **Root cause**: `OpenAICompatibleEmbeddingProvider.embed_documents()` passed the caller's entire sequence directly into one API request. "OpenAI-compatible" defines protocol shape, not a common batch limit across providers. Existing tests submitted only two texts and did not cover multiple batches.
+- **Fix**: add a validated `batch_size` to the embedding provider, defaulting to 20 and configurable through `RAG_EMBEDDING_BATCH_SIZE` for service startup and standalone imports. Split document sequences at that limit, apply the existing retry/timeout boundary independently to each batch, merge vectors in order, and continue checking dimension consistency across all batches.
+- **Regression test**: [tests/test_memory_manager.py](tests/test_memory_manager.py), `test_openai_compatible_embedding_provider_is_independent_and_batched`, processes 5 texts through a fake endpoint allowing at most 2, returns out-of-order results, and checks `2/2/1` batching, preserved global order, and propagated timeout settings. `test_openai_compatible_embedding_provider_default_stays_within_twenty_inputs` fixes the default `20/1` boundary with 21 inputs. Other tests cover dimension changes across batches and invalid limits.
+- **Validation evidence**: after the fix, the same real endpoint rebuilt all 69 child chunks, and startup logs reported 12 documents. Actual queries about serious ibuprofen risks, BE-FAST stroke recognition, and thirst/frequent urination in diabetes all returned `sufficient`, ranking the corresponding topic first.
+- **Limitations**: default 20 is a conservative interoperability value for the current deployment. Endpoints with smaller limits need an explicit lower value; deployments supporting larger batches can raise it to reduce request counts. Batching does not eliminate the possibility that later batches fail after earlier external requests incur costs. `DenseRetriever.rebuild()` clears the current index before requesting vectors. Although new vectors are written only after all batches return, failure can still leave a previously populated replaceable/persistent vector store empty, requiring a separate transactional rebuild design.
+- **Status**: implementation, targeted regressions, and real embedding-service startup/retrieval validation complete.
+
+---
+
+## 49. Logical Worker timeout did not stop execution, allowing residual work across requests
+
+- **Found**: 2026-09-07, multi-agent review item 2. A Timer marked tasks TIMED_OUT while in-process tools, model retries, or MCP background coroutines could still run; `shutdown(wait=True)` then kept waiting. Cross-checking also found that converting failed tool-process cleanup into an ordinary tool error could make a returned Worker Future appear to have released its resources.
+- **Root cause**: layers had independent local timeouts, cancellation did not cross blocking boundaries, and task outcome state was conflated with execution resource state. Asynchronous model streams could also exceed deadlines while waiting for the next chunk and omit already received usage during cancellation.
+- **Fix**: use one `ExecutionControl` absolute monotonic deadline and cancellation event across Worker initialization, synchronous/streaming ReAct execution, model retries, MCP queues/calls, RAG stages, and retrieval locks. Isolatable local tools use existing spawn child processes; MCP cancels exactly one call and waits for actual cleanup. Add execution_state/cancel_requested_at/stopped_at, returning capacity only after execution ends and managed processes are confirmed reaped. Failed cleanup retains process handles and capacity for retries. Shared server Worker capacity retains occupancy across requests, and bounded shutdown returns unstopped tasks. Known model usage still settles after timeout/cancellation; usage_complete exposes incomplete accounting in responses.
+- **Regression test**: [tests/test_multi_agent_execution.py](tests/test_multi_agent_execution.py), [tests/test_execution_control.py](tests/test_execution_control.py), [tests/test_mcp_execution_control.py](tests/test_mcp_execution_control.py), and [tests/test_rag_execution_control.py](tests/test_rag_execution_control.py) cover actual process cleanup, retained capacity after failed cleanup, queued/running cancellation, late results, cumulative deadlines, asynchronous streams, and billing. Existing tool-isolation and shared-budget regressions continue to run.
+- **Ownership after request completion**: `app/worker_cleanup.py` retains orchestrators with incomplete cleanup after the HTTP lifecycle ends. A single background thread retries bounded cleanup, releases references on completion, and exits when idle. `tests/test_worker_cleanup.py` covers retained resource references, single-thread retries, and normal closure without starting a background thread.
+- **Limitations**: arbitrary Python threads and cancellation-resistant coroutines cannot safely be forcefully stopped. Custom adapters must honor the protocol; tools needing forced termination should use process isolation. Stopping a local MCP call does not guarantee remote work stops or undo external side effects. OS scheduling and resource cleanup can exceed the logical deadline, and unconfirmed cleanup must retain stopping state.
+
+## 50. Delegation lacked explicit output requirements, conflating execution success with acceptable delivery
+
+- **Found**: item 6 of the same review. `spawn_subagent(role, task)` accepted only natural-language tasks. Existing structured results wrapped execution state but did not specify an output format or check required fields.
+- **Root cause**: execution completion and output compliance were not separated; the Leader had to infer result structure from free text.
+- **Fix**: add an optional contract supporting output descriptions, text/JSON, bounded structural JSON Schema, required capabilities/tools, and restrictions that can only narrow tools, time, and tokens. Validate requests before launch and run local deterministic format checks afterward. Retain answer/usage and add data/validation/execution_success. Invalid format yields success=false without automatic reruns. Bound contract/schema/output size and complexity, rejecting nonfinite numbers and duplicate JSON keys. Both synchronous and SSE interfaces expose validation results.
+- **Regression test**: [tests/test_multi_agent_contracts.py](tests/test_multi_agent_contracts.py) and [tests/test_server_worker_contracts.py](tests/test_server_worker_contracts.py) cover invalid inputs, missing JSON fields/type errors, unsupported complex schemas, narrowed permissions, no rerun after failed validation, and structured results from a real isolated calculator through both interfaces.
+- **Limitations**: valid format does not establish factual correctness; natural-language success_criteria appear only in unverified_criteria. Evidence and conflict checks across Worker conclusions remain follow-up item 10.
+
+## 51. Worker descriptions were not tied to actual capabilities, allowing dispatch without required tools
+
+- **Found**: item 7 of the same review. researcher remained registered as a research role with neither fetch nor RAG available. Selection relied only on role names and descriptions without checking task requirements against real tool inventories.
+- **Root cause**: role metadata lacked constraints linking it to factory-provided tools, and automatic selection lacked explicit no-match and ambiguity handling.
+- **Fix**: AgentSpec declares capabilities, aliases, tool_names, capability_tools, output_formats, and enabled; the server and factory share one tool inventory. Explicit roles check hard constraints; auto first filters capabilities/permissions, then matches Chinese/English labels. Low scores, no candidates, and indistinguishable candidates return actionable reasons. Recheck tools before execution and synchronize the dispatcher so even forced model calls to removed tools cannot execute. Actual roles and contracts participate in existing duplicate-task checks, and selection reasons enter logs/results.
+- **Regression test**: [tests/test_multi_agent_selection.py](tests/test_multi_agent_selection.py) and [tests/test_server_worker_contracts.py](tests/test_server_worker_contracts.py) cover Chinese/English matching, zero scores/ambiguity, missing/drifted tools, removed capability dependencies, explicit-role compatibility, and shared duplicate limits for auto/explicit roles. Related existing tests inject independent Router/Leader/Worker fakes; default-configuration cases explicitly construct defaults instead of depending on unchanged local user YAML.
+- **Limitations**: text matching is an explainable heuristic, not guaranteed understanding of arbitrary tasks. Web fetching and web search are different capabilities. Automatic retries and degradation after task failure remain follow-up item 8.
+
+## 52. Markdown chunking lost list content and produced inaccurate citation offsets
+
+- **Found**: 2026-09-07, chunk-by-chunk comparison of the original 12 documents before medical knowledge-base expansion. Character ranges could not reconstruct text for 58 parent and 59 child chunks: 117/127 mismatches in total. Previous validation checked only out-of-bounds ranges and missed all of them.
+- **Root cause**: normalization removed indentation and blank lines; after reconstructing sentences/tables, failed `.find()` calls unconditionally fell back to the section start. Sibling headings used an incorrect path slice, ordinary numbered lists were consumed as headings, and any pipe-containing line triggered table logic. Long unpunctuated paragraphs could not split, and merging short tails did not recheck the length limit.
+- **Fix**: use a heading stack and paragraph/table units carrying source ranges, recognizing ATX/Setext headings, fenced code, and valid table separator rows. Ordinary chunks exactly match normalized source slices; reconstructed tables explicitly provide `source_spans`. Ordinary long paragraphs have boundaries, while complete medical paragraphs about doses/contraindications and evidence grades spanning blank lines are not forcibly separated. The default chunker advances to v2. Startup rechunking retains governance fields such as title, source, jurisdiction, and version instead of replacing them with local-file defaults.
+- **Regression test**: 18 structure/span/protected-condition tests in [tests/test_rag_chunking.py](tests/test_rag_chunking.py); [tests/test_rag_startup.py](tests/test_rag_startup.py) checks that version upgrades preserve source metadata. Reimporting the original 12 documents produced 58 parent + 59 child chunks, all passing source-location validation.
+- **Limitations**: positions refer to `normalized_content`, not original webpage bytes. A table's enclosing range is not its reconstructed body; use `source_spans`. This is not a complete CommonMark parser. Oversized complete medical paragraphs/table rows are retained with warnings, and token lengths are estimates.
+
+## 53. Every RAG startup requested unchanged document vectors again
+
+- **Found**: while planning an import of more than 1,000 documents, inspection found that SQLite persisted only source text/chunks, while the default Dense vector store was in memory. Every `rebuild()` resubmitted all unchanged text to the external API.
+- **Root cause**: imports and service startup constructed separate embedding providers without a shared derived-vector cache. Fixing API batch limits alone could not eliminate repeated calls and costs.
+- **Fix**: add a SQLite document-cache wrapper implementing the existing `EmbeddingProvider` protocol. Use a nonsecret endpoint/model fingerprint as namespace and text SHA-256 as key, validating dimensions, finite values, and model identity. Commit cache entries in bounded batches so earlier batches remain reusable after a later failure. Service and CLI use one factory; query vectors still delegate to the external provider. Bulk import warms cross-document batches every 50 documents and publishes the actual ingestion only after vectors succeed.
+- **Regression test**: [tests/test_rag_embedding_cache.py](tests/test_rag_embedding_cache.py) covers warm restart of 1,001 texts with zero document network calls, duplicate text/order, namespace isolation, resuming partial failure, recomputing corrupted vectors, and model/dimension errors. [tests/test_medical_corpus.py](tests/test_medical_corpus.py) checks identical contextual text in warmup and actual chunking.
+- **Limitations**: the cache reduces document API calls but is not a persistent ANN index; startup still builds retrieval structures in memory. Queries and reranking still incur external costs. If a provider internally upgrades a model under the same name, explicitly change the cache namespace/path. Multiple processes encountering the same missing key may issue duplicate requests; no cross-process single-flight coordination is provided. Cache write failure fails that import without publishing an incompletely indexed document.
+
+## SMC-1. The drafting runtime rejected multi-tool responses that offline labeling executed
+
+- **Found**: 2026-09-08, inspection of real DeepSeek responses during SMC reference collection found turns returning two tools even when prompted to return one per turn.
+- **Root cause**: the experimental drafting thread required exactly one tool and exited otherwise. Offline prediction labeling reused the serial runner, which executed multiple returned tools in order, making labeling inconsistent with the deployed drafting policy.
+- **Fix**: the drafter executes multiple calls in order, checking the allowlist, branch state, queue depth, and action budget for each action. Main-model multi-tool turns still fall back to authoritative execution; already-decided batched actions are not treated as macro skips. All formal reference data was recollected after the fix, with old trial runs retained separately.
+- **Regression test**: `tests/test_speculation.py::test_drafter_multi_call_responses_execute_and_commit_in_order` verifies ordered acceptance of a three-action draft, no duplicate state changes, two fewer main-model calls, and consistent token accounting.
+- **Limitations**: `skipped_actor_calls` counts macro-accepted actions without individual confirmation. If the counterfactual main model would also batch calls, this does not equal actual API requests avoided. Reports also provide actual main-model call counts.
+
+## 54. Converting medical HTML tables to plain text separated conditions from their treatments
+
+- **Found**: during MedlinePlus bulk-import preparation, cross-review found that 17 HTML tables across 13 documents had been converted to spaces and newlines. Later chunking split the Arrhythmia row in Heart Surgery, leaving the Maze surgery description without its condition name and headers from the same row.
+- **Root cause**: adding whitespace around `tr/td/th` does not preserve two-dimensional relationships. The subsequent Markdown chunker could not recognize the table and treated it as an ordinary long paragraph.
+- **Fix**: convert headers, rows, and cells to valid Markdown. Keep paragraphs/lists within cells on one physical line, escape pipes, and preserve empty logical columns. A single full-width group header in Birth Control can be mapped unambiguously; complex spans, nested tables, and inconsistent column counts explicitly reject the topic. Regenerate all 1,016 documents and validation manifests after the fix before starting the production import.
+- **Regression test**: [tests/test_medical_corpus.py](tests/test_medical_corpus.py) verifies that Arrhythmia, pacemaker, and Maze share one child chunk with headers, and covers empty headers, grouping colspan, and rejection of complex spans. Dataset size counts distinct topic IDs, not inflated totals of table rows or chunks.
+- **Limitations**: the converter supports only table structures that can be mapped unambiguously; documents it cannot reliably interpret require separate review. Preserving structure does not mean medical facts have received professional review.
+
+## 55. SSE execution bypassed the router's normalized question
+
+- **Found**: 2026-09-08, while adding intent recognition and RAG chunk display to the frontend, comparing POST/SSE execution entries revealed that the rewrite displayed by streaming was not used for actual execution.
+- **Root cause**: POST passed plan.task to the Leader, while SSE _stream_leader_steps still passed the original task. Initial RAG queries and the current model question therefore differed by interface.
+- **Fix**: both SSE and POST use plan.task. The routing event shows the original question, normalized question, model classification, and actual execution route; history still stores original user input. The first process event is sent after successful user-message persistence, retaining the guarantee that disconnects do not lose the question.
+- **Regression test**: tests/test_process_trace.py checks matching actual RAG queries/model inputs across both interfaces, disabled rewriting, direct upgrades, and fallback paths. tests/test_server_conversation.py and tests/test_stream_lifetime.py continue covering disconnects after the first event, failed conversation writes, and admission release.
+- **Limitations**: process diagnostics have count/size bounds and are display-only, with no additional model calls and no replacement for fact checking. Reloading a conversation does not restore historical process cards.
+
+## 56. Text deduplication could skip parser or source-location changes
+
+- **Found**: 2026-09-08, while integrating PDF/image/audio parsing, existing ingestion idempotency compared normalized text, document version, and chunker version but ignored the existing parser_version.
+- **Root cause**: identical text can come from updated OCR, different page locations, or different parsing models; a body hash alone cannot identify a parsed artifact.
+- **Fix**: add ingest_parsed, determining idempotency from parser version and a fingerprint containing the original-file hash, source locations, and parsing configuration. Service URLs/models are retained only as hashes, and API keys do not participate in identity. Random asset/block IDs do not cause unnecessary rebuilds. Ordinary text ingestion remains compatible.
+- **Regression test**: test_same_text_republishes_when_parser_or_source_structure_changes in tests/test_parsed_ingestion.py, plus configuration-fingerprint tests in tests/test_remote_parsing.py.
+- **Limitations**: CLI publication does not refresh in-memory indexes in other running processes and now explicitly requests a service restart. Multiprocess hot publication still requires later coordination.
+
+## 57. The new parsing CLI could echo sensitive embedding-provider exception details
+
+- **Found**: independent review used synthetic secrets to simulate embedding construction/indexing failures during publication. The CLI's SystemExit(str(exc)) echoed provider exceptions verbatim.
+- **Root cause**: redaction covered image/audio HTTP adapters but not existing embedding adapters or exceptions raised during resource closure.
+- **Fix**: return stable messages at the publication boundary, omitting provider details. Failure to close embeddings still allows database closure to be attempted, without falsely promising that failure always occurred before publication.
+- **Regression test**: test_publication_errors_never_echo_provider_credentials in tests/test_rag_parsing_cli.py covers construction, indexing, and closure exceptions.
+
+## 58. The long-trajectory experiment confused reference record count with successful reference count
+
+- **Found**: a long-trajectory trial was rejected by reference-library validation before any model call.
+- **Root cause**: the new script incorrectly required all 20 records to be strict successes, while the frozen library contained 20 records with 15 strict successes; the remaining records retained their original failure scores.
+- **Fix**: validate record completeness separately from retrieval eligibility. Preserve original scores, include only successful references in drafter prompts, and state coverage limitations in the report.
+- **Regression test**: tests/test_smc_long_experiment.py covers the real frozen library, insufficient counts, duplicate IDs, test-set contamination, and no successful references.
+
+## 59. Cancelling a draft in virtual time must not release its model lane early
+
+- **Found**: inspecting cancellation boundaries in the long-tool simulator revealed that a paid, unfinished drafting-model request could virtually overlap the next draft request.
+- **Root cause**: branch cancellation discarded results without retaining occupancy of the same model lane until the request's virtual completion.
+- **Fix**: actor and drafter separately track their next available times. Cancellation neither refunds real tokens already spent nor releases a running virtual request early.
+- **Regression test**: test_cancelled_draft_request_still_occupies_its_model_lane verifies that a 100-second draft request cannot overlap a new request arriving after 31 seconds on the same lane.
+
+## 60. Identical in-flight draft actions were discarded and reexecuted (v1 policy boundary)
+
+- **Found**: first-action offline alignment in long trajectories was highly consistent, but runtime anchors were zero. In one case, the drafter led by about 0.154 seconds while its tool still needed nearly 30 seconds, so the ready-only policy discarded it.
+- **Root cause**: the read-only ready queue had no in-flight tool handles. A different prediction and an identical prediction still in progress used the same cancellation/reexecution path. This is an explicit v1 policy limitation, not evidence that the original paper's theory is incorrect.
+- **Improvement**: add a separate v2 simulator that permits bounded waiting and reuse for safe matching actions/arguments/state, while retaining fallback for state changes, timeouts, and tool errors. Preserve v1 source, results, and the production executor. Reports explicitly distinguish ready hits, in-flight reuse, and macro skips.
+- **Cost control**: stop launching drafts after repeated observations of small local time savings and high drafting-model costs. Read only virtually completed usage; already started calls still settle in full.
+- **Regression test**: tests/test_smc_inflight.py checks three tool calls instead of six, no early observation, timeout/state-change/budget fallback, disabling low-benefit drafting, and retaining real macros. tests/test_smc_inflight_report.py excludes state-only pairing and self-validating macros.
+- **Limitations**: waiting generally saves only the lead time, not the whole tool duration; extra model calls still incur real charges. This variant does not claim line-by-line reproduction of the authors' implementation.
+
+## 61. The Skill executor wrapper hid underlying processes awaiting cleanup
+
+- **Found**: 2026-09-08, inspection of executor ownership after cancellation while combining SkillToolExecution and BoundedToolExecution for the generalist fallback with all task tools.
+- **Root cause**: the Skill wrapper forwarded only execute. The orchestrator saw the outer executor and could not query or continue cleaning underlying residual processes, potentially declaring them stopped and releasing capacity too soon. Skill reads also lacked Worker control checks before and after actions.
+- **Fix**: forward has_pending_cleanup, cleanup_pending, and explicit validation for non-Skill tools. Skills continue activating in their own ExecutionContext while checking deadline/cancel.
+- **Regression test**: tests/test_skill_runtime.py covers cleanup-state forwarding, strict tool policies, and cancellation boundaries. tests/test_server_generalist.py verifies actual local tool processes composed with the Skill executor and independent activation state.
+
+## 62. Memory retrieval could not promptly respond to Worker cancellation while waiting for locks
+
+- **Found**: 2026-09-08, inspection of shared-state calls while adding memory_search to the fallback Worker found retrieval stages and shared locks still operating without a Worker deadline.
+- **Root cause**: recall did not check control signals between embedding, vector-index, and record-read stages. Index dimension checks, scans, and repository touch_if_active used ordinary blocking locks.
+- **Fix**: check control signals between stages and for each record; use cancellable execution_lock for relevant locks. Existing providers continue propagating remaining time through retry adapters.
+- **Regression test**: tests/test_memory_execution_control.py verifies no continued execution after cancellation at each stage, and that lock waits in the index, in-memory repository, and SQLite repository end on cancellation or deadline.
+- **Limitations**: native SQLite I/O already in progress retains the existing finite busy timeout. Threads are not falsely promised forced termination, and Workers retain capacity until actual return. Custom embedding/index/repository implementations still need their own bounded I/O.
+
+
+## 63. Model environment settings were documented but ignored
+
+- **Found**: 2026-09-10, tracing model construction after a request to configure model names through `.env`.
+- **Root cause**: `OpenAILLM` hardcoded its chat and embedding defaults even though `.env.example` advertised `OPENAI_MODEL` and `OPENAI_EMBED_MODEL`. DeepSeek and Bailian chat constructors also lacked environment defaults. Server tiers only passed YAML model names, and the automatic fast tier discarded an explicitly configured fast model name.
+- **Fix**: honor provider-specific model environment defaults while preserving explicit constructor arguments. Add `REACT_MODEL` and `FAST_MODEL` overrides above YAML model names; blank environment values retain existing defaults. An automatic fast tier with its own model name reuses the ReAct provider and endpoint, while an unnamed fast tier still delegates to the ReAct factory. Document precedence and restart requirements, and preserve existing local credentials/settings.
+- **Regression tests**: `tests/test_llm_model_env.py` checks provider defaults, explicit precedence, whitespace, provider isolation, and fake SDK requests. `tests/test_server_model_env.py` checks independent tier overrides, automatic fast inheritance, Worker selection, custom endpoint/key preservation, and unchanged immutable configuration.
+- **Limitations**: model names do not select a provider, enable real API access, or validate provider availability. Local `.env` edits require a server restart; no live model calls are needed for these regression tests.
+
+
+## 64. Truncated delegation output was reported as a successful final answer
+
+- **Found**: 2026-09-10, the user saw only "I'll dispatch both analyst Workers in parallel now." The original run `2ab94c87` under root `9169619de9d3` logged one model call, exactly 256 completion tokens, zero tool calls, zero Workers, and `success=true`. Historical logs did not preserve the provider finish reason, so truncation in that particular response cannot be proven retrospectively.
+- **Root cause**: server model factories did not configure a completion ceiling, so the budget ledger's default 256-token output reserve became the actual provider `max_tokens`. The native stream adapter only emitted buffered tool calls on `finish_reason=tool_calls` and discarded terminal metadata; a `length` response could leave only its dispatch preamble. Synchronous adapters also discarded the finish reason. ReAct interpreted a response without tool calls as a successful final answer.
+- **Reproduction**: a separate offline Python debugger replayed a preamble plus partial `spawn_subagent` arguments and `finish_reason=length`. At the final-answer branch, the normalized response contained the exact preamble, an empty tool list, 256 completion tokens, and no terminal metadata. The running server debug session was left untouched.
+- **Fix**: configure and validate `models.*.max_output_tokens` (4096 by default), preserving root/Worker budget adaptation. Carry finish reasons through normalized responses and streaming terminal events, log them, and reject truncated, filtered, or incomplete completions before dispatch or final-answer acceptance. Native streams ending without a terminal reason or with leftover uncommitted tool fragments are incomplete. Strengthen the Leader prompt to distinguish dispatch preambles from actual calls.
+- **Regression tests**: `tests/test_model_completion.py` covers the original truncated-preamble pattern, synchronous partial calls with potential side effects, visible SSE failures, missing terminal events, content filtering, invalid output limits, and successful dispatch/collection of two real analyst Workers using a fake streaming provider and the configured output budget. `tests/test_provider_token_budget.py` verifies terminal metadata and usage ordering for all native adapters.
+- **Limitations**: the configured ceiling does not guarantee a model will choose delegation or that every output fits. A normal provider `stop` remains a protocol completion signal, not proof of task correctness. This fix does not turn arbitrary prose into executable tool calls or automatically replay external side effects. Historical logs and corpus data are unchanged; no real model call was used for reproduction or validation.
+
+
+## 65. Process cleanup tests could read an empty PID readiness file
+
+- **Found**: 2026-09-10, full regression for model completion handling passed 1555 cases but `test_timeout_also_terminates_tool_descendants` intermittently failed with `int("")`. Its isolated rerun passed.
+- **Root cause**: test helpers created the PID path before writing the PID, while the parent used file existence as its readiness signal. The reader could observe the empty file between creation and completion; no process termination assertion had run yet.
+- **Fix**: both blocking-process helpers write and close a sibling pending file before atomically publishing the PID path. Production Job execution and timeout behavior are unchanged.
+- **Regression coverage**: the existing timeout, descendant termination, cancellation, and runner cleanup tests retain their original process-liveness assertions and timeout budgets.
+
+## 66. Compact empty table cells silently stop structured row chunking
+
+- **Found**: 2026-09-11, an offline table ingestion audit with 100 following rows. Both `||20|y|` and `|Beta|20||` caused later embedding inputs to omit their table header. Equivalent cells with separating spaces retained table structure.
+- **Root cause**: `_table_cells()` uses `line.strip().strip("|")`, which removes all edge pipes, including delimiters representing empty cells. The resulting cell-count mismatch ends the table loop; subsequent rows become ordinary paragraph chunks. Validation checks source offsets, not table coverage, and emits no warning. A short tail may merge back into the first table chunk, obscuring the problem in tiny fixtures.
+- **Fix**: v4 uses an escape-aware scanner that removes at most one syntactic delimiter from either end. Small tables remain intact, large tables use row groups, and column-count anomalies produce explicit warnings while retaining subsequent rows. Both prior expected failures are now ordinary passing regressions in `tests/test_rag_table_audit.py`; `tests/test_rag_tables.py` covers escape parity, table boundaries, source coverage, lexical value lookup, and bounded evidence.
+- **Migration**: the chunker version is now `medical-parent-child-v4`. Reindex imported documents from their governed sources; existing v2/v3 persisted chunks are not rewritten in place.
+
+## 67. Unicode normalization can turn table cell content into a delimiter
+
+- **Found**: 2026-09-11, a Markdown cell containing `A｜B` followed by 100 rows caused later embedding inputs to lose the header, with no ingestion warning.
+- **Root cause**: whole-document NFKC normalization converts the literal fullwidth pipe into ASCII `|` before Markdown recognition. The apparent row width changes, ending structured table parsing. Offset validation succeeds against the normalized representation and cannot detect the semantic change from the original file.
+- **Fix**: preserve pipe-bearing source lines before NFKC normalization, including lines whose fullwidth pipes would become ASCII delimiters. Ordinary non-pipe prose retains NFKC. Source offsets still refer to the canonical document without inserted escape characters. The former expected failure now passes; additional coverage checks normalization idempotence and literal fullwidth backslashes.
+- **Limitations**: pipe-bearing prose also retains its Unicode spelling as a conservative syntax-preservation policy. Original binary assets and PDF coordinates remain in parsing provenance. The v4 upgrade requires reingestion; no real model call or production database write was used for these tests.
+
+
+## 68. The generic parsing contract could not call native PaddleOCR Jobs
+
+- **Found**: 2026-09-11, testing the configured image API and a replacement PaddleOCR-VL model on the supplied two-column table screenshot.
+- **Root cause**: `http_json` expected a synchronous `/parse` response with normalized blocks. PaddleOCR instead requires a Jobs submission, polling, and JSONL result download. There was also no browser upload route despite the parser interface supporting images.
+- **Fix**: add the explicit `paddleocr` adapter with environment-selected model and image options, bounded submission/poll/result waits, safe result downloads, source provenance, and HTML table conversion. Reject malformed/merged tables instead of silently dropping cells. Preserve a known remote job ID on deadline or network timeout, and never automatically resubmit. Add `/api/ocr` and an editable upload preview in the served playground; draft insertion and corpus publication remain separate.
+- **Regression tests**: `tests/test_paddle_parsing.py` covers both provider payload formats, auth separation, deadline behavior, bad result URLs, size limits, options, and malformed tables. `tests/test_image_upload.py` covers limits, sanitized failures, job IDs, disconnects, and executor submission failure without leaking capacity. `web/tests/playground.test.cjs` checks preview acceptance, safe text handling, and failure/draft behavior.
+- **Live validation**: with orientation classification and unwarping disabled, this sample recovered 16/16 normalized cells and one complete table chunk. Default preprocessing still omitted a column in a separate run; the adapter cannot infer that omitted content from a syntactically valid result. See `docs/image-table-vl-2026-09-11.md` for measured outcomes and limits. No production corpus was changed.
+
+
+## 69. The image preview imposed a fixed timeout independent of OCR configuration
+
+- **Found**: while adding a YAML OCR timeout on 2026-09-11, the browser upload handler still aborted every request after 240 seconds. Increasing the backend timeout could therefore leave a successful remote job with a failed frontend preview.
+- **Fix**: define validated `ocr.timeout_seconds` in `config/agent.yaml`, defaulting to 180 seconds. The server passes its startup snapshot into uploaded-image parsing; the CLI loads the same YAML setting. Image parsers receive this deadline independently of the legacy PDF/audio/upload-body timeout. The browser lets the backend return its result or timeout without a second fixed cutoff.
+- **Regression tests**: `tests/test_parsing_config.py` verifies actual HTTP timeout propagation, independent audio limits, invalid values, defaults, and explicit snapshots. `tests/test_paddle_parsing.py` checks that a short YAML deadline stops a pending job despite a long legacy environment timeout. `tests/test_image_upload.py` checks the server snapshot. `web/tests/playground.test.cjs` advances a fake clock past the former four-minute cutoff and still accepts the eventual preview.
+- **Limits**: this is a local parsing deadline, not remote job cancellation or forced thread termination. Server YAML edits require a restart; proxy or platform HTTP timeouts remain external deployment settings.
+
+## 70. Memory conflicts had no governed current view or durable review path
+
+- **Found**: 2026-09-11, the memory integration test deliberately retained contradictory remembered facts as simultaneous ACTIVE rows; write-time deduplication only compared content hashes. Pending storage permissions lived only in the manager, and no conflict-review UI existed.
+- **Root cause**: extraction, storage permission, and current-fact reconciliation were not separate phases. Whole-record supersession used separate writes, `confirmed=True` bypassed policy SKIP, and access/index updates could make old evidence appear recently updated.
+- **Fix**: journal approved atomic evidence before consolidation, compare scoped facts with observation/evidence metadata, retain uncertain decisions for review, and apply replacements with repository-owned version checks and transactions. Keep storage permission separate from replacement approval. Only explicitly selected complete records are replaced; unrelated semantic neighbors remain active. Read and embedding timestamps no longer advance factual evidence time. Physical purge also removes the deleted record's evidence.
+- **Regression tests**: `test_memory_extraction.py`, `test_memory_consolidation.py`, `test_memory_repository_consolidation.py`, and `test_memory_pipeline.py` cover false provenance, temporal confusion, partial batches, compound records, stale approvals, concurrent commits, restart recovery, TTL uniqueness, and index failures. Server and playground tests cover actual confirmation routes and explicit replacement selection.
+- **Limits**: semantic classification remains model-dependent; legacy compound records need review. The existing completion hook runs both phases and can add latency. Unconfirmed sensitive storage permissions remain process-local. See `docs/memory-consolidation.md` for scope and configuration.
+
+## 71. Protected RAG paragraphs can pass chunk validation but fail downstream budgets
+
+- **Found**: 2026-09-11, an offline long-paragraph audit using in-memory repositories and fake embeddings. With title `Long` and source `"## Dosage\n剂量：" + "甲" * 2650 + "；只按医嘱使用。"`, the full embedding input is 8,056 UTF-8 bytes and publishes, but the full evidence context is 8,292 bytes and the only child is omitted. At 2,700 repeated characters, ingestion fails before any embedding input is sent and marks the document `FAILED`.
+- **Root cause**: protected paragraphs bypass the chunker's 400-token grouping limit, while embedding and answer assembly enforce separate 8,192-byte default guards on different rendered inputs. Chunk validation emits only a warning. Titles and section paths are also excluded from the child token count, allowing a 94-approximate-token body with a long heading to produce a 12,452-byte embedding input without a validation warning.
+- **Fix (2026-09-12)**: v5 uses bounded continuous prose cores even when medical markers appear, counts the complete embedding input including metadata, and rejects an exhausted prefix budget before publication. Same-parent neighboring cores form separately budgeted answer windows without repeated embedding text. Table row atomicity remains intact.
+- **Regression tests**: `test_rag_chunking_windows.py` covers long protected prose, input limits, and early metadata rejection. `test_rag_long_text.py` checks long text through real ingestion with fake embeddings and A/B context delivery through the agent. See `docs/rag-long-text-v5.md` for measurements.
+- **Limits**: a complete answer window can still exceed a smaller answer budget and is explicitly omitted; omission no longer preserves a sufficient status. Neighbor windows do not prove distant semantic completeness. Persisted pre-v5 chunks require reingestion.
+
+## 72. Budgeted evidence omission can retain an unsupported sufficient status
+
+- **Found**: 2026-09-11, combine the oversized-but-indexable evidence from #71 with a short unrelated passage in a `sufficient` bundle. The formatter drops the relevant block, retains the unrelated passage, and still emits `Evidence status: sufficient`, plus an omission notice.
+- **Root cause**: `format_evidence_context()` downgrades status only when all evidence is omitted. It preserves the original status whenever any block remains, without checking the coverage of selected evidence. Retrieval traces are created before this selection.
+- **Fix (2026-09-12)**: `assemble_evidence_context()` returns actual source windows and selected/omitted core IDs. Any omission changes `sufficient` to `insufficient`, while preserving known conflict/stale states. Initial and tool retrievals emit one trace after assembly with separately bounded actual delivery details.
+- **Regression tests**: `test_rag_long_text.py` verifies a long relevant window cannot be replaced by an isolated core or a sufficient unrelated short passage. `test_rag_context_windows.py` covers conflict preservation and actual adapter delivery. `test_rag_delivery_trace.py` bounds source windows and metadata under the existing trace cap.
+
+## 73. Ordinary RAG chunk validation does not detect a missing child
+
+- **Found**: 2026-09-11, `"## Text\n" + "甲乙丙丁" * 5000` produces 50 complete children. Removing `children[20]`, covering normalized source interval `[8008:8408]`, still yields `valid=True`, no errors, and no warnings.
+- **Root cause**: validation checks each ordinary child's source slice and parent bounds independently. Only table children receive a complete coverage check, so an absent ordinary child is invisible to validation. No source loss was observed in normal generation of this fixture.
+- **Fix (2026-09-12)**: v5 core slices partition the entire normalized parent, including internal whitespace. Validation checks continuity, order, exact source text, token counts, and the declared immediate-neighbor window. Context overlap is stored separately from core coverage; existing table checks remain unchanged.
+- **Regression tests**: `test_rag_chunking_windows.py` rejects removed, duplicated, shifted, and malformed-window chunks and checks exact reconstruction for multilingual, unpunctuated, code, and whitespace-heavy parents. Legacy chunks lacking the new coverage marker remain readable without claiming the v5 invariant.
+
+## 74. Interim omission overhead could reject a complete context that fit
+
+- **Found**: 2026-09-12, review of v5 assembly using two hits whose neighbor windows overlap completely. The full merged answer fit an exact character-count budget, but greedy single-hit trials included an omission notice and rejected both hits.
+- **Root cause**: admission charged temporary metadata before complete source-window deduplication. A later merge would remove the notice, but rejected candidates never reached that state.
+- **Fix**: assemble and budget the complete merged result first. Use retrieval-order whole-window selection only when complete delivery cannot fit. Always validate the final rendered text with citations and notices.
+- **Regression test**: `test_complete_merged_window_fits_without_an_interim_omission_notice` requires identical complete delivery at its exact measured budget.
+
+## 75. Splitting could separate a population mention from a filtered answer core
+
+- **Found**: 2026-09-12, v5 split `"儿童" + "甲" * 398 + "关键证据乙。"` into two cores. The answer core matched an unfiltered query but disappeared with the pediatric filter because only the preceding core contained the population mention.
+- **Root cause**: retrieval filtering used only the core's keyword tags, before neighboring text was assembled. Context expansion cannot recover an already-filtered candidate.
+- **Fix**: save population mention tags for the same bounded neighbor window and include those tags in v5 plain-core retrieval filtering. The window does not extend to the entire parent. These tags represent mentions, including exclusions, and do not determine clinical eligibility.
+- **Regression tests**: `test_rag_chunking_windows.py` checks localized tags, and `test_population_mention_across_cut_does_not_filter_out_the_answer_core` verifies filtered retrieval and delivered source context.
+
+## 76. Equal text hashes could collapse distinct RAG sources
+
+- **Found**: 2026-09-12, source-window integration review. Both single-query and parallel-query merging deduplicated by body hash, so identical words in different source documents or positions could lose their independent source identity.
+- **Fix**: deduplicate retrieved hits by chunk identity. Merge displayed windows only when their verified intervals overlap within the same document and parent; retain different source documents and their citations.
+- **Regression test**: `test_identical_words_from_distinct_documents_keep_both_sources` verifies both retrieved IDs, two source windows, and distinct consecutive citations. Existing parallel-query and table regressions continue to pass.
+
+## 77. A partial rebuild-manifest write could hide the original failure
+
+- **Found**: 2026-09-12, independent review of the new parent-based corpus exporter before final delivery.
+- **Root cause**: a failed JSON write could leave the fixed, exclusively created `.manifest.tmp` behind. Recording the failure then attempted to create the same file, raising `FileExistsError` instead of preserving the original error.
+- **Fix**: use a unique temporary path for each atomic manifest replacement and clean up only the file created by that call. Preserve the original exception even if recording the failure also fails.
+- **Regression test**: `test_partial_manifest_write_cannot_mask_original_error` injects a partial initial write and checks both successful and failed attempts to persist the failure manifest. Original source bytes remain unchanged.
+
+## 78. Shared HTTP agent state had no authenticated ownership boundary
+
+- **Found**: 2026-09-12, while preparing per-user execution sandboxes. The web endpoints accepted requests without account identity, conversation IDs directly selected shared storage, memory used one `web-ui` subject, and Jobs/checkpoints had no account ownership checks.
+- **Fix**: add administrator-provisioned accounts, scrypt passwords, revocable hashed cookie sessions, atomic SQLite quotas/session limits, and bounded password work. Bind authenticated identity through ASGI/SSE and capture scoped Worker handles. Namespace conversations and memory, authorize Jobs and checkpoints, reject stale-tab identities, and clear private UI on account changes. Shared-corpus publication stays with the local CLI. Host-access tools are excluded from authenticated registries until execution sandboxes exist.
+- **Regression tests**: `test_auth.py`, `test_users_cli.py`, and `test_server_auth.py` cover simultaneous provisioning, separate SQLite connections, persistence, session revocation/expiry, quota races, cancellation capacity, actual concurrent runs, SSE identity, and denied cross-account reads/cancellation/resume. Playground regressions cover account-scoped caches and late private responses.
+- **Limits**: application-level identity isolation is implemented; Docker/WASM execution isolation is not. Legacy unowned data is retained without automatic assignment. See `docs/auth-and-sandboxes.md` for deployment assumptions and the next-stage container design.

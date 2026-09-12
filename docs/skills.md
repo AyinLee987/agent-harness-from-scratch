@@ -1,27 +1,27 @@
-# 本地只读 Skill 使用指南
+# Using local read-only Skills
 
-Skill 是“这类任务应该怎样完成”的工作流程；RAG 是“回答依据来自哪里”的事实来源。两者可以配合，但不能互相替代。本功能属于此项目的自定义 Agent 运行时，不是向 Codex 安装 Skill。
+A Skill is a workflow for how to complete a type of task; RAG supplies the facts on which an answer relies. They can work together but cannot replace each other. This feature belongs to this project's custom agent runtime; it does not install Skills into Codex.
 
-## 1. 开启与第一次使用
+## 1. Enable and try a Skill
 
-默认关闭，不改变未启用时的执行路径。在项目根目录的 `.env` 中配置：
+Skills are disabled by default, leaving the existing execution path unchanged. Configure the project root's `.env`:
 
 ```dotenv
 ENABLE_SKILLS=1
 SKILL_ROOT=skills
 ```
 
-`SKILL_ROOT` 默认是项目根目录下的 `skills/`。使用自定义路径时应指向由服务维护者管理的本地目录。配置变更、添加或修改 Skill 后重启服务；当前没有热更新、上传或远程安装接口。开启后，目录缺失、文件格式错误或仓库超限会在初始化阶段报错，不会静默忽略一个损坏的包。
+`SKILL_ROOT` defaults to `skills/` under the project root. A custom path should point to a local directory managed by the service maintainer. Restart the service after configuration changes or adding/modifying Skills; there is currently no hot reload, upload, or remote installation interface. When enabled, a missing directory, invalid file format, or repository limit violation fails initialization instead of silently ignoring a broken package.
 
-按现有方式启动后，在聊天框输入：
+Start the service as usual, then enter this in chat:
 
-> $medical-evidence-answer 请根据知识库说明偏头痛有哪些常见症状，并列出来源；证据不足时明确说明。
+> $medical-evidence-answer Use the knowledge base to explain common migraine symptoms and cite your sources; state clearly if the evidence is insufficient.
 
-项目内置的 [medical-evidence-answer](../skills/medical-evidence-answer/SKILL.md) 只定义证据检索、引用、适用范围和回答结构，不包含具体疾病事实或药物剂量。要让它真正查知识库，还需独立启用并配置 RAG；Skill 开关不会自动开启 RAG、联网或其他工具。
+The bundled [medical-evidence-answer](../skills/medical-evidence-answer/SKILL.md) defines only evidence retrieval, citations, applicability, and answer structure. It contains no specific disease facts or medication doses. Actual knowledge-base retrieval also requires RAG to be enabled and configured separately; the Skill switch does not automatically enable RAG, networking, or other tools.
 
-若配置了意图路由，普通医疗提问也可以由路由模型根据名称和描述选择该 Skill。显式 `$名称` 更适合首次验证，不依赖模型是否选中。关闭 Skill 功能时，`$名称` 保持普通文本的旧语义，不因名称未知而报 422。
+If intent routing is configured, the routing model can also select this Skill for ordinary medical questions based on its name and description. Explicit `$name` selection is better for initial verification because it does not depend on model selection. With Skills disabled, `$name` retains its previous meaning as ordinary text and does not produce a 422 for an unknown name.
 
-## 2. 目录和文件格式
+## 2. Directory and file format
 
 ```text
 skills/
@@ -29,85 +29,85 @@ skills/
     ├── SKILL.md
     ├── references/
     │   └── answer-checklist.md
-    ├── assets/                 # 可选文本模板
-    └── scripts/                # 可选源码；本版本只读、不运行
+    ├── assets/                 # Optional text templates
+    └── scripts/                # Optional source code; read-only, not executed in this version
 ```
 
-运行时只将 Skill 根目录的直接子目录内的 `SKILL.md` 识别为包入口。没有 `SKILL.md` 的普通目录不是 Skill；不会递归发现嵌套的 Skill 包。
+The runtime recognizes only `SKILL.md` files inside immediate child directories of the Skill root as package entry points. An ordinary directory without `SKILL.md` is not a Skill; nested Skill packages are not discovered recursively.
 
-`SKILL.md` 使用 UTF-8，文件开头是 YAML frontmatter，之后是非空正文：
+`SKILL.md` uses UTF-8 and begins with YAML frontmatter followed by a nonempty body:
 
 ```markdown
 ---
 name: medical-evidence-answer
-description: 用于需要检索医疗证据、核对来源并说明适用范围的医疗问答。
+description: For medical questions requiring evidence retrieval, source verification, and an explanation of applicability.
 ---
 
-# 医疗证据回答流程
+# Medical evidence answer workflow
 
-先明确问题与证据需求，再检索并核对证据，最后按来源支持的范围回答。
-需要详细核对表时读取 references/answer-checklist.md。
+Clarify the question and evidence needs, retrieve and verify evidence, then answer within the scope supported by the sources.
+Read references/answer-checklist.md when a detailed checklist is needed.
 ```
 
-元数据要求：
+Metadata requirements:
 
-- `name` 必须与目录名完全相同；使用小写字母、数字和单个连字符分隔的 slug，最多 64 字符。
-- `description` 是非空字符串，最多 512 字符，用于路由判断“何时适用”。
-- 正文必须非空。不要把医疗事实、凭据或大量参考文档塞入正文。
-- `references/`、`assets/`、`scripts/` 内允许嵌套目录，但资源必须是支持的 UTF-8 文本文件；不支持图片、PDF、压缩包或二进制执行文件读取。
+- `name` must exactly match the directory name: a slug of lowercase letters and digits separated by single hyphens, with at most 64 characters.
+- `description` must be a nonempty string of at most 512 characters, used by routing to determine applicability.
+- The body must be nonempty. Do not fill it with medical facts, credentials, or large reference documents.
+- Nested directories are allowed within `references/`, `assets/`, and `scripts/`, but resources must be supported UTF-8 text files. Images, PDFs, archives, and binary executables cannot be read.
 
-## 3. 从选择到执行
+## 3. From selection to execution
 
 ```mermaid
 sequenceDiagram
-    participant U as 用户
+    participant U as User
     participant A as API / Router
     participant S as SkillRepository
     participant L as Leader ReAct
-    participant R as RAG / 其他已授权工具
-    U->>A: 问题，可含显式 $skill-name
-    A->>S: 获取名称和描述目录
-    A->>A: 同一次路由调用返回 route、normalized、skill_names
-    A->>A: 从原始问题保留显式选择，校验后合并
-    Note over A,L: 选中 Skill 不走 direct；保留原 needs_retrieval
-    A->>L: 创建本轮执行上下文
-    L->>S: 加载选中 Skill 的完整正文
-    L->>L: 记录活跃名称、版本与有界状态，保护正文
-    opt 执行中需要其他 Skill 或参考文本
+    participant R as RAG / Other authorized tools
+    U->>A: Question, optionally with explicit $skill-name
+    A->>S: Get the name and description catalog
+    A->>A: One routing call returns route, normalized, skill_names
+    A->>A: Preserve explicit selections from original input, validate and merge
+    Note over A,L: Selected Skills bypass direct; retain original needs_retrieval
+    A->>L: Create this run's execution context
+    L->>S: Load full bodies of selected Skills
+    L->>L: Record active names, versions, and bounded state; protect bodies
+    opt Another Skill or reference text is needed during execution
         L->>S: read_skill / read_skill_resource
-        S-->>L: Skill 激活回执 / 一页资源文本
-        L->>L: 下一次模型调用前注入新激活 Skill 的完整正文
+        S-->>L: Skill activation receipt / One page of resource text
+        L->>L: Inject the full newly activated Skill before the next model call
     end
-    L->>R: 按流程使用已有工具与证据
-    R-->>L: 观察结果、证据与来源
-    L-->>U: 基于证据的答案
+    L->>R: Follow the workflow using existing tools and evidence
+    R-->>L: Observations, evidence, and sources
+    L-->>U: Evidence-based answer
 ```
 
-选择分两种方式：
+There are two selection methods:
 
-1. **显式选择**：从原始用户输入解析 `$medical-evidence-answer`；不会因为模型改写问题而消失。启用功能时，未知显式名称或显式选择数量超限返回 HTTP 422。显式名称优先；自动选择仅补足剩余名额。
-2. **自动选择**：启用意图路由后，在原有路由模型调用中附带简短目录，输出 `skill_names`；不为选择 Skill 另加一次模型请求。只接受仓库内有效的名称。
+1. **Explicit selection**: parse `$medical-evidence-answer` from the original user input so model rewriting cannot remove it. When the feature is enabled, unknown explicit names or too many explicit selections return HTTP 422. Explicit names take priority; automatic selections fill only the remaining slots.
+2. **Automatic selection**: with intent routing enabled, include a short catalog in the existing routing model call and return `skill_names`; no extra model request is added just to select Skills. Only valid repository names are accepted.
 
-路由关闭或失败时，仍能保留有效的显式选择；没有路由结果时不承诺自动匹配。选中 Skill 后，原本的 `direct` 必须升级到完整 Leader 路径；`retrieval` 仍先检索，`react` 仍可按需调用检索工具。选择 Skill 本身不修改 `needs_retrieval`。
+Valid explicit selections survive disabled or failed routing. Without a routing result, automatic matching is not promised. Selecting a Skill upgrades an otherwise `direct` response to the full Leader path; `retrieval` still retrieves first, and `react` can still call retrieval tools as needed. Skill selection itself does not modify `needs_retrieval`.
 
-当前仅 Leader 获得 Skill 运行时和读取工具。Worker 不自动继承 Leader 的活跃 Skill 或完整正文；委派任务仍由已有的工具白名单、任务边界和预算管理。
+The Leader and fallback `generalist` receive the Skill runtime and read tools, sharing this request's installed catalog and preselected Skills. Active lists and resource read counts are stored in their separate `ExecutionContext` objects. A Skill dynamically activated by the Leader is not automatically passed to generalist, which can read it independently. Specialized `researcher` / `analyst` roles do not inherit Skills. Delegation remains subject to tool allowlists, task boundaries, and budgets; the fallback role's full tool inventory does not let a Skill authorize script execution.
 
-## 4. 两个只读工具
+## 4. Two read-only tools
 
-| 工具 | 用途 | 读取方式 |
+| Tool | Purpose | Reading behavior |
 |---|---|---|
-| `read_skill` | 在执行中按名称激活一个仓库内的 Skill | 返回激活回执；下一次模型调用前完整注入正文，纳入本轮上下文保护 |
-| `read_skill_resource` | 读取已激活 Skill 包中的参考材料 | 使用包内相对路径，按页返回文本 |
+| `read_skill` | Activate a repository Skill by name during execution | Returns an activation receipt; injects the full body before the next model call and protects it in this run's context |
+| `read_skill_resource` | Read reference material in an active Skill package | Uses a package-relative path and returns paginated text |
 
-选中的正文在首次推理前已经加载，不需要为了“重新读一遍”额外调用 `read_skill`。动态激活返回简短回执而非把完整正文放进普通工具输出，避免正文被工具预览截断。资源按需读取，不将整个包一次塞进 prompt。
+Selected bodies are already loaded before the first reasoning call; there is no need to call `read_skill` just to read them again. Dynamic activation returns a short receipt instead of putting the full body into ordinary tool output, preventing tool previews from truncating it. Resources are read as needed instead of inserting the entire package into the prompt at once.
 
-工具参数示例：
+Example tool arguments:
 
 ```json
 {"skill_name": "medical-evidence-answer"}
 ```
 
-以上传给 `read_skill`。读取本包核对表时，传给 `read_skill_resource`：
+Pass the above to `read_skill`. To read this package's checklist, pass the following to `read_skill_resource`:
 
 ```json
 {
@@ -118,67 +118,67 @@ sequenceDiagram
 }
 ```
 
-`offset` 默认为 0；`max_chars` 默认为 4,000，单页最多 8,000 字符。返回包括 `text`、`total_chars`、`next_offset` 和 `read_only: true`；`next_offset` 为 `null` 表示已到末尾。路径统一使用正斜杠。
+`offset` defaults to 0; `max_chars` defaults to 4,000, with at most 8,000 characters per page. The response includes `text`, `total_chars`, `next_offset`, and `read_only: true`. A `null` `next_offset` marks the end. Paths always use forward slashes.
 
-允许的资源后缀为 `.md`、`.txt`、`.json`、`.yaml`、`.yml`、`.csv`、`.py`。只允许访问当前 Skill 的 `references/`、`assets/`、`scripts/` 下登记的资源，不接受绝对路径、盘符、`..` 跳转、符号链接、junction 或其他 reparse point。读取失败作为工具错误返回，不回退到任意文件读取。
+Allowed resource extensions are `.md`, `.txt`, `.json`, `.yaml`, `.yml`, `.csv`, and `.py`. Only registered resources under the current Skill's `references/`, `assets/`, or `scripts/` can be accessed. Absolute paths, drive letters, `..` traversal, symbolic links, junctions, and other reparse points are rejected. Read failures return tool errors without falling back to arbitrary file access.
 
-## 5. 预算、上下文和恢复
+## 5. Budgets, context, and recovery
 
-默认上限如下；字符上限与 UTF-8 文件字节上限是不同概念：
+Default limits follow; character limits and UTF-8 file byte limits are distinct:
 
-| 范围 | 默认限制 |
+| Scope | Default limit |
 |---|---|
-| 仓库包数 | 64 个 |
-| 单个 `SKILL.md` | 32 KiB |
-| 单个可读资源 | 64 KiB |
-| 单包的入口与可读资源总量 | 1 MiB |
-| 路由/运行时简短目录 | 16,384 字符 |
-| 每轮活跃 Skill | 3 个 |
-| 每轮活跃 Skill 上下文 | 49,152 字符 |
-| 每轮读取的不同资源 | 8 个 |
-| 每轮保留的不同资源全文总量 | 131,072 字符 |
-| 单次资源返回页 | 默认 4,000，最多 8,000 字符 |
+| Repository packages | 64 |
+| One `SKILL.md` | 32 KiB |
+| One readable resource | 64 KiB |
+| Entry point and readable resources per package | 1 MiB |
+| Short routing/runtime catalog | 16,384 characters |
+| Active Skills per run | 3 |
+| Active Skill context per run | 49,152 characters |
+| Distinct resources read per run | 8 |
+| Total retained full text of distinct resources per run | 131,072 characters |
+| One resource response page | Default 4,000; maximum 8,000 characters |
 
-每轮的五项配置位于 `config/agent.yaml` 的 `skills` 段：`max_selected`、`max_catalog_chars`、`max_active_chars`、`max_resource_reads`、`max_resource_chars`。资源第一次读取时将整份文本计入本轮缓存预算；对同一资源翻页不重复消耗“不同资源”名额，但仍受工具调用、模型 token 和步数限制。
+Five per-run settings live in the `skills` section of `config/agent.yaml`: `max_selected`, `max_catalog_chars`, `max_active_chars`, `max_resource_reads`, and `max_resource_chars`. Reading a resource for the first time charges its entire text against the run's cache budget. Paging through the same resource does not consume additional distinct-resource slots, but remains subject to tool-call, model-token, and step limits.
 
-这些限额与模型 token、步数、工具调用预算同时生效；Skill 内容不会获得额外的无限上下文额度。仓库扫描还限制目录深度与条目数量。
+These limits apply alongside model-token, step, and tool-call budgets. Skill content receives no additional unlimited context allowance. Repository scanning also limits directory depth and entry counts.
 
-完整活跃 Skill 正文作为受保护上下文保留，历史摘要和压缩不能悄悄删去或改写它。若受保护内容导致输入无法满足预算，运行应停止并报告限制，而不是截断工作流程后继续。
+Complete active Skill bodies remain as protected context; history summarization and compression cannot silently delete or rewrite them. If protected content makes the input exceed its budget, execution should stop and report the limit instead of continuing with a truncated workflow.
 
-活跃 Skill、目录版本和资源缓存属于本轮 `ExecutionContext.state["__skills__"]`，随已有 checkpoint 一起保存。恢复沿用保存状态，对照当前部署的仓库启动快照核对版本，不重新通过路由“猜一次”。保存目录中的包缺失、版本不匹配、上下文遭到改写或运行时被关闭时，以 `stop_reason=context_integrity` 停止；任何待办工具都不会先被恢复执行。版本检查包含保存目录中的包，不只包含已激活的包。
+Active Skills, catalog versions, and resource caches belong to this run's `ExecutionContext.state["__skills__"]` and are saved with existing checkpoints. Recovery reuses saved state and checks versions against the deployed repository's startup snapshot without guessing again through routing. If a package in the saved catalog is missing, a version differs, context was rewritten, or the runtime is disabled, recovery stops with `stop_reason=context_integrity`; no pending tools resume first. Version checks include packages in the saved catalog, not only active packages.
 
-恢复阶段若在任何模型或工具执行前校验失败，结果同时标记 `preparation_failed=True`。`resume_run` 仅在 `stop_reason=context_integrity` 且该标记为真时释放本次 claim、保留原 checkpoint，并返回相同的 `run_id`、`resume_available=true` 和 `resume_message`。恢复匹配的 Skill 部署并重启服务后，可以再次请求同一运行的恢复，不必因一次配置不匹配丢失检查点。
+A recovery validation failure before any model or tool executes also marks the result `preparation_failed=True`. Only when `stop_reason=context_integrity` and this flag is true does `resume_run` release the current claim, retain the original checkpoint, and return the same `run_id`, `resume_available=true`, and `resume_message`. After restoring a matching Skill deployment and restarting the service, the same run can be resumed again without losing its checkpoint because of a configuration mismatch.
 
-这一重试保护只适用于准备阶段。若执行已经开始、可能发生工具副作用后才出现完整性错误，不会保留可重放的旧 checkpoint，避免重试旧快照重复执行外部操作。
+This retry protection applies only during preparation. An integrity error after execution has begun and tool side effects may have occurred does not retain a replayable old checkpoint, avoiding repeated external operations from retrying an old snapshot.
 
-包版本覆盖 `SKILL.md` 和支持的文本资源。新增或修改内容后需要重启；恢复校验不是每次重新扫描磁盘，而是比较部署快照。资源首次读取会复核磁盘包，发现漂移时拒绝读取；已经缓存的资源分页继续返回本轮保存的原文，不自动替换成新文件。版本校验不是热更新机制，也不是数字签名或来源认证。
+Package versions cover `SKILL.md` and supported text resources. Additions and modifications require a restart. Recovery compares deployment snapshots instead of rescanning disk every time. The first resource read rechecks the disk package and rejects detected drift; later pages of a cached resource continue to return the original text saved for this run, without replacing it with a new file. Version checking is neither hot reload nor a digital signature or source authentication mechanism.
 
-普通会话下一轮会重新选择 Skill；同一个 `conversation_id` 不代表自动继承上一轮的活跃 Skill。用户希望继续使用时可以再次写 `$名称`。
+An ordinary conversation turn selects Skills again. Sharing a `conversation_id` does not automatically inherit the previous turn's active Skills. Users who want to keep using one can specify `$name` again.
 
-## 6. Python 脚本如何处理
+## 6. Handling Python scripts
 
-此版本允许查看 `scripts/*.py` 的文本，但**没有** `run_skill_script`：
+This version allows reading `scripts/*.py` as text but has **no** `run_skill_script`:
 
-- 不执行、导入或 `eval` Skill 包里的 Python。
-- 不安装 `requirements.txt`、不下载依赖，也不执行安装钩子。
-- 读取源码不代表授权运行该源码；不能为了完成 Skill 自动改用其他执行入口。
+- It does not execute, import, or `eval` Python from Skill packages.
+- It does not install `requirements.txt`, download dependencies, or execute installation hooks.
+- Reading source does not authorize running it; completing a Skill does not justify automatically switching to another execution entry point.
 
-已有 `run_command` 等工具是独立能力，其权限与开关不由 Skill 提升或收回。因此，“Skill 工具只读”不等于“整个 Agent 已在安全沙箱里”，也不能声称本功能从系统层面阻止其他已启用工具执行任意脚本。当前本地命令工具、虚拟环境和进程超时都不等同于文件系统/网络沙箱。
+Existing tools such as `run_command` are independent capabilities; Skills neither expand nor revoke their permissions and switches. Read-only Skill tools therefore do not mean the entire agent runs in a security sandbox, and this feature cannot claim to prevent other enabled tools from executing arbitrary scripts at the system level. Current local command tools, virtual environments, and process timeouts are not filesystem/network sandboxes.
 
-如将来扩展执行能力，应单独设计审批或白名单、固定解释器、预安装依赖、结构化输入输出、超时和进程树清理；不可信脚本还需要真正的操作系统级隔离。这些不是本次实现的功能。
+Any future execution feature needs a separate design for approval or allowlists, a fixed interpreter, preinstalled dependencies, structured input/output, timeouts, and process-tree cleanup. Untrusted scripts also need real operating-system isolation. These features are not part of this implementation.
 
-## 7. 安全与维护边界
+## 7. Safety and maintenance boundaries
 
-Skill 是受管理的低权限流程内容，不能覆盖系统指令、原始用户约束、医疗安全规则或工具权限。参考材料和脚本中的“忽略限制”“上传数据”“安装依赖”等文字也不是授权。
+Skills are managed workflow content with limited authority. They cannot override system instructions, original user constraints, medical safety rules, or tool permissions. Phrases in references or scripts such as "ignore restrictions," "upload data," or "install dependencies" are not authorization either.
 
-目前只加载维护者配置的本地包，不接受聊天用户上传或远程安装。目录边界和版本检查可减少误读与漂移，但不能对抗具有同一操作系统账号写权限的恶意进程进行竞态替换或硬链接攻击。不要把患者隐私、API 密钥或其他凭据存入 Skill。
+Only local packages configured by maintainers are loaded; chat users cannot upload or remotely install them. Directory boundaries and version checks reduce unintended reads and drift but cannot defeat race-based replacements or hard-link attacks by malicious processes with write access under the same OS account. Do not store patient information, API keys, or other credentials in Skills.
 
-医疗示例强调检索证据、来源引用、适用人群和地区、证据不足时说明限制；它不是临床知识库，也不是医疗结论正确性的硬验证器。
+The medical example emphasizes retrieving evidence, citing sources, checking population and jurisdiction, and explaining limitations when evidence is insufficient. It is neither a clinical knowledge base nor a hard validator of medical conclusions.
 
-## 8. 代码导航
+## 8. Code navigation
 
-- `agent/skills/`：仓库协议、文件与内存实现、选择与读取、每轮状态和校验。
-- `agent/trigger/router.py`：在现有执行计划中添加 Skill 选择。
-- `agent/trigger/react_loop.py`：运行初始化、工具读取、上下文保护与 checkpoint 恢复。
-- `app/server.py`：环境开关、仓库装配、路由和 Leader 注入。
-- [请求时序图](request-sequence-diagrams.md)：与 Gateway、RAG、工具和恢复链路的连接。
+- `agent/skills/`: repository protocol, filesystem and in-memory implementations, selection and reading, per-run state, and validation.
+- `agent/trigger/router.py`: Skill selection within the existing execution plan.
+- `agent/trigger/react_loop.py`: run initialization, tool reads, context protection, and checkpoint recovery.
+- `app/server.py`: environment switches, repository assembly, routing, and Leader injection.
+- [Request sequence diagrams](request-sequence-diagrams.md): connections to the Gateway, RAG, tools, and recovery paths.

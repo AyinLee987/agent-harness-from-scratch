@@ -49,7 +49,7 @@ class Document:
     supersedes_id: Optional[str] = None
     superseded_by_id: Optional[str] = None
     parser_version: str = "plain-structure-v1"
-    chunker_version: str = "medical-parent-child-v2"
+    chunker_version: str = "medical-parent-child-v5"
     ingested_at: datetime = field(default_factory=utc_now)
     metadata: Dict[str, Any] = field(default_factory=dict)
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:16])
@@ -162,6 +162,17 @@ class EvidenceBundle:
     @property
     def sufficient(self) -> bool:
         return self.status == EvidenceStatus.SUFFICIENT
+
+
+@dataclass
+class EvidenceContext:
+    """Record the source windows actually delivered after budget selection."""
+
+    text: str
+    status: EvidenceStatus
+    selected_ids: List[str] = field(default_factory=list)
+    omitted_ids: List[str] = field(default_factory=list)
+    source_windows: List[Dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass

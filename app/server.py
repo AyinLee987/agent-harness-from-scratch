@@ -26,6 +26,7 @@ import time
 import uuid
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
+from enum import Enum
 from pathlib import Path as _Path
 from typing import Any, AsyncGenerator, Dict, List, Optional, Sequence, Tuple
 
@@ -51,6 +52,10 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from fastapi import FastAPI, HTTPException, Query, Request
+from app.ocr import upload_image
+from app.auth import install_auth
+from app.tenancy import UserJobRunner, conversation_key, memory_subject
+from agent.auth import AuthService, SQLiteAuthStore, current_user
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel
@@ -121,6 +126,9 @@ from agent import (
     tool,
 )
 from agent.async_utils import run_in_thread
+from agent.memory.errors import MemoryNotFoundError, MemoryProtectedError
+from agent.memory.models import MemoryCandidate, MemoryProposal, MemoryRecord, RunCompletedEvent
+from agent.mcp.tool import MCPTool
 from agent.skills import (
     FileSkillRepository,
     SkillContextProvider,
@@ -312,6 +320,10 @@ def build_registry() -> ToolRegistry:
 # Build the agent (LLM selection)
 # ---------------------------------------------------------------------------
 REGISTRY = build_registry()
+# build_registry owns the pure builtins/scaling kit and filesystem/CLI tools.
+# Keep object identities: replacing a tool by name must not grant permission
+# to discard its parent-memory state in an isolated child process.
+_WORKER_PROCESS_SAFE_TOOLS = tuple(REGISTRY.get(name) for name in REGISTRY.names())
 MCP_MANAGER = None
 RAG_REPOSITORY = None
 RAG_PIPELINE = None
@@ -320,13 +332,7 @@ RAG_EMBEDDINGS = None
 MEMORY_MANAGER: Optional[MemoryManager] = None
 SKILL_REPOSITORY: Optional[SkillRepository] = None
 _SKILL_TOOL_NAMES = ("read_skill", "read_skill_resource")
-# There's no auth/user system in this server -- every request is a single
-# local deployment, distinguished only by its (optional) conversation_id.
-# So long-term memory uses one fixed namespace/subject for everyone: a
-# "remember ..." in one conversation is recallable from any other
-# conversation, which is the point (persistent facts about *the* user, not
-# a conversation-scoped fact). If this server ever grows real accounts,
-# memory_subject_id should become per-authenticated-user instead.
+# Legacy local data stays unassigned; authenticated requests use separate subjects.
 MEMORY_NAMESPACE = "default"
 MEMORY_SUBJECT_ID = "web-ui"
 OUTPUT_GUARD = ToolOutputGuard()
@@ -349,12 +355,16 @@ def _auto_llm(spec):
 
     if os.getenv("DEEPSEEK_API_KEY"):
         return DeepSeekLLM(
-            model=spec.model, temperature=spec.temperature, retry_policy=RETRY_POLICY
+            model=spec.model, temperature=spec.temperature, retry_policy=RETRY_POLICY,
+            max_output_tokens=spec.max_output_tokens
         )
     if os.getenv("OPENAI_API_KEY") and os.getenv("USE_OPENAI"):
         from agent import OpenAILLM
 
-        kwargs = {"temperature": spec.temperature, "retry_policy": RETRY_POLICY}
+        kwargs = {
+            "temperature": spec.temperature, "retry_policy": RETRY_POLICY,
+            "max_output_tokens": spec.max_output_tokens,
+        }
         if spec.model:
             kwargs["model"] = spec.model
         return OpenAILLM(**kwargs)
@@ -371,13 +381,15 @@ def _llm_for(spec):
         return MockLLM()
     if provider == "deepseek":
         return DeepSeekLLM(
-            model=spec.model, temperature=spec.temperature, retry_policy=RETRY_POLICY
+            model=spec.model, temperature=spec.temperature, retry_policy=RETRY_POLICY,
+            max_output_tokens=spec.max_output_tokens
         )
     if provider == "bailian":
         from agent import BailianLLM
 
         return BailianLLM(
-            model=spec.model, temperature=spec.temperature, retry_policy=RETRY_POLICY
+            model=spec.model, temperature=spec.temperature, retry_policy=RETRY_POLICY,
+            max_output_tokens=spec.max_output_tokens
         )
     if provider in ("openai", "openai_compatible"):
         from agent import OpenAILLM
@@ -396,6 +408,7 @@ def _llm_for(spec):
             "retry_policy": RETRY_POLICY,
             "base_url": spec.base_url,
             "api_key": api_key,
+            "max_output_tokens": spec.max_output_tokens,
         }
         if spec.model:
             kwargs["model"] = spec.model
@@ -407,9 +420,13 @@ def _llm_for(spec):
 
 
 def _build_llm():
-    """The model the ReAct loop itself runs on (``models.react``)."""
+    """Build the ReAct tier; a nonblank REACT_MODEL overrides its YAML name."""
 
-    return _llm_for(CONFIG.models.react)
+    spec = CONFIG.models.react
+    model = os.getenv("REACT_MODEL", "").strip()
+    if model:
+        spec = replace(spec, model=model)
+    return _llm_for(spec)
 
 
 def _build_worker_llm() -> BaseLLM:
@@ -421,16 +438,24 @@ def _build_worker_llm() -> BaseLLM:
 def _build_fast_llm():
     """The cheap tier (``models.fast``) for short, structured, verifiable calls.
 
-    Falls back to :func:`_build_llm` while ``models.fast`` is left at
-    ``provider: auto`` -- so a deployment that never configures a second
-    tier behaves exactly as it did before, and so a test that patches
-    ``_build_llm`` still controls every model in the process rather than
-    having half of them silently escape to a real provider.
+    A nonblank FAST_MODEL overrides the fast tier's YAML model name.
+    With ``provider: auto``, an explicit fast name reuses the ReAct tier's
+    provider and endpoint. Without a fast name, delegate to _build_llm so
+    its model override and dependency injection still apply.
     """
 
-    if (CONFIG.models.fast.provider or "auto").strip().lower() == "auto":
-        return _build_llm()
-    return _llm_for(CONFIG.models.fast)
+    spec = CONFIG.models.fast
+    model = os.getenv("FAST_MODEL", "").strip() or spec.model
+    if (spec.provider or "auto").strip().lower() == "auto":
+        if not model:
+            return _build_llm()
+        spec = replace(
+            CONFIG.models.react, model=model, temperature=spec.temperature,
+            max_output_tokens=spec.max_output_tokens,
+        )
+    else:
+        spec = replace(spec, model=model)
+    return _llm_for(spec)
 
 
 @contextmanager
@@ -547,11 +572,13 @@ def _start_rag():
     # Keep handles available to lifespan cleanup even if rebuilding fails.
     RAG_REPOSITORY = repository
     RAG_EMBEDDINGS = build_rag_embeddings()
-    dense = DenseRetriever(repository, RAG_EMBEDDINGS)
+    dense = DenseRetriever(repository, RAG_EMBEDDINGS, max_input_tokens=int(os.getenv("RAG_EMBEDDING_MAX_INPUT_TOKENS", "8192")))
     bm25.rebuild()
     dense.rebuild()
     ingestion = RAGIngestionService(
-        repository, MedicalParentChildChunker(), [bm25, dense]
+        repository, MedicalParentChildChunker(
+            max_context_tokens=dense.max_input_tokens, count_context_tokens=dense.count_tokens,
+        ), [bm25, dense]
     )
     source_dir = _Path(os.getenv("RAG_SOURCE_DIR", "data/rag_sources"))
     existing = {doc.logical_id: doc for doc in repository.list_documents(DocumentStatus.ACTIVE)}
@@ -617,16 +644,22 @@ def _start_rag():
 def _start_memory():
     """Build the policy-controlled long-term memory runtime, if enabled.
 
-    Off by default. When on, the Leader gets a ``memory_search`` tool (model
-    decides when to recall, same philosophy as RAG's search tool) and every
-    successful run is passed through ``ExplicitRequestMemoryExtractor`` +
-    ``DefaultMemoryPolicy`` -- only an explicit "remember ..."/"记住..."
-    message ever gets persisted, nothing is inferred from ordinary
-    conversation. See ``agent/memory/policy.py``.
+    Off by default. The consolidated pipeline extracts explicit requests,
+    then compares candidates with existing memory. Unresolved conflicts
+    wait for a decision through the memory API. Implicit extraction is a
+    separate opt-in; the legacy pipeline preserves the previous behavior.
     """
     global MEMORY_MANAGER
     if not _enabled("ENABLE_LONG_TERM_MEMORY"):
         return
+    pipeline = os.getenv("MEMORY_PIPELINE", "consolidated").strip().lower()
+    if pipeline not in ("consolidated", "legacy"):
+        raise RuntimeError("MEMORY_PIPELINE must be consolidated or legacy.")
+    implicit = os.getenv("MEMORY_EXTRACT_IMPLICIT", "0").strip()
+    if implicit not in ("0", "1"):
+        raise RuntimeError("MEMORY_EXTRACT_IMPLICIT must be 0 or 1.")
+    if pipeline == "legacy" and implicit == "1":
+        raise RuntimeError("MEMORY_EXTRACT_IMPLICIT=1 requires MEMORY_PIPELINE=consolidated.")
     model = (
         os.getenv("MEMORY_EMBEDDING_MODEL")
         or os.getenv("RAG_EMBEDDING_MODEL")
@@ -645,22 +678,32 @@ def _start_memory():
         or os.getenv("OPENAI_BASE_URL")
     )
     db_path = os.getenv("MEMORY_DB_PATH", "data/memory.sqlite")
-    repository = SQLiteMemoryRepository(db_path)
     embeddings = OpenAICompatibleEmbeddingProvider(
         model=model, api_key=api_key, base_url=base_url, provider_name="memory",
     )
-    manager = MemoryManager(
-        embeddings,
-        repository=repository,
-        extractor=ExplicitRequestMemoryExtractor(),
-    )
-    # Records may already exist from a prior process (SQLite persists); the
-    # vector index is derived/in-memory and starts empty every boot, so it
-    # must be rebuilt from the repository (the source of truth) before any
-    # recall can find them.
-    restored = manager.rebuild_index()
+    repository = SQLiteMemoryRepository(db_path)
+    try:
+        if pipeline == "consolidated":
+            from agent.memory.extraction import LLMMemoryExtractor
+            from agent.memory.consolidation import LLMMemoryConsolidator
+
+            manager = MemoryManager(
+                embeddings, repository=repository,
+                extractor=LLMMemoryExtractor(_build_fast_llm(), explicit_only=implicit != "1"),
+                consolidator=LLMMemoryConsolidator(_build_fast_llm()),
+            )
+        else:
+            manager = MemoryManager(
+                embeddings, repository=repository, extractor=ExplicitRequestMemoryExtractor(),
+            )
+        # SQLite is the source of truth; the derived index starts empty.
+        restored = manager.rebuild_index()
+        manager.resume_consolidation(namespace=MEMORY_NAMESPACE, subject_id=MEMORY_SUBJECT_ID, limit=8)
+    except Exception:
+        repository.close()
+        raise
     MEMORY_MANAGER = manager
-    log_event(logger, logging.INFO, "memory.started", restored_record_count=restored)
+    log_event(logger, logging.INFO, "memory.started", restored_record_count=restored, pipeline=pipeline)
 
 
 LEADER_SYSTEM_PROMPT = (
@@ -669,13 +712,19 @@ LEADER_SYSTEM_PROMPT = (
     "spawn_subagent with an explicit role or role='auto'. Include a contract "
     "with required_capabilities/required_tools and expected_output; request "
     "JSON with output_schema when a structured result is needed. The available "
-    "roles and their actual tools are listed in the spawn_subagent tool. If "
+    "roles and their actual tools are listed in the spawn_subagent tool. "
+    "Prefer a capable specialist Worker. The generalist role has all enabled "
+    "business tools and is a fallback for tasks the specialists cannot cover; "
+    "use it only when their capabilities are insufficient. It does not "
+    "automatically retry failed work. If "
     "selection reports no_match or ambiguous, clarify the requirements or "
     "choose an eligible role explicitly. A result's validation checks its "
     "format, not its factual correctness. Start independent "
     "subtasks before calling wait_subagents so they can run in parallel. Read "
     "the Worker results, recover from child failures when possible, and return "
     "one coherent final answer. Do not delegate simple tasks unnecessarily. "
+    "When dispatching, emit actual structured spawn_subagent tool calls; a statement "
+    "such as 'I will dispatch the Workers' is only a preamble, not a completed task. "
     "Once a Worker reports back (even a partial or failed result), use what "
     "it already found — do not redo the same investigation yourself with your "
     "own tools; that wastes your own step budget on work already attempted. "
@@ -687,12 +736,27 @@ LEADER_SYSTEM_PROMPT = (
 )
 
 
-def _tool_selector():
-    """The Leader's tool selector, or ``None`` to offer every tool.
+GENERALIST_DESCRIPTION = (
+    "A general-purpose Worker with all currently enabled business tools, "
+    "available as a fallback. Prefer other specialist Workers whenever they can handle the task."
+)
+GENERALIST_SYSTEM_PROMPT = (
+    "You are generalist, a general-purpose Worker with all currently enabled business tools. "
+    "You handle tasks that other specialist Workers cannot cover; the Leader should prefer "
+    "a capable specialist whenever one is available. Solve only the current delegated task "
+    "and respect its tool permissions, deadline, and token budget. Use tools and enabled "
+    "skills as needed; their availability does not grant additional user authorization. "
+    "You are a leaf Worker and must not delegate further. Return a concise, verifiable "
+    "report to the Leader, identifying completed actions, evidence sources, failures, "
+    "and unfinished work. Do not present plans or guesses as executed results."
+)
 
-    Only the Leader gets one: a Worker's registry is already small and
-    purpose-built (see ``build_researcher``/``build_analyst`` below), which
-    is the same problem tool routing solves, solved by hand.
+
+def _tool_selector():
+    """Optional schema selection for the Leader and all-tools generalist.
+
+    Specialist Workers keep their small, purpose-built registries.
+    Selection changes what the model sees, never its execution permissions.
     """
 
     if not CONFIG.tool_router.enabled:
@@ -708,6 +772,8 @@ def _tool_selector():
 
 
 def _copy_tools(*names: str) -> ToolRegistry:
+    if current_user.get() is not None:
+        names = tuple(name for name in names if name in {"calculator", "datetime"})
     selected = [REGISTRY.get(name) for name in names]
     return ToolRegistry([item for item in selected if item is not None])
 
@@ -754,6 +820,27 @@ def _build_leader_runtime(
     research_base_tools = _copy_tools("fetch__fetch")
     analyst_base_tools = _copy_tools("calculator", "datetime")
     worker_rag = RAG_PIPELINE
+    worker_memory = MEMORY_MANAGER
+    subject_id = memory_subject(MEMORY_SUBJECT_ID)
+    generalist_base_tools = _copy_tools(*REGISTRY.names())
+    generalist_names = generalist_base_tools.names()
+    generalist_bounded = [
+        name for name in generalist_names
+        if isinstance(generalist_base_tools.get(name), MCPTool)
+    ]
+    generalist_process_safe = [
+        name for name in generalist_names
+        if any(generalist_base_tools.get(name) is item for item in _WORKER_PROCESS_SAFE_TOOLS)
+        and name not in generalist_bounded
+    ]
+    if worker_rag is not None:
+        generalist_names.append("medical_evidence_search")
+        generalist_bounded.append("medical_evidence_search")
+    if worker_memory is not None:
+        generalist_names.extend(["memory_search", "memory_details"])
+        generalist_bounded.extend(["memory_search", "memory_details"])
+    if skill_provider is not None:
+        generalist_names.extend(_SKILL_TOOL_NAMES)
     research_names = research_base_tools.names()
     research_capabilities: List[str] = []
     research_aliases: List[str] = []
@@ -836,6 +923,45 @@ def _build_leader_runtime(
             agent_name="analyst",
         )
 
+    def build_generalist() -> ReActAgent:
+        worker_tools = ToolRegistry([
+            generalist_base_tools.get(name) for name in generalist_base_tools.names()
+        ])
+        if worker_rag is not None:
+            worker_tools.register(create_rag_search_tool(
+                worker_rag, citation_counter=CitationCounter(),
+            ))
+        if worker_memory is not None:
+            worker_tools.register(worker_memory.as_search_tool(
+                namespace=MEMORY_NAMESPACE, subject_id=subject_id,
+            ))
+            worker_tools.register(worker_memory.as_details_tool(
+                namespace=MEMORY_NAMESPACE, subject_id=subject_id,
+            ))
+        execution = BoundedToolExecution(
+            CONFIG.run_budget.subagent_timeout_seconds,
+            process_safe_tools=generalist_process_safe,
+            bounded_tools=generalist_bounded,
+        )
+        if skill_provider is not None:
+            # The provider's deployment snapshot is immutable; activation and
+            # resource-read counters belong to this Worker's ExecutionContext.
+            worker_tools.register_many(create_skill_tools(skill_provider))
+        return ReActAgent(
+            llm=_build_worker_llm(), tools=worker_tools,
+            tool_execution=SkillToolExecution(execution) if skill_provider is not None else execution,
+            system_prompt=GENERALIST_SYSTEM_PROMPT,
+            output_guard=OUTPUT_GUARD,
+            max_steps=worker_max_steps,
+            max_tool_retries=CONFIG.react_loop.max_tool_retries,
+            loop_same_call_limit=CONFIG.react_loop.loop_same_call_limit,
+            source_failure_hint_threshold=CONFIG.react_loop.source_failure_hint_threshold,
+            compress_at_fraction=CONFIG.react_loop.compress_at_fraction,
+            agent_name="generalist",
+            tool_selector=_tool_selector(),
+            context_providers=[skill_provider] if skill_provider is not None else None,
+        )
+
     workers.register(
         AgentSpec(
             "researcher", "Researches source material using its listed tools.",
@@ -865,6 +991,28 @@ def _build_leader_runtime(
         ),
         build_analyst,
     )
+    generalist_capabilities = ["general", *analyst_capabilities, *research_capabilities]
+    generalist_dependencies = {
+        capability: tools
+        for spec in workers.specs()
+        for capability, tools in spec.capability_tools.items()
+    }
+    if worker_memory is not None:
+        generalist_capabilities.append("memory_recall")
+        generalist_dependencies["memory_recall"] = ["memory_search", "memory_details"]
+    if skill_provider is not None:
+        generalist_capabilities.append("skills")
+        generalist_dependencies["skills"] = list(_SKILL_TOOL_NAMES)
+    workers.register(
+        AgentSpec(
+            "generalist", GENERALIST_DESCRIPTION,
+            capabilities=generalist_capabilities,
+            capability_tools=generalist_dependencies,
+            aliases=["general purpose", "fallback", "通用", "兜底"],
+            tool_names=generalist_names, is_fallback=True,
+        ),
+        build_generalist,
+    )
     orchestrator = MultiAgentOrchestrator(
         workers,
         RunBudget(
@@ -880,9 +1028,7 @@ def _build_leader_runtime(
         ),
         capacity=WORKER_CAPACITY,
     )
-    leader_registry = ToolRegistry(
-        [REGISTRY.get(name) for name in REGISTRY.names() if REGISTRY.get(name)]
-    )
+    leader_registry = _copy_tools(*REGISTRY.names())
     # One counter shared between the Leader's mandatory RAG injection and
     # its medical_evidence_search tool, scoped to this one run -- see
     # CitationCounter's docstring for the [E1]/[E1] collision this avoids.
@@ -893,7 +1039,10 @@ def _build_leader_runtime(
         ))
     if MEMORY_MANAGER:
         leader_registry.register(MEMORY_MANAGER.as_search_tool(
-            namespace=MEMORY_NAMESPACE, subject_id=MEMORY_SUBJECT_ID,
+            namespace=MEMORY_NAMESPACE, subject_id=subject_id,
+        ))
+        leader_registry.register(MEMORY_MANAGER.as_details_tool(
+            namespace=MEMORY_NAMESPACE, subject_id=subject_id,
         ))
     leader_registry.register_many(orchestrator.leader_tools())
     if skill_provider is not None:
@@ -924,14 +1073,14 @@ def _build_leader_runtime(
         context_providers=context_providers or None,
         memory_manager=MEMORY_MANAGER,
         memory_namespace=MEMORY_NAMESPACE,
-        memory_subject_id=MEMORY_SUBJECT_ID,
+        memory_subject_id=subject_id,
     )
     return orchestrator, leader
 
 
 RAG_DOMAIN_HINT = os.getenv(
     "ROUTER_DOMAIN_HINT",
-    "医疗健康：症状分诊、常见疾病、用药与就诊科室建议，证据来自权威医学资料库。",
+    "Healthcare: symptom triage, common conditions, medication and care guidance, supported by authoritative medical sources.",
 )
 
 
@@ -966,9 +1115,24 @@ def _plan_run(task: str) -> RunPlan:
             # never against a rewrite that might have dropped the mention.
             plan = replace(plan, task=plan.original_task)
     try:
-        return resolve_skill_selection(plan, SKILL_REPOSITORY, CONFIG.skills.max_selected)
+        plan = resolve_skill_selection(plan, SKILL_REPOSITORY, CONFIG.skills.max_selected)
     except SkillSelectionError as exc:
         raise HTTPException(422, str(exc)) from exc
+    if MEMORY_MANAGER is not None:
+        # Preserve actual user evidence and use the one Leader completion hook.
+        # A direct answer has neither memory tools nor that hook; a rewrite
+        # can also drop "remember" or change the fact the user asked to save.
+        explicit = ExplicitRequestMemoryExtractor().extract(RunCompletedEvent(
+            run_id="", task=task, answer="", success=True, stop_reason="finished",
+        ))
+        implicit = getattr(getattr(MEMORY_MANAGER, "extractor", None), "explicit_only", True) is False
+        if explicit or implicit:
+            plan = replace(
+                plan, task=task,
+                route=Route.REACT if plan.route is Route.DIRECT else plan.route,
+                reasoning=f"{plan.reasoning} Memory processing preserves the original user wording and access to saved facts.".strip(),
+            )
+    return plan
 
 
 def _routing_payload(plan: RunPlan, *, phase: str = "planned") -> Dict[str, Any]:
@@ -1085,6 +1249,11 @@ def _start_jobs():
     return runner, checkpoints
 
 
+def _request_job_runner():
+    user = current_user.get()
+    return UserJobRunner(JOB_RUNNER, user) if JOB_RUNNER is not None and user else JOB_RUNNER
+
+
 def _register_job_tools(registry: ToolRegistry) -> ToolRegistry:
     """Wrap the configured long-running tools and add the job control tools.
 
@@ -1093,7 +1262,8 @@ def _register_job_tools(registry: ToolRegistry) -> ToolRegistry:
     it gets back differs. See :class:`~agent.jobs.LongRunningTool`.
     """
 
-    if JOB_RUNNER is None:
+    runner = _request_job_runner()
+    if runner is None:
         return registry
     if any(name in CONFIG.jobs.long_running and name in registry for name in _SKILL_TOOL_NAMES):
         raise ValueError("Skill reading tools cannot be configured as long-running jobs.")
@@ -1104,13 +1274,13 @@ def _register_job_tools(registry: ToolRegistry) -> ToolRegistry:
         if item is None:
             continue
         wrapped.append(
-            LongRunningTool(item, JOB_RUNNER)
+            LongRunningTool(item, runner)
             if name in CONFIG.jobs.long_running
             else item
         )
     rebuilt = ToolRegistry(wrapped)
     rebuilt.register_many(create_job_tools(
-        JOB_RUNNER, default_wait_seconds=CONFIG.jobs.await_seconds
+        runner, default_wait_seconds=CONFIG.jobs.await_seconds
     ))
     return rebuilt
 
@@ -1123,6 +1293,9 @@ async def lifespan(_app: FastAPI):
     global JOB_RUNNER, CHECKPOINT_STORE, RAG_EMBEDDINGS, SKILL_REPOSITORY
     manager = None
     try:
+        if CONFIG.auth.enabled:
+            store = await asyncio.to_thread(SQLiteAuthStore, os.getenv("AUTH_DB_PATH", "data/auth.sqlite"))
+            _app.state.auth_service = AuthService(store, session_seconds=CONFIG.auth.session_seconds, max_hashes=CONFIG.auth.max_parallel_hashes)
         await asyncio.to_thread(_start_skills)
         await asyncio.to_thread(_start_rag)
         await asyncio.to_thread(_start_memory)
@@ -1177,6 +1350,9 @@ async def lifespan(_app: FastAPI):
         if isinstance(SESSION_STORE, SQLiteSessionStore):
             await asyncio.to_thread(SESSION_STORE.close)
         SESSION_STORE = InMemorySessionStore()
+        if getattr(_app.state, "auth_service", None) is not None:
+            await asyncio.to_thread(_app.state.auth_service.store.close)
+            _app.state.auth_service = None
 
 
 # ---------------------------------------------------------------------------
@@ -1196,6 +1372,10 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.add_middleware(RequestLoggingMiddleware)
+install_auth(app, CONFIG.auth)
+@app.post("/api/ocr")
+async def parse_uploaded_image(request: Request) -> Dict[str, Any]:
+    return await upload_image(request, ocr_config=CONFIG.ocr)
 
 
 # -- Pydantic models -------------------------------------------------------
@@ -1436,34 +1616,160 @@ async def list_tools():
 
 
 @app.get("/api/memory")
-async def list_memory():
-    """Debug/introspection: every ACTIVE long-term memory record.
-
-    Read-only, no pagination -- meant for inspecting what got persisted
-    while testing (e.g. confirming two contradictory "remember ..."
-    statements both landed as separate records), not as a production API.
-    404s with a clear reason if ENABLE_LONG_TERM_MEMORY isn't set.
-    """
-    if MEMORY_MANAGER is None:
-        raise HTTPException(404, "Long-term memory is not enabled (set ENABLE_LONG_TERM_MEMORY=1).")
+async def list_memory() -> Dict[str, Any]:
+    """Inspect active memory and the derived summary for this local user."""
+    manager = _require_memory()
 
     def _list():
-        records = MEMORY_MANAGER.repository.list_records(
-            namespace=MEMORY_NAMESPACE, subject_id=MEMORY_SUBJECT_ID, status=MemoryStatus.ACTIVE,
+        records = manager.repository.list_records(
+            namespace=MEMORY_NAMESPACE, subject_id=memory_subject(MEMORY_SUBJECT_ID), status=MemoryStatus.ACTIVE,
         )
-        return [
-            {
-                "id": r.id,
-                "content": r.content,
-                "kind": r.kind.value,
-                "created_at": r.created_at.isoformat(),
-                "source_run_id": r.source_run_id,
-            }
-            for r in sorted(records, key=lambda r: r.created_at)
-        ]
+        now = _dt.now(_tz.utc)
+        records = [record for record in records if record.pinned or record.expires_at is None or record.expires_at > now]
+        return {
+            "namespace": MEMORY_NAMESPACE, "subject_id": memory_subject(MEMORY_SUBJECT_ID),
+            "records": [_memory_record_payload(r) for r in sorted(records, key=lambda r: r.created_at)],
+            "summary": manager.memory_summary(namespace=MEMORY_NAMESPACE, subject_id=memory_subject(MEMORY_SUBJECT_ID)),
+        }
 
-    records = await asyncio.to_thread(_list)
-    return {"namespace": MEMORY_NAMESPACE, "subject_id": MEMORY_SUBJECT_ID, "records": records}
+    return await asyncio.to_thread(_list)
+
+
+def _require_memory() -> MemoryManager:
+    if MEMORY_MANAGER is None:
+        raise HTTPException(404, "Long-term memory is not enabled (set ENABLE_LONG_TERM_MEMORY=1).")
+    return MEMORY_MANAGER
+
+
+def _memory_record_payload(record: MemoryRecord) -> Dict[str, Any]:
+    return {
+        "id": record.id, "content": record.content, "kind": record.kind.value,
+        "status": record.status.value, "version": record.version,
+        "created_at": record.created_at.isoformat(), "updated_at": record.updated_at.isoformat(),
+        "source_run_id": record.source_run_id, "source_type": record.source_type,
+        "source_ref": record.source_ref, "fact_key": record.fact_key, "scope": record.scope,
+        "source_quote": record.metadata.get("source_quote", ""),
+        "temporal_scope": record.metadata.get("temporal_scope", "current"),
+        "observed_at": record.observed_at.isoformat(), "evidence_kind": record.evidence_kind.value,
+    }
+
+
+def _memory_candidate_payload(candidate: MemoryCandidate) -> Dict[str, Any]:
+    return {
+        "id": candidate.id, "content": candidate.content, "kind": candidate.kind.value,
+        "source_run_id": candidate.source_run_id, "source_type": candidate.source_type,
+        "source_ref": candidate.source_ref, "fact_key": candidate.fact_key,
+        "scope": candidate.scope, "sensitivity": candidate.sensitivity.value,
+        "source_quote": candidate.metadata.get("source_quote", ""),
+        "temporal_scope": candidate.metadata.get("temporal_scope", "current"),
+        "observed_at": candidate.observed_at.isoformat(), "evidence_kind": candidate.evidence_kind.value,
+    }
+
+
+def _memory_in_scope(candidate: MemoryCandidate) -> bool:
+    return candidate.namespace == MEMORY_NAMESPACE and candidate.subject_id == memory_subject(MEMORY_SUBJECT_ID)
+
+
+def _memory_conflict_payload(manager: MemoryManager, proposal: MemoryProposal) -> Dict[str, Any]:
+    existing = []
+    for record_id in proposal.related_record_ids:
+        record = manager.repository.get(record_id)
+        if record is not None and record.namespace == MEMORY_NAMESPACE and record.subject_id == memory_subject(MEMORY_SUBJECT_ID):
+            existing.append(_memory_record_payload(record))
+    return {
+        "id": proposal.id, "candidate": _memory_candidate_payload(proposal.candidate),
+        "reason": proposal.reason, "existing_records": existing,
+        "related_record_ids": [record["id"] for record in existing],
+        "expected_versions": {record["id"]: proposal.expected_versions.get(record["id"]) for record in existing},
+        "status": proposal.status.value, "created_at": proposal.created_at.isoformat(),
+    }
+
+
+@app.get("/api/memory/conflicts")
+async def list_memory_conflicts() -> Dict[str, Any]:
+    """List durable, unresolved consolidation proposals for this local user."""
+    manager = _require_memory()
+
+    def _list() -> Dict[str, Any]:
+        proposals = manager.conflicts(namespace=MEMORY_NAMESPACE, subject_id=memory_subject(MEMORY_SUBJECT_ID))
+        return {"conflicts": [_memory_conflict_payload(manager, p) for p in proposals if _memory_in_scope(p.candidate)]}
+
+    return await asyncio.to_thread(_list)
+
+
+class MemoryConflictResolution(str, Enum):
+    USE_CANDIDATE = "use_candidate"
+    KEEP_EXISTING = "keep_existing"
+
+
+class MemoryConflictRequest(BaseModel):
+    resolution: MemoryConflictResolution
+    replace_record_ids: Optional[List[str]] = Field(default=None, max_length=50)
+
+
+@app.post("/api/memory/conflicts/{proposal_id}/resolve")
+async def resolve_memory_conflict(proposal_id: str, req: MemoryConflictRequest) -> Dict[str, Any]:
+    """Apply a scoped decision; the manager atomically checks record versions."""
+    manager = _require_memory()
+
+    def _resolve() -> Dict[str, Any]:
+        proposal = manager.repository.get_proposal(proposal_id)
+        if proposal is None or not _memory_in_scope(proposal.candidate):
+            raise HTTPException(404, "Memory conflict not found.")
+        try:
+            options: Dict[str, Any] = {"resolution": req.resolution.value}
+            if req.replace_record_ids is not None:
+                options["replace_record_ids"] = req.replace_record_ids
+            record = manager.resolve_conflict(proposal_id, **options)
+        except MemoryNotFoundError as exc:
+            raise HTTPException(404, "Memory conflict not found.") from exc
+        except (MemoryProtectedError, ValueError) as exc:
+            raise HTTPException(409, "This decision cannot be applied to the current memory. Refresh and review the replacement targets.") from exc
+        return {"proposal_id": proposal_id, "resolution": req.resolution.value,
+                "record": _memory_record_payload(record) if record is not None else None}
+
+    return await asyncio.to_thread(_resolve)
+
+
+@app.get("/api/memory/pending")
+async def list_pending_memory() -> Dict[str, Any]:
+    """List permission requests, which currently last only for this process."""
+    manager = _require_memory()
+    candidates = await asyncio.to_thread(manager.pending_candidates)
+    return {"candidates": [_memory_candidate_payload(c) for c in candidates if _memory_in_scope(c)], "durable": False}
+
+
+async def _decide_pending_memory(candidate_id: str, *, confirm: bool) -> Dict[str, Any]:
+    manager = _require_memory()
+
+    def _decide() -> Dict[str, Any]:
+        candidate = next((c for c in manager.pending_candidates() if c.id == candidate_id and _memory_in_scope(c)), None)
+        if candidate is None:
+            raise HTTPException(404, "Pending memory request not found.")
+        try:
+            if confirm:
+                record = manager.confirm(candidate_id)
+                return {"candidate_id": candidate_id, "confirmed": True,
+                        "record": _memory_record_payload(record) if record is not None else None}
+            if not manager.reject(candidate_id):
+                raise HTTPException(409, "This memory request was already handled. Refresh memory.")
+        except MemoryNotFoundError as exc:
+            raise HTTPException(409, "This memory request was already handled. Refresh memory.") from exc
+        except (MemoryProtectedError, ValueError) as exc:
+            raise HTTPException(409, "This memory request cannot be saved. Refresh memory.") from exc
+        return {"candidate_id": candidate_id, "confirmed": False}
+
+    return await asyncio.to_thread(_decide)
+
+
+@app.post("/api/memory/pending/{candidate_id}/confirm")
+async def confirm_pending_memory(candidate_id: str) -> Dict[str, Any]:
+    return await _decide_pending_memory(candidate_id, confirm=True)
+
+
+@app.post("/api/memory/pending/{candidate_id}/reject")
+async def reject_pending_memory(candidate_id: str) -> Dict[str, Any]:
+    return await _decide_pending_memory(candidate_id, confirm=False)
 
 
 @app.post("/api/run", response_model=RunResponse)
@@ -1484,7 +1790,7 @@ async def run(req: RunRequest):
     if req.conversation_id:
         session_provider = SessionContextProvider(
             SESSION_STORE,
-            req.conversation_id,
+            conversation_key(req.conversation_id),
             llm=_build_fast_llm(),
             recent_window=CONFIG.session.recent_window,
             summarize_beyond=CONFIG.session.summarize_beyond,
@@ -1544,6 +1850,9 @@ def _save_checkpoint(
     task: str, result, conversation_id: Optional[str]
 ) -> str:
     run_id = uuid.uuid4().hex[:12]
+    user = current_user.get()
+    if user is not None:
+        app.state.auth_service.store.own_resource("run", run_id, user.user_id)
     CHECKPOINT_STORE.save(
         RunCheckpoint(
             run_id=run_id,
@@ -1569,7 +1878,7 @@ async def job_status(job_id: str):
 
     if JOB_RUNNER is None:
         raise HTTPException(503, "Long-running jobs are disabled (jobs.enabled).")
-    job = await asyncio.to_thread(JOB_RUNNER.get, job_id)
+    job = await asyncio.to_thread(_request_job_runner().get, job_id)
     if job is None:
         raise HTTPException(404, f"Unknown job_id {job_id!r}.")
     return job.to_dict()
@@ -1581,7 +1890,7 @@ async def cancel_job(job_id: str):
 
     if JOB_RUNNER is None:
         raise HTTPException(503, "Long-running jobs are disabled (jobs.enabled).")
-    job = await asyncio.to_thread(JOB_RUNNER.cancel, job_id)
+    job = await asyncio.to_thread(_request_job_runner().cancel, job_id)
     if job is None:
         raise HTTPException(404, f"Unknown job_id {job_id!r}.")
     return job.to_dict(include_result=False)
@@ -1597,7 +1906,7 @@ async def suspended_run(run_id: str):
     jobs = []
     if JOB_RUNNER is not None:
         for job_id in stored.pending_job_ids:
-            job = await asyncio.to_thread(JOB_RUNNER.get, job_id)
+            job = await asyncio.to_thread(_request_job_runner().get, job_id)
             if job is not None:
                 jobs.append(job.to_dict(include_result=False))
     return {
@@ -1684,7 +1993,7 @@ async def resume_run(run_id: str):
             if stored.conversation_id:
                 provider = SessionContextProvider(
                     SESSION_STORE,
-                    stored.conversation_id,
+                    conversation_key(stored.conversation_id),
                     llm=_build_fast_llm(),
                     recent_window=CONFIG.session.recent_window,
                     summarize_beyond=CONFIG.session.summarize_beyond,
@@ -1715,7 +2024,7 @@ async def conversation_messages(conversation_id: str):
     this returns an empty list rather than 404ing.
     """
 
-    messages = await asyncio.to_thread(SESSION_STORE.load_messages, conversation_id)
+    messages = await asyncio.to_thread(SESSION_STORE.load_messages, conversation_key(conversation_id))
     return {"conversation_id": conversation_id, "messages": messages}
 
 
@@ -1730,12 +2039,12 @@ async def conversation_title(conversation_id: str):
     rather than re-requesting it on every render.
     """
 
-    messages = await asyncio.to_thread(SESSION_STORE.load_messages, conversation_id)
+    messages = await asyncio.to_thread(SESSION_STORE.load_messages, conversation_key(conversation_id))
     if not messages:
         raise HTTPException(404, "Unknown or empty conversation_id.")
 
     first_user = next((str(m.get("content") or "") for m in messages if m.get("role") == "user"), "")
-    fallback = (first_user[:24] + "…") if len(first_user) > 24 else (first_user or "对话")
+    fallback = (first_user[:24] + "…") if len(first_user) > 24 else (first_user or "Conversation")
 
     llm = _build_fast_llm()
     transcript = "\n".join(
@@ -1782,7 +2091,7 @@ async def stream(
     if conversation_id:
         session_provider = SessionContextProvider(
             SESSION_STORE,
-            conversation_id,
+            conversation_key(conversation_id),
             llm=_build_fast_llm(),
             recent_window=CONFIG.session.recent_window,
             summarize_beyond=CONFIG.session.summarize_beyond,

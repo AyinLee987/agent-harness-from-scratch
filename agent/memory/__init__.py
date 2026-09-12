@@ -1,5 +1,11 @@
 """Policy-controlled agent memory public API."""
 
+from .consolidation import (
+    ConservativeMemoryConsolidator,
+    ConsolidationDecision,
+    LLMMemoryConsolidator,
+    MemoryConsolidator,
+)
 from .context import SessionContextProvider
 from .embeddings import (
     EmbeddingProvider,
@@ -12,13 +18,18 @@ from .errors import (
     MemoryNotFoundError,
     MemoryProtectedError,
 )
+from .extraction import LLMMemoryExtractor
 from .index import InMemoryVectorIndex, MemoryVectorIndex, VectorHit
 from .integrity import ContextIntegrityError
 from .manager import MemoryManager
 from .models import (
+    MemoryAction,
     MemoryCandidate,
     MemoryDecision,
+    MemoryEvidenceKind,
     MemoryKind,
+    MemoryProposal,
+    MemoryProposalStatus,
     MemoryRecord,
     MemorySearchResult,
     MemoryStatus,
@@ -42,6 +53,8 @@ from .repository import (
 from .session import InMemorySessionStore, SessionMemoryStore, SQLiteSessionStore
 
 __all__ = [
+    "ConservativeMemoryConsolidator",
+    "ConsolidationDecision",
     "ContextIntegrityError",
     "DefaultMemoryPolicy",
     "EmbeddingProvider",
@@ -50,15 +63,22 @@ __all__ = [
     "InMemorySessionStore",
     "InMemoryVectorIndex",
     "LLMEmbeddingProvider",
+    "LLMMemoryConsolidator",
+    "LLMMemoryExtractor",
+    "MemoryAction",
     "MemoryCandidate",
     "MemoryConfigurationError",
+    "MemoryConsolidator",
     "MemoryDecision",
     "MemoryError",
+    "MemoryEvidenceKind",
     "MemoryExtractor",
     "MemoryKind",
     "MemoryManager",
     "MemoryNotFoundError",
     "MemoryPolicy",
+    "MemoryProposal",
+    "MemoryProposalStatus",
     "MemoryProtectedError",
     "MemoryRecord",
     "MemoryRepository",

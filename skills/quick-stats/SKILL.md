@@ -1,34 +1,34 @@
 ---
 name: quick-stats
-description: 统计一组整数的个数、总和、最小值、最大值和平均值，也用于测试 Skill 激活及 Python 脚本资源读取。
+description: Compute the count, sum, minimum, maximum, and mean of a set of integers; also test Skill activation and reading a Python script resource.
 ---
 
-# 简单数字统计
+# Simple number statistics
 
-1. 提取用户提供的整数；只有用户要求使用示例数据时，才使用 `10 20 30`。没有数字时请用户补充。支持 1–100 个整数，每个数的绝对值不超过 1,000,000,000。
-2. 使用 `read_skill_resource` 读取本包的脚本：
+1. Extract the integers supplied by the user. Use `10 20 30` only if the user asks for example data. If no numbers are provided, ask for them. Support 1–100 integers, each with an absolute value no greater than 1,000,000,000.
+2. Use `read_skill_resource` to read this package's script:
 
    ```json
    {"skill_name":"quick-stats","path":"scripts/summarize.py","offset":0,"max_chars":4000}
    ```
 
-3. 按脚本中的规则给出 `count`、`sum`、`min`、`max`、`mean`，平均值保留最多 6 位小数。资源读取失败时说明错误，不声称已读取脚本。
-4. 当前项目的 Skill 工具只读取源码，不执行 Python。回答注明“根据脚本逻辑推导，未执行脚本”；不要把读到源码说成已经运行成功。
+3. Follow the script's rules to report `count`, `sum`, `min`, `max`, and `mean`, with at most 6 decimal places for the mean. If reading the resource fails, explain the error and do not claim to have read the script.
+4. This project's Skill tools only read source code; they do not execute Python. State in the answer: "Derived from the script's logic; the script was not executed." Do not describe reading source code as a successful execution.
 
-## 手动验证脚本
+## Manually verify the script
 
-在项目根目录运行：
+Run from the project root:
 
 ```powershell
 python skills/quick-stats/scripts/summarize.py 10 20 30
 ```
 
-预期输出：
+Expected output:
 
 ```json
 {"count": 3, "sum": 60, "min": 10, "max": 30, "mean": 20.0}
 ```
 
-脚本只使用 Python 标准库，将结果写到标准输出，不读写文件、不访问网络。非法输入返回非零退出码。
+The script uses only the Python standard library and writes results to standard output. It does not read or write files or access the network. Invalid input returns a nonzero exit code.
 
-聊天测试示例：`$quick-stats 请读取附带脚本，统计 -5、0、5，并说明是否实际执行了脚本。`
+Chat test example: `$quick-stats Read the included script, calculate statistics for -5, 0, and 5, and state whether you actually executed the script.`

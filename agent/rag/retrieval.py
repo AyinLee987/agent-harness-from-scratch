@@ -6,7 +6,7 @@ import math
 import re
 import threading
 from collections import Counter, defaultdict
-from typing import Dict, Iterable, List, Mapping, Optional, Protocol, Sequence, Tuple
+from typing import Callable, Dict, Iterable, List, Mapping, Optional, Protocol, Sequence, Tuple
 
 from agent.memory.embeddings import EmbeddingProvider
 from agent.state.store import BaseVectorStore, NumPyVectorStore
@@ -14,6 +14,7 @@ from ..execution_control import check_execution_control, execution_lock
 
 from .models import Chunk, Document, DocumentStatus, MedicalQuery, RetrievalFilters, RetrievalHit
 from .repository import RAGRepository
+from .limits import conservative_tokens, validate_token_limit
 
 
 def tokenize(text: str) -> List[str]:
@@ -32,13 +33,20 @@ class Retriever(Protocol):
 
 
 def document_matches(document: Document, chunk: Chunk, filters: RetrievalFilters) -> bool:
+    populations = set(chunk.population)
+    if chunk.metadata.get("source_format") == "plain_text" and chunk.metadata.get("core_spans_version") == 1:
+        # These are mention-based retrieval tags, not clinical eligibility.
+        # A population named just across a cut must not hide the matching core.
+        context_populations = chunk.metadata.get("context_populations", [])
+        if isinstance(context_populations, list):
+            populations.update(value for value in context_populations if isinstance(value, str))
     return (
         document.status == DocumentStatus.ACTIVE
         and (not filters.jurisdiction or document.jurisdiction == filters.jurisdiction)
         and (not filters.language or document.language == filters.language)
         and (not filters.document_types or document.document_type in filters.document_types)
         and (not filters.publishers or document.publisher in filters.publishers)
-        and (not filters.populations or bool(set(filters.populations) & set(chunk.population)))
+        and (not filters.populations or bool(set(filters.populations) & populations))
     )
 
 
@@ -69,7 +77,12 @@ class BM25Retriever:
             old = self._tokens.get(chunk.id)
             if old:
                 self._df.subtract(old.keys())
-            counts = Counter(tokenize(chunk.contextual_text))
+            # Table vectors use a compact description, but exact values must
+            # remain searchable through the lexical channel.
+            text = chunk.contextual_text
+            if chunk.metadata.get("table_id"):
+                text += "\n" + chunk.text
+            counts = Counter(tokenize(text))
             self._tokens[chunk.id] = counts
             self._lengths[chunk.id] = sum(counts.values())
             self._df.update(counts.keys())
@@ -119,7 +132,13 @@ class DenseRetriever:
         repository: RAGRepository,
         embeddings: EmbeddingProvider,
         vector_store: Optional[BaseVectorStore] = None,
+        *,
+        max_input_tokens: int = 8192,
+        count_tokens: Callable[[str], int] = conservative_tokens,
     ) -> None:
+        validate_token_limit(max_input_tokens)
+        self.max_input_tokens = max_input_tokens
+        self.count_tokens = count_tokens
         self.repository = repository
         self.embeddings = embeddings
         self._store = vector_store if vector_store is not None else NumPyVectorStore()
@@ -137,7 +156,10 @@ class DenseRetriever:
     def _index(self, chunks: Sequence[Chunk]) -> None:
         if not chunks:
             return
-        vectors = self.embeddings.embed_documents([chunk.contextual_text for chunk in chunks])
+        texts = [chunk.contextual_text for chunk in chunks]
+        for text in texts:
+            self._validate_input(text)
+        vectors = self.embeddings.embed_documents(texts)
         if len(vectors) != len(chunks):
             raise ValueError("Embedding provider returned the wrong number of vectors.")
         with self._lock:
@@ -149,7 +171,9 @@ class DenseRetriever:
 
     def search(self, query: MedicalQuery, limit: int = 20) -> List[RetrievalHit]:
         check_execution_control()
-        vector = self.embeddings.embed_query(" ".join(query.semantic_queries) or query.normalized)
+        text = " ".join(query.semantic_queries) or query.normalized
+        self._validate_input(text)
+        vector = self.embeddings.embed_query(text)
         check_execution_control()
         with execution_lock(self._lock):
             total = len(self._store)
@@ -173,6 +197,10 @@ class DenseRetriever:
         # `hits` is already sorted by score descending; filtering preserves
         # that order, so no re-sort is needed.
         return [RetrievalHit(item, score, rank + 1, self.name) for rank, (item, score) in enumerate(scored[:limit])]
+
+    def _validate_input(self, text: str) -> None:
+        if self.count_tokens(text) > self.max_input_tokens:
+            raise ValueError("RAG embedding input exceeds max_input_tokens including contextual prefixes; no oversized input was sent.")
 
 
 def cosine_similarity(left: Sequence[float], right: Sequence[float]) -> float:

@@ -6,14 +6,14 @@ from .decomposition import LLMQueryDecomposer, QueryDecomposer, QueryDecompositi
 from .embedding_cache import CachedEmbeddingProvider
 from .ingestion import DocumentIndexer, RAGIngestionService
 from .models import (
-    Chunk, Citation, Document, DocumentStatus, Evidence, EvidenceBundle, EvidenceConflict,
+    Chunk, Citation, Document, DocumentStatus, Evidence, EvidenceBundle, EvidenceConflict, EvidenceContext,
     EvidenceStatus, IngestionResult, MedicalQuery, RetrievalFilters, RetrievalHit,
 )
-from .pipeline import CitationCounter, RAGConfig, RAGPipeline, format_evidence_context
+from .pipeline import CitationCounter, RAGConfig, RAGPipeline, assemble_evidence_context, format_evidence_context
 from .parsing import (
     AssetStore, ContentBlock, DocumentParser, HTTPDocumentParser, InMemoryAssetStore,
-    InMemoryDocumentParser, LocalAssetStore, LocalTextParser, ParsedDocument,
-    ParseLimits, ParserRegistry, PypdfParser, SourceAsset, SourceRegion,
+    InMemoryDocumentParser, LocalAssetStore, LocalTextParser, PaddleOCRParser, PaddleOCRPendingJob,
+    ParsedDocument, ParseLimits, ParserRegistry, PypdfParser, SourceAsset, SourceRegion,
 )
 from .query import MedicalQueryPlanner
 from .repository import InMemoryRAGRepository, RAGRepository, SQLiteRAGRepository, content_checksum
@@ -23,16 +23,16 @@ from .retrieval import BM25Retriever, DenseRetriever, Retriever, reciprocal_rank
 __all__ = [
     "AssetStore", "ContentBlock", "DocumentParser", "HTTPDocumentParser",
     "InMemoryAssetStore", "InMemoryDocumentParser", "LocalAssetStore", "LocalTextParser",
-    "ParsedDocument", "ParseLimits", "ParserRegistry", "PypdfParser", "SourceAsset", "SourceRegion",
+    "PaddleOCRParser", "PaddleOCRPendingJob", "ParsedDocument", "ParseLimits", "ParserRegistry", "PypdfParser", "SourceAsset", "SourceRegion",
     "BM25Retriever", "CachedEmbeddingProvider", "CallableReranker", "Chunk", "ChunkValidation", "Citation",
     "CitationCounter",
     "DenseRetriever", "Document", "DocumentIndexer", "DocumentStatus", "Evidence",
-    "EvidenceBundle", "EvidenceConflict", "EvidenceStatus", "HeuristicReranker",
+    "EvidenceBundle", "EvidenceConflict", "EvidenceContext", "EvidenceStatus", "HeuristicReranker",
     "InMemoryRAGRepository", "IngestionResult", "LLMQueryDecomposer", "LLMReranker",
     "MedicalParentChildChunker", "MedicalQuery", "MedicalQueryPlanner", "QueryDecomposer",
     "QueryDecomposition", "RAGConfig", "RAGContextProvider",
     "RAGIngestionService", "RAGPipeline", "RAGRepository", "Reranker", "Retriever",
-    "RetrievalFilters", "RetrievalHit", "SQLiteRAGRepository", "approximate_tokens",
+    "RetrievalFilters", "RetrievalHit", "SQLiteRAGRepository", "approximate_tokens", "assemble_evidence_context",
     "content_checksum", "create_rag_search_tool", "format_evidence_context",
     "normalize_document_text", "reciprocal_rank_fusion", "tokenize",
 ]

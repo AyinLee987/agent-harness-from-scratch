@@ -6,6 +6,7 @@ from .base import DocumentParser, InMemoryDocumentParser, ParserRegistry
 from .assets import AssetStore, InMemoryAssetStore, LocalAssetStore
 from .local import LocalTextParser, PypdfParser
 from .models import ContentBlock, ParsedDocument, ParseLimits, SourceAsset, SourceRegion
+from .paddle import PaddleOCRParser, PaddleOCRPendingJob
 from .remote import HTTPDocumentParser
 
 __all__ = [
@@ -17,6 +18,8 @@ __all__ = [
     "InMemoryAssetStore",
     "LocalAssetStore",
     "LocalTextParser",
+    "PaddleOCRParser",
+    "PaddleOCRPendingJob",
     "ParsedDocument",
     "ParseLimits",
     "ParserRegistry",

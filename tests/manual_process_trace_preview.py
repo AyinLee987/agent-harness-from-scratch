@@ -24,11 +24,11 @@ def _row(index: int) -> Dict[str, Any]:
         "chunk_id": "preview-child-" + str(index) + "-" + "x" * 48,
         "document_id": "preview-whole-document-" + str(index) + "-" + "d" * 48,
         "parent_chunk_id": "preview-parent-section-" + str(index) + "-" + "p" * 40,
-        "title": "离线测试文档 " + str(index + 1),
-        "section_path": ["测试章节", "模拟证据展示"],
-        "publisher": "人工测试夹具 · 不是医疗资料",
+        "title": "Offline test document " + str(index + 1),
+        "section_path": ["Test section", "Sample evidence display"],
+        "publisher": "Manual test fixture · Not medical information",
         "source_url": "https://example.test/offline-fixture/" + str(index),
-        "text": ("【离线测试数据】这一段只用于检查 chunk 正文、换行、长内容和父文档 ID 的展示，不可作为医疗建议。\n" * (24 if index == 2 else 2))
+        "text": ("[OFFLINE TEST DATA] This passage only checks the display of chunk text, line breaks, long content, and parent document IDs. It is not medical advice.\n" * (24 if index == 2 else 2))
         + '<script>window.__traceFixtureExecuted = true</script>\n<img src=x onerror="window.__traceFixtureExecuted = true">',
         "bm25_score": 12.3 - index, "dense_score": 0.91 - index * 0.1,
         "rrf_score": 0.03 - index * 0.001, "rerank_score": 6.5 + index,
@@ -41,8 +41,8 @@ def _frames(task: str, conversation_id: str) -> List[Tuple[str, Dict[str, Any]]]
     empty = "empty" in task.lower()
     routing = {
         "route": "direct" if direct else "retrieval", "original_task": task,
-        "normalized_task": "【离线测试归一化】" + task, "rewritten": True,
-        "needs_retrieval": not direct, "reasoning": "浏览器 QA 固定分类结果，未调用模型。",
+        "normalized_task": "[OFFLINE TEST NORMALIZATION] " + task, "rewritten": True,
+        "needs_retrieval": not direct, "reasoning": "Fixed classification for browser QA. No model was called.",
         "skill_names": [], "router_enabled": True, "phase": "planned",
         "classified_route": "direct" if direct else "retrieval", "routing_source": "model",
         "execution_route": "direct" if direct else "react",
@@ -55,7 +55,7 @@ def _frames(task: str, conversation_id: str) -> List[Tuple[str, Dict[str, Any]]]
         "candidate_count": len(candidates), "evidence_count": len(evidence),
         "candidates": candidates, "evidence": evidence,
         "degraded_components": ["dense"] if empty else [],
-        "missing_information": ["离线测试：没有匹配证据。"] if empty else [],
+        "missing_information": ["Offline test: no matching evidence."] if empty else [],
         "payload_truncated": not empty, "candidates_truncated": False,
     }
     frames = [
@@ -67,7 +67,7 @@ def _frames(task: str, conversation_id: str) -> List[Tuple[str, Dict[str, Any]]]
         frames.append(("rag_result", trace))
     frames.extend([
         ("think_start", {"step": 0}),
-        ("answer", {"text": "【离线浏览器测试】流程展示已完成。以上分类、文档和 chunk 均为固定测试数据，未调用模型，不是医疗答案。"}),
+        ("answer", {"text": "[OFFLINE BROWSER TEST] The trace display is complete. All classifications, documents, and chunks above are fixed test data. No model was called. This is not a medical answer."}),
         ("done", {"success": True, "stop_reason": "finished", "steps": 1, "tokens": 0,
                   "root_run_id": "preview-run", "subagents": [], "rag_trace_truncated": False,
                   "conversation_id": conversation_id}),
@@ -81,14 +81,14 @@ class _Handler(BaseHTTPRequestHandler):
         if request.path in {"/", "/playground", "/playground.html"}:
             self._respond("text/html; charset=utf-8", _PLAYGROUND.read_bytes())
         elif request.path == "/api/health":
-            self._json({"status": "ok", "model": "离线测试夹具（无模型）", "tools": 1})
+            self._json({"status": "ok", "model": "Offline test fixture (no model)", "tools": 1})
         elif request.path == "/api/stream":
             params = parse_qs(request.query)
             frames = _frames(params.get("task", [""])[0], params.get("conversation_id", [""])[0])
             payload = "".join("event: " + name + "\ndata: " + json.dumps(data, ensure_ascii=False) + "\n\n" for name, data in frames)
             self._respond("text/event-stream; charset=utf-8", payload.encode("utf-8"))
         elif request.path.startswith("/api/conversations/"):
-            self._json({"title": "离线流程展示测试"} if request.path.endswith("/title") else {"messages": []})
+            self._json({"title": "Offline trace display test"} if request.path.endswith("/title") else {"messages": []})
         else:
             self.send_error(404)
 

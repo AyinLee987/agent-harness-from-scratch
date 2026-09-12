@@ -186,10 +186,10 @@ def test_generated_source_is_never_presented_as_direct_original_text(method):
     item.chunk.page_start, item.chunk.page_end = 1, 3
     item.chunk.metadata["parsing"] = {"asset_id": "source", "extraction_methods": [method]}
     context = format_evidence_context(_bundle([item]))
-    assert f"解析方式: {method}" in context
-    assert "原件页码: 1-3" in context
-    assert "并非直接原文" in context
-    assert context.index("并非直接原文") < context.index(item.chunk.text)
+    assert f"Extraction methods: {method}" in context
+    assert "Original pages: 1-3" in context
+    assert "not direct source text" in context
+    assert context.index("not direct source text") < context.index(item.chunk.text)
 
 
 def test_native_extraction_has_source_label_without_generated_warning():
@@ -197,16 +197,16 @@ def test_native_extraction_has_source_label_without_generated_warning():
     item.chunk.page_start, item.chunk.page_end = 2, 2
     item.chunk.metadata["parsing"] = {"asset_id": "source", "extraction_methods": ["native_text"]}
     context = format_evidence_context(_bundle([item]))
-    assert "解析方式: native_text" in context
-    assert "原件页码: 2" in context
-    assert "并非直接原文" not in context
+    assert "Extraction methods: native_text" in context
+    assert "Original pages: 2" in context
+    assert "not direct source text" not in context
 
 
 def test_legacy_text_evidence_context_does_not_gain_parsing_labels():
     context = format_evidence_context(_bundle([_evidence(1)]))
-    assert "解析方式:" not in context
-    assert "原件页码:" not in context
-    assert "并非直接原文" not in context
+    assert "Extraction methods:" not in context
+    assert "Original pages:" not in context
+    assert "not direct source text" not in context
 
 
 def test_observer_is_not_called_outside_scope_and_does_not_serialize(monkeypatch):

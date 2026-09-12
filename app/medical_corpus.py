@@ -519,8 +519,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     embeddings = None
     try:
         embeddings = build_rag_embeddings()
-        dense = DenseRetriever(repository, embeddings)
-        ingestion = RAGIngestionService(repository, MedicalParentChildChunker(), [dense])
+        dense = DenseRetriever(repository, embeddings, max_input_tokens=int(os.getenv("RAG_EMBEDDING_MAX_INPUT_TOKENS", "8192")))
+        ingestion = RAGIngestionService(repository, MedicalParentChildChunker(
+            max_context_tokens=dense.max_input_tokens, count_context_tokens=dense.count_tokens,
+        ), [dense])
         return ingest_prepared(output, manifest, ingestion, embeddings)
     finally:
         if embeddings is not None:

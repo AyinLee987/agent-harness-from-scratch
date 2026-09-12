@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+import json
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Mapping, Optional
+from typing import Dict, Mapping, Optional
 
 from agent.rag.parsing.models import ParseLimits
+from .config import DEFAULT_CONFIG_PATH, OCRConfig, load_agent_config
 
 
 @dataclass(frozen=True)
@@ -17,10 +19,16 @@ class RemoteParserConfig:
     api_key: str = field(default="", repr=False)
     endpoint: str = "/parse"
     model: str = ""
+    options: Dict[str, bool] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        if self.provider not in {"disabled", "http_json"}:
-            raise ValueError("Parser provider must be disabled or http_json.")
+        if self.provider not in {"disabled", "http_json", "paddleocr"}:
+            raise ValueError("Parser provider must be disabled, http_json, or paddleocr.")
+        if not isinstance(self.options, dict) or any(
+            key not in {"useDocOrientationClassify", "useDocUnwarping", "useTextlineOrientation", "useChartRecognition"}
+            or type(value) is not bool for key, value in self.options.items()
+        ):
+            raise ValueError("Parser options must contain supported boolean image-processing settings.")
 
 
 @dataclass(frozen=True)
@@ -31,13 +39,20 @@ class ParsingConfig:
     limits: ParseLimits = field(default_factory=ParseLimits)
     image: RemoteParserConfig = field(default_factory=RemoteParserConfig)
     audio: RemoteParserConfig = field(default_factory=RemoteParserConfig)
+    ocr: OCRConfig = field(default_factory=OCRConfig)
+
+    @property
+    def image_limits(self) -> ParseLimits:
+        return replace(self.limits, timeout_seconds=self.ocr.timeout_seconds)
 
     def __post_init__(self) -> None:
         if self.pdf_parser not in {"pypdf", "disabled"}:
             raise ValueError("RAG_PDF_PARSER must be pypdf or disabled.")
+        if self.audio.provider == "paddleocr":
+            raise ValueError("PaddleOCR is an image parser, not an audio parser.")
 
     @classmethod
-    def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "ParsingConfig":
+    def from_env(cls, env: Optional[Mapping[str, str]] = None, *, ocr_config: Optional[OCRConfig] = None) -> "ParsingConfig":
         values = os.environ if env is None else env
 
         def service(family: str) -> RemoteParserConfig:
@@ -48,6 +63,7 @@ class ParsingConfig:
                 api_key=values.get(prefix + "API_KEY", "").strip(),
                 endpoint=values.get(prefix + "ENDPOINT", "/parse").strip(),
                 model=values.get(prefix + "MODEL", "").strip(),
+                options=json.loads(values.get(prefix + "OPTIONS", "{}") or "{}"),
             )
 
         remote = values.get("RAG_ALLOW_REMOTE_PARSING", "0").strip().lower()
@@ -67,4 +83,7 @@ class ParsingConfig:
             ),
             image=service("IMAGE"),
             audio=service("AUDIO"),
+            ocr=ocr_config if ocr_config is not None else load_agent_config(
+                Path(values.get("AGENT_CONFIG_PATH") or DEFAULT_CONFIG_PATH)
+            ).ocr,
         )

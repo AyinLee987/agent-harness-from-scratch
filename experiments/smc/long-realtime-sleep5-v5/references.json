@@ -1,0 +1,124 @@
+[
+  {
+    "reference_id": "reference-mobile_data-1",
+    "family": "mobile_data",
+    "action_templates": [
+      {
+        "name": "lookup_customer",
+        "arguments": {
+          "customer_name": {
+            "slot": "$0",
+            "type": "str"
+          }
+        }
+      },
+      {
+        "name": "list_lines",
+        "arguments": {
+          "customer_id": {
+            "slot": "$1",
+            "type": "str"
+          }
+        }
+      },
+      {
+        "name": "get_line",
+        "arguments": {
+          "line_id": {
+            "slot": "$2",
+            "type": "str"
+          }
+        }
+      },
+      {
+        "name": "inspect_device",
+        "arguments": {
+          "device_id": {
+            "slot": "$3",
+            "type": "str"
+          }
+        }
+      },
+      {
+        "name": "set_mobile_data",
+        "arguments": {
+          "device_id": {
+            "slot": "$3",
+            "type": "str"
+          },
+          "enabled": true
+        }
+      },
+      {
+        "name": "check_service",
+        "arguments": {
+          "line_id": {
+            "slot": "$2",
+            "type": "str"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "reference_id": "reference-mobile_data-2",
+    "family": "mobile_data",
+    "action_templates": [
+      {
+        "name": "lookup_customer",
+        "arguments": {
+          "customer_name": {
+            "slot": "$0",
+            "type": "str"
+          }
+        }
+      },
+      {
+        "name": "list_lines",
+        "arguments": {
+          "customer_id": {
+            "slot": "$1",
+            "type": "str"
+          }
+        }
+      },
+      {
+        "name": "get_line",
+        "arguments": {
+          "line_id": {
+            "slot": "$2",
+            "type": "str"
+          }
+        }
+      },
+      {
+        "name": "inspect_device",
+        "arguments": {
+          "device_id": {
+            "slot": "$3",
+            "type": "str"
+          }
+        }
+      },
+      {
+        "name": "set_mobile_data",
+        "arguments": {
+          "device_id": {
+            "slot": "$3",
+            "type": "str"
+          },
+          "enabled": true
+        }
+      },
+      {
+        "name": "check_service",
+        "arguments": {
+          "line_id": {
+            "slot": "$2",
+            "type": "str"
+          }
+        }
+      }
+    ]
+  }
+]

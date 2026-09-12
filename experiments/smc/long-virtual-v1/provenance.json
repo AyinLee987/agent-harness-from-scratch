@@ -1,0 +1,6 @@
+{
+  "created_utc": "2026-09-08T07:08:44.810405+00:00",
+  "git_head": "3f683c514cbeb491f5c71135284f6b491a5d3d1a",
+  "git_status": " M BUGS.md\n?? examples/smc_long_experiment.py\n?? examples/smc_long_tasks.py\n?? examples/smc_virtual.py\n?? experiments/smc/long-virtual-v1/\n?? tests/test_smc_long_experiment.py\n?? tests/test_smc_long_tasks.py\n?? tests/test_smc_virtual.py\n",
+  "reference_directory": "C:\\Users\\Li Zhuoyang\\Desktop\\agent\\agent-harness-from-scratch\\experiments\\smc\\deepseek-v4-flash-v2"
+}

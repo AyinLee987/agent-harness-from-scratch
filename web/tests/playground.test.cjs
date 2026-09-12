@@ -13,6 +13,120 @@ const source = process.env.PLAYGROUND_SCRIPT_PATH
   ? readFileSync(process.env.PLAYGROUND_SCRIPT_PATH, 'utf8')
   : inlineScripts.at(-1)[1];
 
+test('image OCR uploads raw bytes and requires preview acceptance before changing the draft', async () => {
+  const calls = [];
+  const extracted = '| Task | Days |\n| --- | --- |\n| <script>alert(1)</script> | 2.5 |';
+  const harness = createHarness(async (url, options) => {
+    calls.push({ url, options });
+    return { ok: true, json: async () => ({ text: extracted, warnings: ['Verify numbers.'] }) };
+  });
+  const draft = harness.document.getElementById('task');
+  draft.value = 'Summarize the table.';
+  const input = { files: [{ type: 'image/png', size: 42 }], value: 'local-image' };
+  await harness.context.uploadImage(input);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].url, /\/api\/ocr$/);
+  assert.equal(calls[0].options.body, input.files[0]);
+  assert.equal(calls[0].options.headers['Content-Type'], 'image/png');
+  assert.equal(draft.value, 'Summarize the table.');
+  const preview = harness.document.getElementById('ocr-text');
+  assert.equal(preview.value, extracted);
+  assert.equal(preview.innerHTML, '');
+  assert.equal(harness.document.getElementById('ocr-preview').hidden, false);
+  preview.value = '| Corrected | 2.5 |';
+  harness.context.useImageText();
+  assert.match(draft.value, /Corrected/);
+  assert.match(draft.value, /unverified source material/);
+  assert.equal(calls.length, 1);
+  assert.equal(harness.events.length, 0);
+  assert.equal(input.value, '');
+  assert.equal(harness.evaluate('ocrBusy'), false);
+});
+
+test('account switch discards late private JSON and clears visible user data', async () => {
+  const late = deferred();
+  const harness = createHarness(async () => ({ ok: true, status: 200, json: () => late.promise }));
+  harness.evaluate("authEnabled = true; authUser = {user_id: 'alice', username: 'alice'}");
+  harness.document.getElementById('task').value = 'Alice private draft';
+  harness.document.getElementById('ocr-text').value = 'Alice private OCR';
+  const response = await harness.context.apiFetch('/api/memory');
+  const reading = response.json();
+  harness.context.showLogin('Account changed');
+  late.resolve({ records: ['Alice private memory'] });
+  await assert.rejects(reading, /Account changed/);
+  assert.equal(harness.document.getElementById('task').value, '');
+  assert.equal(harness.document.getElementById('ocr-text').value, '');
+  assert.equal(harness.evaluate('conversations.length'), 0);
+  assert.equal(harness.document.getElementById('auth-panel').hidden, false);
+});
+
+test('authenticated requests bind the expected account without exposing the session cookie to JavaScript', async () => {
+  const calls = [];
+  const harness = createHarness(async (url, options) => {
+    calls.push(options);
+    return { ok: true, status: 200, json: async () => ({}) };
+  });
+  harness.evaluate("authEnabled = true; authUser = {user_id: 'alice', username: 'alice'}");
+  await harness.context.apiFetch('/api/stream?task=test');
+  assert.equal(calls[0].headers['X-Account-ID'], 'alice');
+  assert.equal(calls[0].headers['X-Requested-With'], 'AgentPlayground');
+  assert.equal(calls[0].credentials, 'same-origin');
+  assert.equal(calls[0].headers.Authorization, undefined);
+});
+
+test('conversation metadata storage is scoped to each signed-in user', () => {
+  const harness = createHarness();
+  harness.evaluate("CONV_STORAGE_KEY = 'playground.conversations.alice'");
+  harness.context.saveConversations();
+  harness.evaluate("CONV_STORAGE_KEY = 'playground.conversations.bob'");
+  assert.equal(harness.context.loadConversations().length, 0);
+  harness.evaluate("CONV_STORAGE_KEY = 'playground.conversations.alice'");
+  assert.equal(harness.context.loadConversations().length, 1);
+});
+
+test('OCR timeouts retain the job ID and do not change or send the draft', async () => {
+  const harness = createHarness(async () => ({ ok: false, json: async () => ({ detail: { message: 'Still pending.', job_id: 'job-123' } }) }));
+  harness.document.getElementById('task').value = 'Existing draft';
+  await harness.context.uploadImage({ files: [{ type: 'image/jpeg', size: 42 }], value: '' });
+  assert.match(harness.document.getElementById('ocr-status').textContent, /job-123/);
+  assert.equal(harness.document.getElementById('task').value, 'Existing draft');
+  assert.equal(harness.document.getElementById('ocr-preview').hidden, true);
+  assert.equal(harness.document.getElementById('btn-image').disabled, false);
+  assert.equal(harness.evaluate('ocrBusy'), false);
+});
+
+test('OCR can finish beyond the former four-minute browser cutoff', async () => {
+  const pending = deferred();
+  const timers = [];
+  const harness = createHarness(async (url, options) => {
+    options.signal?.addEventListener('abort', () => pending.reject(new Error('Client cutoff')));
+    return pending.promise;
+  });
+  harness.context.setTimeout = (callback, delay) => {
+    timers.push({ callback, delay });
+    return 1;
+  };
+  const operation = harness.context.uploadImage({ files: [{ type: 'image/png', size: 42 }], value: '' });
+  for (const timer of timers) if (timer.delay <= 300000) timer.callback();
+  pending.resolve({ ok: true, json: async () => ({ text: 'Late OCR result', warnings: [] }) });
+  await operation;
+  assert.equal(harness.document.getElementById('ocr-text').value, 'Late OCR result');
+  assert.equal(harness.document.getElementById('ocr-preview').hidden, false);
+});
+
+test('invalid images and oversized OCR draft additions are rejected without truncation', async () => {
+  const harness = createHarness();
+  for (const file of [{ type: 'application/pdf', size: 42 }, { type: 'image/png', size: 21 * 1024 * 1024 }, { type: 'image/png', size: 0 }]) {
+    await harness.context.uploadImage({ files: [file], value: '' });
+  }
+  harness.document.getElementById('task').value = 'Keep this';
+  harness.document.getElementById('ocr-text').value = 'a'.repeat(32001);
+  harness.context.useImageText();
+  assert.equal(harness.document.getElementById('task').value, 'Keep this');
+  assert.equal(harness.document.getElementById('ocr-text').value.length, 32001);
+  assert.match(harness.document.getElementById('ocr-status').textContent, /too much text/);
+});
+
 function escapeHTML(value) {
   return String(value).replace(/[&<>"']/g, char => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -170,6 +284,137 @@ function jsonResponse(value) {
   return { ok: true, status: 200, json: async () => value };
 }
 
+test('memory review renders saved facts, conflict evidence and permission requests as literal text', async () => {
+  const malicious = '<img src=x onerror="alert(1)"><script>alert(2)</script>';
+  const requests = [];
+  const harness = createHarness(async url => {
+    requests.push(url);
+    if (url.endsWith('/conflicts')) return jsonResponse({ conflicts: [{ id: 'conflict-1', candidate: { content: malicious, source_ref: malicious }, existing_records: [{ content: 'Earlier preference', source_type: 'user_message' }], reason: malicious }] });
+    if (url.endsWith('/pending')) return jsonResponse({ candidates: [{ id: 'pending-1', content: malicious }], durable: false });
+    return jsonResponse({ records: [{ content: malicious }], summary: malicious });
+  });
+  harness.evaluate('memoryOpen = true');
+  await harness.context.refreshMemory();
+  assert.equal(requests.length, 3);
+  const body = harness.document.getElementById('memory-body');
+  assert.equal(body.querySelectorAll('img,script,iframe,a').length, 0);
+  assert.match(body.textContent, /Earlier preference/);
+  assert.match(body.textContent, /Keep existing/);
+  assert.match(body.textContent, /Use proposed memory/);
+  assert.match(body.textContent, /lost when the service restarts/);
+  assert.match(body.textContent, /Allow saving/);
+  assert.ok(body.textContent.includes(malicious));
+  assert.equal(harness.document.getElementById('memory-status').textContent, 'Memory is up to date.');
+});
+
+test('a memory decision posts the selected resolution once and refreshes authoritative state', async () => {
+  const submitted = deferred();
+  const calls = [];
+  const harness = createHarness(async (url, options = {}) => {
+    calls.push({ url, options });
+    if (options.method === 'POST') return submitted.promise;
+    return jsonResponse(url.endsWith('/conflicts') ? { conflicts: [] } : url.endsWith('/pending') ? { candidates: [] } : { records: [{ content: 'New preference' }] });
+  });
+  harness.evaluate('memoryOpen = true');
+  harness.context.renderMemory({ records: [] }, { conflicts: [{ id: 'proposal', candidate: { content: 'New preference' }, existing_records: [{ content: 'Old preference' }] }] }, { candidates: [] });
+  const first = harness.context.decideMemory('/conflicts/proposal/resolve', { resolution: 'use_candidate' });
+  await harness.context.decideMemory('/conflicts/proposal/resolve', { resolution: 'keep_existing' });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(JSON.parse(calls[0].options.body), { resolution: 'use_candidate' });
+  assert.ok(harness.document.getElementById('memory-body').querySelectorAll('button').every(button => button.disabled));
+  submitted.resolve(jsonResponse({ record: { content: 'New preference' } }));
+  await first;
+  assert.equal(calls.length, 4);
+  assert.match(harness.document.getElementById('memory-body').textContent, /New preference/);
+  assert.doesNotMatch(harness.document.getElementById('memory-body').textContent, /Old preference/);
+  assert.equal(harness.evaluate('memoryBusy'), false);
+});
+
+test('mixed memory neighbors only preselect one exact fact and send explicitly selected whole records', async () => {
+  const calls = [];
+  const harness = createHarness(async (url, options = {}) => {
+    calls.push({ url, options });
+    return jsonResponse({ records: [], conflicts: [], candidates: [] });
+  });
+  harness.evaluate('memoryOpen = true');
+  harness.context.renderMemory({ records: [] }, { conflicts: [{
+    id: 'mixed', candidate: { content: 'I prefer tea', fact_key: 'preference.drink', kind: 'user_fact', scope: 'global' },
+    existing_records: [
+      { id: 'same-fact', content: 'I prefer coffee', fact_key: 'preference.drink', kind: 'user_fact', scope: 'global' },
+      { id: 'unrelated', content: 'I play tennis', fact_key: 'hobby.sport', kind: 'user_fact', scope: 'global' },
+      { id: 'compound', content: 'I prefer coffee and my dog is named Bo', fact_key: '', kind: 'user_fact', scope: 'global' },
+    ],
+  }] }, { candidates: [] });
+  const body = harness.document.getElementById('memory-body');
+  const choices = body.querySelectorAll('input');
+  assert.deepEqual(choices.map(choice => choice.checked), [true, false, false]);
+  assert.match(body.textContent, /Replace this entire memory/);
+  const useCandidate = body.querySelectorAll('button').find(button => button.textContent === 'Use proposed memory');
+  choices[0].checked = false;
+  choices[0].dispatchEvent({ type: 'change' });
+  assert.equal(useCandidate.disabled, true);
+  useCandidate.dispatchEvent({ type: 'click' });
+  assert.equal(calls.length, 0);
+  assert.match(body.textContent, /Unselected memories will be preserved/);
+  choices[2].checked = true;
+  choices[2].dispatchEvent({ type: 'change' });
+  assert.equal(useCandidate.disabled, false);
+  useCandidate.dispatchEvent({ type: 'click' });
+  assert.deepEqual(JSON.parse(calls[0].options.body), { resolution: 'use_candidate', replace_record_ids: ['compound'] });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(harness.evaluate('memoryBusy'), false);
+});
+
+test('unstructured and ambiguous same-key memories require manual selection even after a failed decision', async () => {
+  const scenarios = [
+    { candidate: { fact_key: '' }, existing_records: [{ id: 'compound', fact_key: '', content: 'Two separate facts' }] },
+    { candidate: { fact_key: 'same' }, existing_records: [{ id: 'first', fact_key: 'same' }, { id: 'second', fact_key: 'same' }] },
+  ];
+  for (const scenario of scenarios) {
+    const proposal = { id: 'ambiguous', ...scenario };
+    const harness = createHarness(async (url, options = {}) => {
+      if (options.method === 'POST') return { ok: false, status: 409, json: async () => ({ detail: 'Refresh and review the replacement targets.' }) };
+      return jsonResponse(url.endsWith('/conflicts') ? { conflicts: [proposal] } : { records: [], candidates: [] });
+    });
+    harness.evaluate('memoryOpen = true');
+    harness.context.renderMemory({ records: [] }, { conflicts: [proposal] }, { candidates: [] });
+    const body = harness.document.getElementById('memory-body');
+    assert.ok(body.querySelectorAll('input').every(choice => !choice.checked));
+    assert.equal(body.querySelectorAll('button').find(button => button.textContent === 'Use proposed memory').disabled, true);
+    await harness.context.decideMemory('/conflicts/ambiguous/resolve', { resolution: 'use_candidate', replace_record_ids: ['first'] });
+    assert.equal(body.querySelectorAll('button').find(button => button.textContent === 'Use proposed memory').disabled, true);
+    assert.ok(body.querySelectorAll('input').every(choice => !choice.disabled));
+  }
+});
+
+test('memory stale-decision errors refresh the panel and remain visible', async () => {
+  const harness = createHarness(async (url, options = {}) => {
+    if (options.method === 'POST') return { ok: false, status: 409, json: async () => ({ detail: 'This conflict changed. Refresh memory.' }) };
+    return jsonResponse({ records: [], candidates: [], conflicts: [] });
+  });
+  harness.evaluate('memoryOpen = true');
+  await harness.context.decideMemory('/conflicts/stale/resolve', { resolution: 'use_candidate' });
+  assert.match(harness.document.getElementById('memory-status').textContent, /This conflict changed/);
+  assert.equal(harness.evaluate('memoryBusy'), false);
+  assert.equal(harness.document.getElementById('memory-refresh').disabled, false);
+});
+
+test('disabled memory is explained and closing the panel ignores late memory responses', async () => {
+  const disabled = createHarness(async () => ({ ok: false, status: 404, json: async () => ({ detail: 'Long-term memory is not enabled.' }) }));
+  disabled.evaluate('memoryOpen = true');
+  await disabled.context.refreshMemory();
+  assert.match(disabled.document.getElementById('memory-status').textContent, /not enabled/);
+  const waiting = deferred();
+  const harness = createHarness(() => waiting.promise);
+  harness.evaluate('memoryOpen = true');
+  const loading = harness.context.refreshMemory();
+  harness.context.toggleMemory(false);
+  waiting.resolve(jsonResponse({ records: [{ content: 'Late saved fact' }] }));
+  await loading;
+  assert.equal(harness.document.getElementById('memory-panel').hidden, true);
+  assert.doesNotMatch(harness.document.getElementById('memory-body').textContent, /Late saved fact/);
+});
+
 test('conversation normalization filters corrupt stored entries and deduplicates IDs', () => {
   const harness = createHarness();
   const result = harness.evaluate(`normalizeConversations([
@@ -187,7 +432,7 @@ test('conversation normalization filters corrupt stored entries and deduplicates
   const normalized = JSON.parse(JSON.stringify(result));
   assert.equal(normalized.length, 5);
   assert.deepEqual(normalized.map(item => item.id).sort(), ['fallback', 'infinite', 'nan', 'string-time', 'valid']);
-  assert.equal(normalized.find(item => item.id === 'fallback').title, '新对话');
+  assert.equal(normalized.find(item => item.id === 'fallback').title, 'New conversation');
   for (const id of ['infinite', 'nan', 'string-time']) assert.equal(normalized.find(item => item.id === id).updatedAt, 0);
   assert.ok(normalized.every(item => Object.keys(item).sort().join(',') === 'id,title,updatedAt'));
   assert.deepEqual(JSON.parse(JSON.stringify(harness.evaluate('normalizeConversations({})'))), []);
@@ -358,7 +603,7 @@ test('HTTP errors are reported instead of being treated as empty success streams
     }));
     await harness.context.run('error task');
     assert.ok(harness.events.some(event => event.args[0] === 'error'));
-    assert.match(harness.eventText(), status === 429 ? /请求过于频繁/ : /服务暂时繁忙/);
+    assert.match(harness.eventText(), status === 429 ? /Too many requests/ : /The service is busy/);
     assert.equal(harness.evaluate('activeRun'), null);
   }
 });
@@ -381,7 +626,7 @@ test('missing SSE content type or body fails before attempting to read a stream'
     await harness.context.run('invalid response');
     assert.equal(readerOpened, false);
     assert.ok(harness.events.some(event => event.args[0] === 'error'));
-    assert.match(harness.eventText(), /未返回有效的实时输出/);
+    assert.match(harness.eventText(), /did not return a valid output stream/);
   }
   const harness = createHarness(async () => ({
     ok: true, status: 200, headers: { get: () => 'text/event-stream' }, body: null,
@@ -399,7 +644,7 @@ test('malformed event JSON reports an error and aborts the connection', async ()
   });
   await harness.context.run('malformed output');
   assert.ok(harness.events.some(event => event.args[0] === 'error'));
-  assert.match(harness.eventText(), /无法解析/);
+  assert.match(harness.eventText(), /could not be parsed/);
   assert.equal(signal.aborted, true);
   assert.equal(harness.evaluate('activeRun'), null);
 });
@@ -410,7 +655,7 @@ test('failed completion uses backend step and token totals and shows its stop re
     + 'event: done\ndata: {"success":false,"steps":5,"tokens":8765,"stop_reason":"budget_exceeded"}\n\n',
   ));
   await harness.context.run('limited task');
-  assert.equal(harness.document.getElementById('metric-status').textContent, '达到运行限制');
+  assert.equal(harness.document.getElementById('metric-status').textContent, 'Run limit reached');
   assert.equal(harness.document.getElementById('metric-status').getAttribute('data-state'), 'waiting');
   assert.equal(harness.document.getElementById('metric-steps').textContent, '5');
   assert.equal(harness.document.getElementById('metric-tokens').textContent.replace(/\D/g, ''), '8765');
@@ -420,9 +665,9 @@ test('failed completion uses backend step and token totals and shows its stop re
 test('status colors reflect failure, waiting, cancellation and successful completion', () => {
   const harness = createHarness();
   const states = [
-    [null, 'idle'], ['等待任务', 'idle'], ['正在连接', 'running'], ['正在思考', 'running'],
-    ['已完成', 'success'], ['已停止接收', 'stopped'], ['已取消', 'stopped'],
-    ['等待后台任务', 'waiting'], ['达到运行限制', 'waiting'], ['运行中断', 'error'], ['运行未完成', 'error'],
+    [null, 'idle'], ['Waiting for a task', 'idle'], ['Connecting', 'running'], ['Thinking', 'running'],
+    ['Completed', 'success'], ['Stopped receiving', 'stopped'], ['Cancelled', 'stopped'],
+    ['Waiting for background tasks', 'waiting'], ['Run limit reached', 'waiting'], ['Run interrupted', 'error'], ['Run incomplete', 'error'],
   ];
   for (const [status, expected] of states) {
     assert.equal(harness.context.statusState(status), expected);
@@ -440,7 +685,7 @@ test('suspended completion displays the run ID and a waiting state', async () =>
     + 'event: done\ndata: {"success":false,"steps":2,"tokens":30,"stop_reason":"suspended_on_jobs"}\n\n',
   ));
   await harness.context.run('background task');
-  assert.equal(harness.document.getElementById('metric-status').textContent, '等待后台任务');
+  assert.equal(harness.document.getElementById('metric-status').textContent, 'Waiting for background tasks');
   assert.match(harness.eventText(), /waiting-run-123/);
   assert.ok(harness.events.some(event => event.args[0] === 'suspended'));
   assert.ok(harness.events.every(event => event.args[0] !== 'error'));
@@ -529,7 +774,7 @@ test('long unfinished Markdown delimiters do not repeatedly scan the remaining t
 test('reset restores empty activity and composer hints', () => {
   const harness = createHarness();
   harness.context.resetView();
-  assert.match(harness.document.getElementById('activity-list').textContent, /执行进展/);
+  assert.match(harness.document.getElementById('activity-list').textContent, /Execution progress/);
   assert.ok(harness.document.getElementById('activity-list').querySelector('.activity-empty'));
   assert.equal(harness.document.getElementById('activity-list').children[0].tagName, 'DIV');
   assert.match(harness.document.getElementById('stats').textContent, /AI/);
@@ -569,7 +814,7 @@ test('entering the compact layout closes the inspector and restores toggle focus
 test('suspended terminal alias alone is a waiting state, not an error', async () => {
   const harness = createHarness(async () => doneStream({ success: false, stop_reason: 'suspended', run_id: 'resume-123' }));
   await harness.context.run('background job');
-  assert.equal(harness.document.getElementById('metric-status').textContent, '等待后台任务');
+  assert.equal(harness.document.getElementById('metric-status').textContent, 'Waiting for background tasks');
   assert.match(harness.eventText(), /resume-123/);
   assert.ok(harness.events.every(event => event.args[0] !== 'error'));
 });
@@ -608,11 +853,11 @@ test('parsed evidence shows source pages and unverified image warnings safely', 
   ));
   await harness.context.run('parsed source');
   const trace = harness.document.getElementById('trace').textContent;
-  assert.match(trace, /原件资产 IDasset-123/);
-  assert.match(trace, /原件页码2–4/);
-  assert.match(trace, /解析方式native_text/);
-  assert.match(trace, /图片解析方式未核实/);
-  assert.match(trace, /并非直接原文/);
+  assert.match(trace, /Source asset IDasset-123/);
+  assert.match(trace, /Source pages2–4/);
+  assert.match(trace, /Extraction methodnative_text/);
+  assert.match(trace, /Image extraction method is unverified/);
+  assert.match(trace, /rather than verbatim source text/);
 });
 
 function ragChunk(overrides = {}) {
@@ -641,18 +886,18 @@ test('routing appears before start, preserves normalized input, and updates repe
   const trace = harness.document.getElementById('trace');
   const cards = trace.querySelectorAll('.routing');
   assert.equal(cards.length, 1);
-  assert.match(cards[0].textContent, /意图识别结果医疗知识检索/);
+  assert.match(cards[0].textContent, /Intent classificationMedical knowledge retrieval/);
   assert.match(cards[0].textContent, /偏头疼什么表现/);
-  assert.match(cards[0].textContent, /归一化问题 · 已改写偏头痛有哪些常见症状？/);
+  assert.match(cards[0].textContent, /Normalized question · Rewritten偏头痛有哪些常见症状？/);
   assert.match(cards[0].textContent, /医疗问题需要知识库证据/);
   assert.match(cards[0].textContent, /medical-evidence-answer/);
   assert.doesNotMatch(cards[0].textContent, /第一次分类/);
   assert.equal(trace.querySelectorAll('.rag-result').length, 0);
-  assert.match(trace.querySelector('.process-hint').textContent, /意图识别/);
+  assert.match(trace.querySelector('.process-hint').textContent, /Intent classification/);
 });
 
 test('route escalation, disabled routing, and fallbacks are not presented as fresh model classifications', async () => {
-  for (const [routingSource, expected] of [['disabled', /意图识别未开启/], ['fallback', /回退执行计划/], ['static', /未进行模型意图识别/]]) {
+  for (const [routingSource, expected] of [['disabled', /Intent classification is disabled/], ['fallback', /fallback execution plan/], ['static', /without model intent classification/]]) {
     const harness = createHarness(async () => streamResponse(
       sseEvent('routing', { route: 'direct', routing_source: routingSource, phase: 'planned' })
       + sseEvent('routing', { route: 'react', classified_route: 'direct', execution_route: 'retrieval', needs_retrieval: false, phase: 'escalated' })
@@ -662,10 +907,10 @@ test('route escalation, disabled routing, and fallbacks are not presented as fre
     const cards = harness.document.getElementById('trace').querySelectorAll('.routing');
     assert.equal(cards.length, 2);
     assert.match(cards[0].textContent, expected);
-    assert.match(cards[0].textContent, /归一化问题未提供/);
-    assert.match(cards[1].textContent, /执行路线已升级工具与多步推理/);
-    assert.match(cards[1].textContent, /模型初始分类直接回答/);
-    assert.match(cards[1].textContent, /实际执行路径医疗知识检索/);
+    assert.match(cards[0].textContent, /Normalized questionNot provided/);
+    assert.match(cards[1].textContent, /Execution route escalatedTools and multi-step reasoning/);
+    assert.match(cards[1].textContent, /Initial model classificationDirect answer/);
+    assert.match(cards[1].textContent, /Actual execution routeMedical knowledge retrieval/);
   }
 });
 
@@ -682,31 +927,31 @@ test('RAG shows final chunks and clearly distinguishes document IDs from parent 
   const card = harness.document.getElementById('trace').querySelector('.rag-result');
   assert.equal(card.tagName, 'DETAILS');
   assert.equal(card.open, true);
-  assert.match(card.textContent, /RAG 检索 #1 · 首次自动检索证据充足/);
-  assert.match(card.textContent, /召回候选 1 条 → 最终证据 1 条 · leader/);
+  assert.match(card.textContent, /RAG retrieval #1 · Initial automatic retrievalSufficient evidence/);
+  assert.match(card.textContent, /Candidates: 1 → Final evidence: 1 · leader/);
   const chunks = card.querySelectorAll('.rag-chunk');
   assert.equal(chunks.length, 2);
   assert.equal(chunks[0].tagName, 'DETAILS');
   assert.equal(chunks[0].children[0].tagName, 'SUMMARY');
-  assert.match(chunks[0].textContent, new RegExp(`父文档 ID \\(document_id\\)${evidence.document_id}`));
-  assert.match(chunks[0].textContent, /子 chunk ID \(chunk_id\)child-001/);
-  assert.match(chunks[0].textContent, /父章节 chunk ID \(parent_chunk_id\)section-001/);
+  assert.match(chunks[0].textContent, new RegExp(`Parent document ID \\(document_id\\)${evidence.document_id}`));
+  assert.match(chunks[0].textContent, /Child chunk ID \(chunk_id\)child-001/);
+  assert.match(chunks[0].textContent, /Parent section chunk ID \(parent_chunk_id\)section-001/);
   assert.equal(chunks[0].querySelector('.rag-chunk-text').textContent, evidence.text);
-  assert.match(chunks[0].querySelector('.rag-scores').textContent, /BM25 0向量 0\.812346RRF 0\.03125重排 9/);
-  assert.doesNotMatch(chunks[1].querySelector('.rag-scores').textContent, /重排/);
+  assert.match(chunks[0].querySelector('.rag-scores').textContent, /BM25 0Dense 0\.812346RRF 0\.03125Rerank 9/);
+  assert.doesNotMatch(chunks[1].querySelector('.rag-scores').textContent, /Rerank/);
   const link = chunks[0].querySelector('a');
   assert.equal(link.getAttribute('href'), evidence.source_url);
   assert.equal(link.getAttribute('rel'), 'noopener noreferrer');
   assert.equal(link.getAttribute('target'), '_blank');
   const candidates = card.querySelector('.rag-candidates');
   assert.equal(Boolean(candidates.open), false);
-  assert.match(candidates.textContent, /重排前/);
+  assert.match(candidates.textContent, /before reranking/);
   assert.match(candidates.textContent, /candidate-document/);
   assert.match(html, /\.trace-fields dd\{[^}]*overflow-wrap:anywhere/);
 });
 
 test('empty, degraded, conflicting and failed retrievals retain their actual status and truncation notices', async () => {
-  const states = [['insufficient', '证据不足'], ['conflicting', '证据存在冲突'], ['stale', '证据可能过时'], ['retrieval_failed', '检索失败']];
+  const states = [['insufficient', 'Insufficient evidence'], ['conflicting', 'Conflicting evidence'], ['stale', 'Evidence may be outdated'], ['retrieval_failed', 'Retrieval failed']];
   const harness = createHarness(async () => streamResponse(
     states.map(([status], index) => sseEvent('rag_result', {
       retrieval_id: `status-${index}`, status, origin: 'tool', query: 'query',
@@ -722,14 +967,14 @@ test('empty, degraded, conflicting and failed retrievals retain their actual sta
   assert.equal(cards.length, 5);
   states.forEach(([, label], index) => {
     assert.match(cards[index].querySelector('.trace-badge').textContent, new RegExp(label));
-    assert.match(cards[index].textContent, /本次检索没有选出最终证据/);
-    assert.match(cards[index].textContent, /降级组件：dense/);
+    assert.match(cards[index].textContent, /No final evidence was selected for this retrieval/);
+    assert.match(cards[index].textContent, /Degraded components: dense/);
     assert.match(cards[index].textContent, /需要补充年龄/);
     assert.equal(cards[index].querySelectorAll('.rag-chunk').length, 0);
   });
-  assert.match(cards[4].textContent, /这里只显示该 chunk 正文的部分内容/);
-  assert.match(cards[4].textContent, /当前展示 1 \/ 2 条最终证据/);
-  assert.match(cards[4].textContent, /当前展示 1 \/ 8 条召回候选/);
+  assert.match(cards[4].textContent, /only part of this chunk text is shown/);
+  assert.match(cards[4].textContent, /showing 1 \/ 2 final evidence entries/);
+  assert.match(cards[4].textContent, /showing 1 \/ 8 candidates/);
 });
 
 test('routing and retrieved metadata stay literal text and unsafe source URLs never become links', async () => {
@@ -750,7 +995,7 @@ test('routing and retrieved metadata stay literal text and unsafe source URLs ne
     assert.equal(body.innerHTML, escapeHTML(malicious));
   }
   for (const field of trace.querySelectorAll('dd')) assert.doesNotMatch(field.innerHTML, /<(?:img|script|iframe)\b/i);
-  assert.match(trace.querySelector('.rag-result').textContent, /非 HTTP\(S\) 链接，不可打开/);
+  assert.match(trace.querySelector('.rag-result').textContent, /Non-HTTP\(S\) link; cannot be opened/);
 });
 
 test('routing text and metadata truncation are explicit even when evidence counts look complete', async () => {
@@ -766,14 +1011,14 @@ test('routing text and metadata truncation are explicit even when evidence count
     const retrieval = trace.querySelector('.rag-result');
     const chunk = retrieval.querySelector('.rag-chunk');
     if (truncated) {
-      assert.match(route.querySelector('.warning').textContent, /问题或路由判断依据仅显示部分内容/);
-      assert.match(chunk.querySelector('summary').textContent, /元数据已截断/);
-      assert.match(chunk.querySelector('.warning').textContent, /请勿将截断 ID 作为精确查询值/);
-      assert.match(retrieval.textContent, /部分最终证据详情未展示/);
+      assert.match(route.querySelector('.warning').textContent, /only part of the question or routing rationale is shown/);
+      assert.match(chunk.querySelector('summary').textContent, /Metadata truncated/);
+      assert.match(chunk.querySelector('.warning').textContent, /Do not use truncated IDs as exact lookup keys/);
+      assert.match(retrieval.textContent, /some final evidence details were omitted/);
     } else {
-      assert.doesNotMatch(route.textContent, /展示已截断/);
-      assert.doesNotMatch(chunk.textContent, /元数据已截断|截断 ID/);
-      assert.doesNotMatch(retrieval.textContent, /部分最终证据详情未展示/);
+      assert.doesNotMatch(route.textContent, /Display truncated/);
+      assert.doesNotMatch(chunk.textContent, /Metadata truncated|truncated IDs/);
+      assert.doesNotMatch(retrieval.textContent, /some final evidence details were omitted/);
     }
   }
 });
@@ -791,10 +1036,10 @@ test('retrieval IDs deduplicate repeated updates and completed Worker results wi
   assert.equal(cards.length, 2);
   assert.match(cards[0].textContent, /initial query/);
   assert.doesNotMatch(cards[0].textContent, /worker-document/);
-  assert.match(cards[1].textContent, /RAG 检索 #2 · 工具检索/);
+  assert.match(cards[1].textContent, /RAG retrieval #2 · Tool retrieval/);
   assert.match(cards[1].textContent, /researcher/);
   assert.match(cards[1].textContent, /worker-document/);
-  assert.match(trace.querySelector('.process-hint').textContent, /2 次检索/);
+  assert.match(trace.querySelector('.process-hint').textContent, /2 retrievals/);
 });
 
 test('missing and malformed optional trace fields are tolerated without inventing evidence', async () => {
@@ -805,13 +1050,13 @@ test('missing and malformed optional trace fields are tolerated without inventin
   ));
   await harness.context.run('partial event');
   const trace = harness.document.getElementById('trace');
-  assert.match(trace.querySelector('.routing').textContent, /未提供路由/);
+  assert.match(trace.querySelector('.routing').textContent, /Route not provided/);
   const card = trace.querySelector('.rag-result');
-  assert.match(card.textContent, /召回候选 0 条 → 最终证据 1 条/);
-  assert.match(card.textContent, /本条未提供 chunk 正文/);
-  assert.match(card.textContent, /父文档 ID \(document_id\)未提供/);
+  assert.match(card.textContent, /Candidates: 0 → Final evidence: 1/);
+  assert.match(card.textContent, /No chunk text was provided for this entry/);
+  assert.match(card.textContent, /Parent document ID \(document_id\)Not provided/);
   assert.equal(card.querySelectorAll('.rag-chunk').length, 1);
-  assert.equal(harness.document.getElementById('metric-status').textContent, '已完成');
+  assert.equal(harness.document.getElementById('metric-status').textContent, 'Completed');
 });
 
 test('stopped and cleared runs cannot append late routing or RAG cards to a new conversation', async () => {
@@ -835,7 +1080,7 @@ test('stopped and cleared runs cannot append late routing or RAG cards to a new 
   const trace = harness.document.getElementById('trace');
   assert.equal(trace.querySelectorAll('.routing').length, 0);
   assert.equal(trace.querySelectorAll('.rag-result').length, 1);
-  assert.match(trace.textContent, /RAG 检索 #1/);
+  assert.match(trace.textContent, /RAG retrieval #1/);
   assert.match(trace.textContent, /new evidence/);
   assert.doesNotMatch(trace.textContent, /old evidence|late evidence|late route|stale stream/);
 });

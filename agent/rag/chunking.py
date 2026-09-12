@@ -6,29 +6,34 @@ import hashlib
 import re
 import unicodedata
 from dataclasses import dataclass, field
-from typing import List, Optional, Sequence, Tuple
+from typing import Callable, List, Optional, Sequence, Tuple
 
+from .limits import conservative_tokens, validate_token_limit
 from .models import Chunk, Document
+from .tables import TableSource, find_tables, table_cells
 
 
 _HEADING_PATTERNS = (
     re.compile(r"^ {0,3}(#{1,6})\s+(.+)$"),
     re.compile(r"^(第[一二三四五六七八九十百零〇0-9]+[章节篇])\s*(.+)$"),
 )
-_SENTENCE_SPLIT = re.compile(r"(?<=[。！？!?])\s*|(?<=[.])\s+(?=[A-Z0-9])")
+_BOUNDARIES = (
+    re.compile(r"\n[ \t]*\n+|[。！？!?](?:[ \t\n]+)?|(?<!\d)\.(?=\s|$)\s*|(?<=\d)\.(?!\d)(?=\s|$)\s*"),
+    re.compile(r"[；;，,、]\s*"),
+    re.compile(r"\s+"),
+)
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _SETEXT = re.compile(r"^ {0,3}(={3,}|-{3,})\s*$")
-_PROTECTED_MARKERS = (
-    "推荐意见", "推荐强度", "证据等级", "适应证", "禁忌", "用法用量",
-    "剂量", "特殊人群", "警告", "注意事项", "不良反应",
-    "contraindicat", "dosage", "adverse reaction", "warning", "precaution",
-    "pregnan", "breastfeed", "side effect",
-)
-_QUALIFIER = re.compile(r"^(?:证据等级|推荐强度|evidence grade|strength of recommendation)\s*[:：]", re.I)
 
 
 def normalize_document_text(text: str) -> str:
-    text = unicodedata.normalize("NFKC", text.replace("\r\n", "\n").replace("\r", "\n"))
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    # Preserve pipe-bearing source lines before compatibility normalization.
+    # Normalizing a fullwidth pipe/backslash can manufacture Markdown syntax.
+    text = "\n".join(
+        line if "|" in unicodedata.normalize("NFKC", line) else unicodedata.normalize("NFKC", line)
+        for line in text.split("\n")
+    )
     # Indentation and paragraph breaks carry Markdown structure. Source
     # offsets throughout the chunker refer to this normalized representation.
     return "\n".join(line.rstrip() for line in text.splitlines()).strip("\n")
@@ -52,7 +57,6 @@ class Section:
 class _TextUnit:
     text: str
     spans: List[Tuple[int, int]]
-    transformed: bool = False
 
     @property
     def start(self) -> int:
@@ -77,67 +81,186 @@ class MedicalParentChildChunker:
         target_tokens: int = 250,
         min_tokens: int = 80,
         max_tokens: int = 400,
-        version: str = "medical-parent-child-v2",
+        version: str = "medical-parent-child-v5",
+        max_context_tokens: int = 8192,
+        count_context_tokens: Callable[[str], int] = conservative_tokens,
     ) -> None:
+        for value in (target_tokens, min_tokens, max_tokens, max_context_tokens):
+            validate_token_limit(value)
         if not 0 < min_tokens <= target_tokens <= max_tokens:
             raise ValueError("Require 0 < min_tokens <= target_tokens <= max_tokens.")
+        if not callable(count_context_tokens):
+            raise ValueError("count_context_tokens must be callable.")
         self.target_tokens = target_tokens
         self.min_tokens = min_tokens
         self.max_tokens = max_tokens
         self.version = version
+        self.max_context_tokens = max_context_tokens
+        self.count_context_tokens = count_context_tokens
 
     def chunk(self, document: Document) -> List[Chunk]:
         sections = self._sections(document.normalized_content, document.title)
         chunks: List[Chunk] = []
         sequence = 0
-        for section in sections:
-            parent_id = self._id(document.id, "parent", sequence, section.text)
-            parent = Chunk(
-                id=parent_id,
+        for original in sections:
+            if self.count_context_tokens(self._context(document, original.path, "")) >= self.max_context_tokens:
+                raise ValueError("Document metadata or section heading exhausts the embedding context budget; shorten the metadata or increase the reviewed max_context_tokens limit.")
+            cursor = 0
+            segments: List[Tuple[Section, Optional[TableSource]]] = []
+            for table in find_tables(original.text):
+                if original.text[cursor:table.start].strip():
+                    plain = []
+                    self._append_section(plain, document.normalized_content, document.title, [], original.start + cursor, original.start + table.start)
+                    for section in plain:
+                        section.path = original.path
+                        segments.append((section, None))
+                segments.append((original, table))
+                cursor = table.end
+            if original.text[cursor:].strip():
+                plain = []
+                self._append_section(plain, document.normalized_content, document.title, [], original.start + cursor, original.end)
+                for section in plain:
+                    section.path = original.path
+                    segments.append((section, None))
+            for section, table in segments:
+                if table is not None:
+                    table_chunks = self._table_chunks(document, section, table, sequence)
+                    chunks.extend(table_chunks)
+                    sequence += len(table_chunks)
+                    continue
+                plain_chunks = self._plain_chunks(document, section, sequence)
+                chunks.extend(plain_chunks)
+                sequence += len(plain_chunks)
+        for child in (item for item in chunks if item.chunk_type == "child"):
+            if self.count_context_tokens(child.contextual_text) > self.max_context_tokens:
+                raise ValueError("A child chunk with its metadata exceeds the embedding context budget (max_context_tokens).")
+        return chunks
+
+    def _plain_chunks(self, document: Document, section: Section, sequence: int) -> List[Chunk]:
+        chunks: List[Chunk] = []
+        parent_id = self._id(document.id, "parent", sequence, section.text)
+        parent = Chunk(
+            id=parent_id,
+            document_id=document.id,
+            text=section.text,
+            contextual_text=self._context(document, section.path, section.text),
+            section_path=section.path,
+            sequence=sequence,
+            chunk_type="parent",
+            char_start=section.start,
+            char_end=section.end,
+            token_count=approximate_tokens(section.text),
+            content_hash=hashlib.sha256(section.text.encode("utf-8")).hexdigest(),
+            metadata={"chunker_version": self.version, "source_format": "plain_text", "core_spans_version": 1},
+        )
+        chunks.append(parent)
+        sequence += 1
+        children = self._children(section, document)
+        for index, child in enumerate(children):
+            child_text = child.text
+            context_start = children[max(0, index - 1)].start
+            context_end = children[min(len(children) - 1, index + 1)].end
+            source_spans = [
+                {"start": section.start + start, "end": section.start + end}
+                for start, end in child.spans
+            ]
+            metadata = {
+                "chunker_version": self.version, "source_format": "plain_text",
+                "core_spans_version": 1, "source_spans": source_spans,
+                "context_spans": [{
+                    "start": section.start + context_start,
+                    "end": section.start + context_end,
+                }],
+                # Retrieval labels describe nearby text, not clinical eligibility.
+                "context_populations": self._populations(section.text[context_start:context_end]),
+            }
+            chunk = Chunk(
+                id=self._id(document.id, "child", sequence, child_text),
                 document_id=document.id,
-                text=section.text,
-                contextual_text=self._context(document, section.path, section.text),
+                parent_chunk_id=parent_id,
+                text=child_text,
+                contextual_text=self._context(document, section.path, child_text),
                 section_path=section.path,
                 sequence=sequence,
-                chunk_type="parent",
-                char_start=section.start,
-                char_end=section.end,
-                token_count=approximate_tokens(section.text),
-                content_hash=hashlib.sha256(section.text.encode("utf-8")).hexdigest(),
-                metadata={"chunker_version": self.version},
+                chunk_type="child",
+                char_start=section.start + child.start,
+                char_end=section.start + child.end,
+                token_count=approximate_tokens(child_text),
+                evidence_grade=self._evidence_grade(child_text),
+                population=self._populations(child_text),
+                content_hash=hashlib.sha256(child_text.encode("utf-8")).hexdigest(),
+                metadata=metadata,
             )
-            chunks.append(parent)
+            chunks.append(chunk)
             sequence += 1
-            for child in self._children(section):
-                child_text = child.text
-                source_spans = [
-                    {"start": section.start + start, "end": section.start + end}
-                    for start, end in child.spans
-                ]
-                metadata = {"chunker_version": self.version, "source_spans": source_spans}
-                if child.transformed:
-                    # A repeated table header is not contiguous with every row.
-                    # char_start/end enclose the sources; spans identify them.
-                    metadata["source_format"] = "markdown_table_rows"
-                chunk = Chunk(
-                    id=self._id(document.id, "child", sequence, child_text),
-                    document_id=document.id,
-                    parent_chunk_id=parent_id,
-                    text=child_text,
-                    contextual_text=self._context(document, section.path, child_text),
-                    section_path=section.path,
-                    sequence=sequence,
-                    chunk_type="child",
-                    char_start=section.start + child.start,
-                    char_end=section.start + child.end,
-                    token_count=approximate_tokens(child_text),
-                    evidence_grade=self._evidence_grade(child_text),
-                    population=self._populations(child_text),
-                    content_hash=hashlib.sha256(child_text.encode("utf-8")).hexdigest(),
-                    metadata=metadata,
-                )
-                chunks.append(chunk)
-                sequence += 1
+        return chunks
+
+    def _table_chunks(
+        self, document: Document, section: Section, table: TableSource, sequence: int,
+    ) -> List[Chunk]:
+        source = section.text
+        full_text = source[table.start:table.end]
+        table_id = self._id(document.id, "table", sequence, full_text)
+        title = table.caption or section.path[-1]
+        header = source[slice(*table.header)]
+        qualifiers = "\n".join(source[start:end] for start, end in sorted(table.qualifiers))
+
+        def body(rows: List[Tuple[int, int]]) -> str:
+            if rows == table.rows:
+                return full_text
+            return "\n".join(source[start:end] for start, end in table.spans(rows))
+
+        groups: List[List[Tuple[int, int]]] = []
+        current: List[Tuple[int, int]] = []
+        for row in table.rows:
+            if approximate_tokens(body([row])) > self.max_tokens:
+                raise ValueError("A table row with its header and qualifiers exceeds max_tokens; shorten the source or increase the reviewed table budget before ingestion.")
+            if current and approximate_tokens(body(current + [row])) > self.max_tokens:
+                groups.append(current)
+                current = []
+            current.append(row)
+        if current or not groups:
+            groups.append(current)
+        if any(approximate_tokens(body(rows)) > self.max_tokens for rows in groups):
+            raise ValueError("Table headers or qualifiers exceed max_tokens; review the source before ingestion.")
+
+        parent = Chunk(
+            id=table_id, document_id=document.id, text=full_text,
+            contextual_text=self._context(document, section.path, full_text),
+            section_path=section.path, sequence=sequence, chunk_type="parent",
+            char_start=section.start + table.start, char_end=section.start + table.end,
+            token_count=approximate_tokens(full_text),
+            content_hash=hashlib.sha256(full_text.encode("utf-8")).hexdigest(),
+            metadata={"chunker_version": self.version, "table_id": table_id,
+                      "table_row_count": len(table.rows), "table_warnings": table.warnings},
+        )
+        chunks = [parent]
+        row_start = 1
+        for rows in groups:
+            sequence += 1
+            text = body(rows)
+            spans = [{"start": section.start + start, "end": section.start + end} for start, end in table.spans(rows)]
+            # Row identifiers preserve entity lookup without embedding every value.
+            labels = [next((cell for cell in table_cells(source[start:end]) if cell), "(empty row)") for start, end in rows]
+            search_text = f"Table: {title}\nTable header: {header}\nRow identifiers: " + "; ".join(labels)
+            if qualifiers:
+                search_text += "\n" + qualifiers
+            row_end = row_start + len(rows) - 1
+            chunks.append(Chunk(
+                id=self._id(document.id, "child", sequence, text), document_id=document.id,
+                parent_chunk_id=table_id, text=text,
+                contextual_text=self._context(document, section.path, search_text),
+                section_path=section.path, sequence=sequence, chunk_type="child",
+                char_start=min(span["start"] for span in spans), char_end=max(span["end"] for span in spans),
+                token_count=approximate_tokens(text), content_hash=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                population=self._populations(text), evidence_grade=self._evidence_grade(text),
+                metadata={"chunker_version": self.version, "source_format": "markdown_table",
+                          "source_spans": spans, "table_id": table_id, "table_title": title,
+                          "table_row_start": row_start if rows else 0, "table_row_end": row_end,
+                          "table_row_count": len(table.rows), "table_complete": len(groups) == 1,
+                          "table_warnings": table.warnings},
+            ))
+            row_start = row_end + 1
         return chunks
 
     def validate(self, document: Document, chunks: Sequence[Chunk]) -> ChunkValidation:
@@ -148,7 +271,8 @@ class MedicalParentChildChunker:
         if not children:
             errors.append("Document produced no child chunks.")
         for chunk in chunks:
-            if not chunk.text.strip():
+            plain_core = chunk.metadata.get("source_format") == "plain_text" and chunk.metadata.get("core_spans_version") == 1
+            if not chunk.text or (not plain_core and not chunk.text.strip()):
                 errors.append(f"Chunk {chunk.id} is empty.")
             if chunk.document_id != document.id:
                 errors.append(f"Chunk {chunk.id} has the wrong document id.")
@@ -160,7 +284,7 @@ class MedicalParentChildChunker:
                     errors.append(f"Chunk {chunk.id} falls outside its parent.")
             if not 0 <= chunk.char_start < chunk.char_end <= len(document.normalized_content):
                 errors.append(f"Chunk {chunk.id} has invalid source offsets.")
-            elif chunk.metadata.get("source_format") == "markdown_table_rows":
+            elif chunk.metadata.get("source_format") in {"markdown_table_rows", "markdown_table"}:
                 spans = chunk.metadata.get("source_spans", [])
                 if not spans or any(
                     not chunk.char_start <= span["start"] < span["end"] <= chunk.char_end
@@ -170,8 +294,52 @@ class MedicalParentChildChunker:
                     errors.append(f"Chunk {chunk.id} has invalid table source spans.")
             elif document.normalized_content[chunk.char_start:chunk.char_end] != chunk.text:
                 errors.append(f"Chunk {chunk.id} does not match its source offsets.")
-            if chunk.chunk_type == "child" and chunk.token_count > self.max_tokens:
-                warnings.append(f"Atomic medical/table chunk {chunk.id} exceeds max_tokens; preserved intact.")
+            if chunk.chunk_type == "child":
+                if plain_core and approximate_tokens(chunk.text) > self.max_tokens:
+                    errors.append(f"Plain core chunk {chunk.id} exceeds max_tokens.")
+                elif chunk.token_count > self.max_tokens:
+                    warnings.append(f"Atomic medical/table chunk {chunk.id} exceeds max_tokens; preserved intact.")
+                if plain_core and chunk.token_count != approximate_tokens(chunk.text):
+                    errors.append(f"Plain core chunk {chunk.id} has an incorrect token count.")
+                if plain_core and self.count_context_tokens(chunk.contextual_text) > self.max_context_tokens:
+                    errors.append(f"Plain core chunk {chunk.id} exceeds the embedding context budget.")
+            warnings.extend(warning for warning in chunk.metadata.get("table_warnings", []) if warning not in warnings)
+        for parent in parents.values():
+            if parent.metadata.get("source_format") == "plain_text" and parent.metadata.get("core_spans_version") == 1:
+                siblings = sorted((item for item in children if item.parent_chunk_id == parent.id), key=lambda item: item.sequence)
+                expected = parent.char_start
+                for index, child in enumerate(siblings):
+                    if child.char_start != expected or child.char_end <= child.char_start:
+                        errors.append(f"Plain parent {parent.id} has missing, overlapping, or unordered core spans.")
+                    if (
+                        child.metadata.get("source_format") != "plain_text"
+                        or child.metadata.get("core_spans_version") != 1
+                        or child.metadata.get("source_spans") != [{"start": child.char_start, "end": child.char_end}]
+                    ):
+                        errors.append(f"Plain core chunk {child.id} has invalid source spans.")
+                    window = [{
+                        "start": siblings[max(0, index - 1)].char_start,
+                        "end": siblings[min(len(siblings) - 1, index + 1)].char_end,
+                    }]
+                    if child.metadata.get("context_spans") != window:
+                        errors.append(f"Plain core chunk {child.id} has an invalid neighbor window.")
+                    expected = child.char_end
+                if expected != parent.char_end or "".join(item.text for item in siblings) != parent.text:
+                    errors.append(f"Plain parent {parent.id} has incomplete core coverage.")
+                continue
+            if "table_id" not in parent.metadata:
+                continue
+            expected = 1
+            for child in sorted((item for item in children if item.parent_chunk_id == parent.id), key=lambda item: item.sequence):
+                start, end = child.metadata.get("table_row_start"), child.metadata.get("table_row_end")
+                if parent.metadata["table_row_count"] == 0 and start == end == 0:
+                    continue
+                if start != expected or not isinstance(end, int) or end < start:
+                    errors.append(f"Table {parent.id} has missing, overlapping, or unordered row groups.")
+                    break
+                expected = end + 1
+            if expected != parent.metadata["table_row_count"] + 1:
+                errors.append(f"Table {parent.id} has incomplete row coverage.")
         return ChunkValidation(not errors, errors, warnings)
 
     def _sections(self, text: str, title: str) -> List[Section]:
@@ -231,162 +399,75 @@ class MedicalParentChildChunker:
             names = names[1:]
         sections.append(Section([title] + names, text[start:end], start, end))
 
-    def _children(self, section: Section) -> List[_TextUnit]:
-        units = self._units(section.text, protected=any(self._protected(name) for name in section.path[1:]))
-        groups: List[List[_TextUnit]] = []
-        current: List[_TextUnit] = []
-        for unit in units:
-            protected = unit.transformed or self._protected(unit.text)
-            projected = approximate_tokens(self._merge_units(section.text, current + [unit]).text)
-            if current and projected > self.max_tokens:
-                groups.append(current)
-                current = []
-            current.append(unit)
-            if protected or approximate_tokens(self._merge_units(section.text, current).text) >= self.target_tokens:
-                groups.append(current)
-                current = []
-        if current:
-            if (
-                groups
-                and approximate_tokens(self._merge_units(section.text, current).text) < self.min_tokens
-                and approximate_tokens(self._merge_units(section.text, groups[-1] + current).text) <= self.max_tokens
-            ):
-                groups[-1].extend(current)
-            else:
-                groups.append(current)
-        return [self._merge_units(section.text, group) for group in groups]
-
-    @staticmethod
-    def _merge_units(text: str, units: Sequence[_TextUnit]) -> _TextUnit:
-        if any(unit.transformed for unit in units):
-            return _TextUnit(
-                "\n".join(unit.text for unit in units),
-                [span for unit in units for span in unit.spans], True,
-            )
-        start, end = units[0].start, units[-1].end
-        return _TextUnit(text[start:end], [(start, end)])
-
-    def _units(self, text: str, *, protected: bool = False) -> List[_TextUnit]:
-        lines = list(re.finditer(r"[^\n]+(?:\n|$)|\n", text))
-        units: List[_TextUnit] = []
-        paragraph_start: Optional[int] = None
-        index = 0
-        while index < len(lines):
-            match = lines[index]
-            line = match.group().rstrip("\n")
-            fence = _FENCE.match(line)
-            table = (
-                index + 1 < len(lines)
-                and self._is_table_header(line, lines[index + 1].group())
-            )
-            if not line.strip() or fence or table:
-                if paragraph_start is not None:
-                    units.extend(self._paragraph_units(text, paragraph_start, match.start(), protected=protected))
-                    paragraph_start = None
-                if fence:
-                    end_index = index + 1
-                    while end_index < len(lines) and not self._closes_fence(lines[end_index].group(), fence.group(1)):
-                        end_index += 1
-                    end_index = min(end_index, len(lines) - 1)
-                    units.extend(self._paragraph_units(text, match.start(), lines[end_index].end()))
-                    index = end_index + 1
-                    continue
-                if table:
-                    header = self._source_unit(text, match.start(), match.end())
-                    row_index = index + 2
-                    while row_index < len(lines):
-                        row_match = lines[row_index]
-                        row = row_match.group().strip()
-                        if not row or "|" not in row or len(self._table_cells(row)) != len(self._table_cells(line)):
-                            break
-                        if row_index + 1 < len(lines) and self._is_table_header(row, lines[row_index + 1].group()):
-                            break
-                        source = self._source_unit(text, row_match.start(), row_match.end())
-                        units.append(_TextUnit(
-                            f"表头: {header.text}\n表行: {source.text}", header.spans + source.spans, True,
-                        ))
-                        row_index += 1
-                    if row_index == index + 2:
-                        units.extend(self._paragraph_units(text, match.start(), lines[index + 1].end(), protected=protected))
-                    index = row_index
-                    continue
-            elif paragraph_start is None:
-                paragraph_start = match.start()
-            index += 1
-        if paragraph_start is not None:
-            units.extend(self._paragraph_units(text, paragraph_start, len(text), protected=protected))
-        qualified: List[_TextUnit] = []
-        for unit in units:
-            if qualified and _QUALIFIER.match(unit.text):
-                qualified[-1] = self._merge_units(text, [qualified[-1], unit])
-            else:
-                qualified.append(unit)
-        return qualified
+    def _children(self, section: Section, document: Document) -> List[_TextUnit]:
+        fits_context = lambda value: self.count_context_tokens(
+            self._context(document, section.path, value)
+        ) <= self.max_context_tokens
+        return self._paragraph_units(section.text, 0, len(section.text), fits_context=fits_context)
 
     def _paragraph_units(
-        self, text: str, start: int, end: int, *, protected: bool = False,
+        self, text: str, start: int, end: int, *,
+        fits_context: Callable[[str], bool],
     ) -> List[_TextUnit]:
-        unit = self._source_unit(text, start, end)
-        if not unit.text:
-            return []
-        # Clinical conditions often qualify a dose in the next sentence or
-        # after a semicolon. A protected paragraph is atomic even when large;
-        # validation reports the soft-limit exception for manual source review.
-        if protected or self._protected(unit.text) or approximate_tokens(unit.text) <= self.max_tokens:
-            return [unit]
-        units: List[_TextUnit] = []
-        cursor = unit.start
-        for boundary in _SENTENCE_SPLIT.finditer(unit.text):
-            sentence_end = unit.start + boundary.start()
-            units.extend(self._bounded_units(text, cursor, sentence_end))
-            cursor = unit.start + boundary.end()
-        units.extend(self._bounded_units(text, cursor, unit.end))
-        return units
-
-    def _bounded_units(self, text: str, start: int, end: int) -> List[_TextUnit]:
+        # Core spans partition the normalized parent, including its whitespace.
+        # Neighbors are references, not repeated embedding text or semantic guarantees.
         units: List[_TextUnit] = []
         while start < end:
-            while start < end and text[start].isspace():
-                start += 1
-            if start == end:
-                break
-            low, high = start + 1, min(end, start + self.max_tokens * 4 + 4)
-            while low < high:
-                middle = (low + high + 1) // 2
-                if approximate_tokens(text[start:middle]) <= self.max_tokens:
-                    low = middle
-                else:
-                    high = middle - 1
-            stop = low
-            if stop < end:
-                separators = list(re.finditer(r"\s+|[，、,]", text[start:stop]))
-                if separators and separators[-1].end() >= (stop - start) // 2:
-                    stop = start + separators[-1].end()
-            unit = self._source_unit(text, start, stop)
-            if unit.text:
-                units.append(unit)
+            hard_end = self._fitting_end(text, start, end, self.max_tokens, fits_context)
+            if hard_end == start:
+                raise ValueError("The embedding context budget cannot fit a source character after document metadata.")
+            if hard_end == end:
+                stop = end
+            else:
+                preferred_end = self._fitting_end(text, start, hard_end, self.target_tokens, fits_context)
+                stop = (
+                    self._boundary_end(text, start, preferred_end)
+                    or self._boundary_end(text, start, hard_end)
+                    or hard_end
+                )
+            units.append(_TextUnit(text[start:stop], [(start, stop)]))
             start = stop
+        if len(units) > 1 and approximate_tokens(units[-1].text) < self.min_tokens:
+            merged = text[units[-2].start:units[-1].end]
+            if approximate_tokens(merged) <= self.max_tokens and fits_context(merged):
+                units[-2:] = [_TextUnit(merged, [(units[-2].start, units[-1].end)])]
         return units
 
     @staticmethod
-    def _source_unit(text: str, start: int, end: int) -> _TextUnit:
-        while start < end and text[start].isspace():
-            start += 1
-        while end > start and text[end - 1].isspace():
-            end -= 1
-        return _TextUnit(text[start:end], [(start, end)])
+    def _fitting_end(
+        text: str, start: int, end: int, token_limit: int,
+        fits_context: Callable[[str], bool],
+    ) -> int:
+        low, high = start, min(end, start + token_limit * 4 + 3)
+        while low < high:
+            middle = (low + high + 1) // 2
+            value = text[start:middle]
+            if approximate_tokens(value) <= token_limit and fits_context(value):
+                low = middle
+            else:
+                high = middle - 1
+        return low
 
     @staticmethod
-    def _table_cells(line: str) -> List[str]:
-        return [cell.strip() for cell in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
-
-    def _is_table_header(self, header: str, separator: str) -> bool:
-        cells = self._table_cells(separator)
-        return (
-            "|" in header and "|" in separator
-            and len(self._table_cells(header)) == len(cells)
-            and all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells)
-        )
+    def _boundary_end(text: str, start: int, end: int) -> Optional[int]:
+        lower = start + (end - start) // 2
+        for pattern in _BOUNDARIES:
+            choices: List[int] = []
+            for match in pattern.finditer(text, start, end):
+                if match.end() < lower:
+                    continue
+                if text[match.start()] == ".":
+                    if match.start() + 1 < len(text) and not text[match.start() + 1].isspace():
+                        continue
+                    word = re.search(r"([A-Za-z]+)$", text[start:match.start()])
+                    if word and (len(word.group(1)) == 1 or word.group(1).lower() in {
+                        "dr", "mr", "mrs", "ms", "prof", "vs", "etc",
+                    }):
+                        continue
+                choices.append(match.end())
+            if choices:
+                return choices[-1]
+        return None
 
     @staticmethod
     def _closes_fence(line: str, fence: str) -> bool:
@@ -405,16 +486,10 @@ class MedicalParentChildChunker:
         return None
 
     @staticmethod
-    def _protected(text: str) -> bool:
-        return any(marker in text.lower() for marker in _PROTECTED_MARKERS) or bool(
-            re.search(r"(?<![\d.])\d+(?:\.\d+)?\s*(?:mg|g|μg|ug|ml|mmol|IU|单位)(?![a-z])", text, re.I)
-        )
-
-    @staticmethod
     def _context(document: Document, path: Sequence[str], text: str) -> str:
         return (
-            f"文档: {document.title}\n发布方: {document.publisher}\n"
-            f"版本: {document.version}\n章节: {' > '.join(path)}\n正文: {text}"
+            f"Document: {document.title}\nPublisher: {document.publisher}\n"
+            f"Version: {document.version}\nSection: {' > '.join(path)}\nContent: {text}"
         )
 
     @staticmethod

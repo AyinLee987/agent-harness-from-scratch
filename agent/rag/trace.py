@@ -10,16 +10,19 @@ from contextvars import ContextVar
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 from urllib.parse import urlsplit
 
-from .models import Evidence, EvidenceBundle
+from .models import Evidence, EvidenceBundle, EvidenceContext
 
 _MAX_TEXT_CHARS = 8000
 _MAX_CANDIDATES = 60
 _MAX_EVIDENCE = 16
+_MAX_DELIVERY_IDS = 60
+_MAX_SOURCE_SPANS = 64
 _MAX_PAYLOAD_BYTES = 256 * 1024
 _OBSERVER: ContextVar[Optional[Tuple[Callable[[Dict[str, Any]], None], str]]] = ContextVar(
     "rag_trace_observer", default=None,
 )
 _ORIGIN: ContextVar[str] = ContextVar("rag_trace_origin", default="unknown")
+_DEFERRED: ContextVar[bool] = ContextVar("rag_trace_deferred", default=False)
 
 
 @contextmanager
@@ -44,14 +47,30 @@ def retrieval_origin(origin: str) -> Iterator[None]:
         _ORIGIN.reset(token)
 
 
-def emit_retrieval_trace(bundle: EvidenceBundle) -> None:
+@contextmanager
+def defer_retrieval_trace() -> Iterator[None]:
+    """Let an adapter finish budget selection before emitting one delivery trace.
+
+    Suppressed events are not queued or replayed. The adapter explicitly emits
+    its completed context after leaving this scope, while its origin is bound.
+    """
+    token = _DEFERRED.set(True)
+    try:
+        yield
+    finally:
+        _DEFERRED.reset(token)
+
+
+def emit_retrieval_trace(bundle: EvidenceBundle, context: Optional[EvidenceContext] = None) -> None:
     """Emit at most once per logical retrieval; diagnostics never block an answer."""
+    if _DEFERRED.get():
+        return
     binding = _OBSERVER.get()
     if binding is None:
         return
     observer, agent_name = binding
     try:
-        observer(_build_payload(bundle, agent_name, _ORIGIN.get()))
+        observer(_build_payload(bundle, agent_name, _ORIGIN.get(), context))
     except Exception:
         # Display diagnostics are best-effort, including a failing observer.
         # Do not log the payload: it can contain sensitive medical questions.
@@ -137,7 +156,104 @@ def _payload_size(payload: Dict[str, Any]) -> int:
     return len(json.dumps(payload, ensure_ascii=True, allow_nan=False).encode("ascii"))
 
 
-def _build_payload(bundle: EvidenceBundle, agent_name: str, origin: str) -> Dict[str, Any]:
+def _bounded_ids(values: Any) -> Tuple[List[str], bool]:
+    if not isinstance(values, list):
+        return [], True
+    result = []
+    truncated = len(values) > _MAX_DELIVERY_IDS
+    for value in values[:_MAX_DELIVERY_IDS]:
+        if not isinstance(value, str):
+            truncated = True
+            continue
+        text, shortened = _bounded(value, 256)
+        result.append(text)
+        truncated = truncated or shortened
+    return result, truncated
+
+
+def _offset(value: Any) -> Optional[int]:
+    return value if type(value) is int and 0 <= value <= 1_000_000_000_000 else None
+
+
+def _source_window(raw: Dict[str, Any]) -> Dict[str, Any]:
+    row: Dict[str, Any] = {}
+    metadata_truncated = False
+    for key in ("document_id", "parent_chunk_id"):
+        value = raw.get(key)
+        row[key], shortened = _bounded(value, 256)
+        if key == "parent_chunk_id" and value is None:
+            row[key] = None
+        metadata_truncated = metadata_truncated or shortened
+    row["chunk_ids"], row["chunk_ids_truncated"] = _bounded_ids(raw.get("chunk_ids", []))
+    metadata_truncated = metadata_truncated or row["chunk_ids_truncated"]
+    start, end = _offset(raw.get("start")), _offset(raw.get("end"))
+    if start is None or end is None or start >= end:
+        start, end = None, None
+        metadata_truncated = True
+    row["start"], row["end"] = start, end
+    citation_index = raw.get("citation_index")
+    if type(citation_index) is int and 0 < citation_index <= 1_000_000_000:
+        row["citation_index"] = citation_index
+    elif citation_index is not None:
+        metadata_truncated = True
+    row["text"], row["text_truncated"] = _bounded(raw.get("text"), _MAX_TEXT_CHARS)
+    raw_spans = raw.get("source_spans", [])
+    row["source_spans"] = []
+    spans_truncated = not isinstance(raw_spans, list)
+    if isinstance(raw_spans, list):
+        spans_truncated = len(raw_spans) > _MAX_SOURCE_SPANS
+        for span in raw_spans[:_MAX_SOURCE_SPANS]:
+            if not isinstance(span, dict):
+                spans_truncated = True
+                continue
+            left, right = _offset(span.get("start")), _offset(span.get("end"))
+            if (left is None or right is None or left >= right or start is None
+                    or end is None or left < start or right > end):
+                spans_truncated = True
+                continue
+            bounded_span: Dict[str, Any] = {"start": left, "end": right}
+            if "chunk_id" in span:
+                if not isinstance(span["chunk_id"], str):
+                    spans_truncated = True
+                else:
+                    bounded_span["chunk_id"], shortened = _bounded(span["chunk_id"], 256)
+                    spans_truncated = spans_truncated or shortened
+            row["source_spans"].append(bounded_span)
+    row["source_spans_truncated"] = spans_truncated
+    row["metadata_truncated"] = metadata_truncated or spans_truncated
+    return row
+
+
+def _delivery(context: EvidenceContext) -> Dict[str, Any]:
+    selected, selected_truncated = _bounded_ids(context.selected_ids)
+    omitted, omitted_truncated = _bounded_ids(context.omitted_ids)
+    status, status_truncated = _bounded(context.status.value, 64)
+    raw_windows = context.source_windows
+    windows = []
+    windows_truncated = not isinstance(raw_windows, list)
+    if isinstance(raw_windows, list):
+        windows_truncated = len(raw_windows) > _MAX_EVIDENCE
+        for raw in raw_windows[:_MAX_EVIDENCE]:
+            if not isinstance(raw, dict):
+                windows_truncated = True
+                continue
+            windows.append(_source_window(raw))
+    return {
+        "status": status,
+        "selected_count": len(context.selected_ids) if isinstance(context.selected_ids, list) else 0,
+        "omitted_count": len(context.omitted_ids) if isinstance(context.omitted_ids, list) else 0,
+        "source_window_count": len(raw_windows) if isinstance(raw_windows, list) else 0,
+        "selected_ids": selected, "omitted_ids": omitted, "source_windows": windows,
+        "selected_ids_truncated": selected_truncated, "omitted_ids_truncated": omitted_truncated,
+        "source_windows_truncated": windows_truncated,
+        "truncated": (status_truncated or selected_truncated or omitted_truncated or windows_truncated
+                      or any(row["text_truncated"] or row["metadata_truncated"] for row in windows)),
+    }
+
+
+def _build_payload(
+    bundle: EvidenceBundle, agent_name: str, origin: str, context: Optional[EvidenceContext] = None,
+) -> Dict[str, Any]:
     payload: Dict[str, Any] = {
         "retrieval_id": uuid.uuid4().hex[:8],
         "evidence_count": len(bundle.evidence),
@@ -152,10 +268,14 @@ def _build_payload(bundle: EvidenceBundle, agent_name: str, origin: str) -> Dict
         ("agent_name", agent_name, 128),
         ("origin", origin, 32),
         ("query", bundle.query.original, 4000),
-        ("status", bundle.status.value, 64),
+        ("status", (context.status if context is not None else bundle.status).value, 64),
     ):
         payload[key], truncated = _bounded(value, limit)
         payload["payload_truncated"] = payload["payload_truncated"] or truncated
+    if context is not None:
+        payload["retrieval_status"], truncated = _bounded(bundle.status.value, 64)
+        payload["delivery"] = _delivery(context)
+        payload["payload_truncated"] = payload["payload_truncated"] or truncated or payload["delivery"]["truncated"]
     for key, values, limit in (
         ("degraded_components", bundle.degraded_components, 128),
         ("missing_information", bundle.missing_information, 512),
@@ -171,23 +291,35 @@ def _build_payload(bundle: EvidenceBundle, agent_name: str, origin: str) -> Dict
         or any(row["text_truncated"] or row["metadata_truncated"]
                for row in payload["candidates"] + payload["evidence"])
     )
-    # Evidence used for the answer takes priority over diagnostic candidates.
-    # When even evidence is too large, preserve its rows by shortening bodies
-    # first; remove rows only if their bounded metadata alone exceeds the cap.
+    # Selected and delivered evidence take priority over diagnostic candidates.
+    # Shorten bodies before removing rows, marking every lossy display operation.
+    # Delivery metadata also participates in the same cap; it is not a sidecar
+    # through which an unbounded source window can enter the event stream.
     while _payload_size(payload) > _MAX_PAYLOAD_BYTES:
         payload["payload_truncated"] = True
         if payload["candidates"]:
             payload["candidates"].pop()
             payload["candidates_truncated"] = True
             continue
-        with_text = [row for row in payload["evidence"] if row["text"]]
+        delivery = payload.get("delivery")
+        windows = delivery["source_windows"] if delivery else []
+        with_text = [row for row in payload["evidence"] + windows if row["text"]]
         if with_text:
             row = max(with_text, key=lambda item: len(item["text"]))
             row["text"] = row["text"][:len(row["text"]) // 2]
             row["text_truncated"] = True
+            if delivery and any(row is window for window in windows):
+                delivery["truncated"] = True
         elif payload["evidence"]:
             payload["evidence"].pop()
             payload["evidence_truncated"] = True
+        elif windows:
+            windows.pop()
+            delivery["source_windows_truncated"] = delivery["truncated"] = True
+        elif delivery and (delivery["selected_ids"] or delivery["omitted_ids"]):
+            field = "omitted_ids" if delivery["omitted_ids"] else "selected_ids"
+            delivery[field].pop()
+            delivery[field + "_truncated"] = delivery["truncated"] = True
         else:
             # The bounded envelope alone is below the cap by construction.
             break

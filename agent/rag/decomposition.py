@@ -12,12 +12,12 @@ The three modes, and why only one of them gets pre-split sub-questions:
 
 * ``single_hop`` -- one retrieval answers it. No decomposition needed.
 * ``parallel`` -- multiple *independent* sub-questions bundled into one
-  message (e.g. "孕妇能不能吃布洛芬？另外成人推荐剂量是多少？"). Each
+  message (e.g. "Can pregnant patients take ibuprofen? What is the recommended adult dose?"). Each
   sub-question's full text is already knowable from the original message,
   so they can all be retrieved separately and merged.
 * ``sequential`` -- a later sub-question's content depends on an earlier
-  retrieval's *result* (e.g. "治疗高血压的一线药物在老年人的推荐剂量是多
-  少？" -- the drug name isn't in the question, it only exists after the
+  retrieval's *result* (e.g. "What dose of the first-line hypertension drug is recommended for older adults?"
+  -- the drug name isn't in the question, it only exists after the
   first hop runs). This genuinely cannot be pre-split at classification
   time: the second sub-question's text doesn't exist yet. Rather than fake
   a split, this mode is left to the agent's own ``medical_evidence_search``
@@ -53,23 +53,19 @@ class QueryDecomposer(Protocol):
         ...
 
 
-_SYSTEM_PROMPT = """你是一个检索问题分类器。给定用户的一句提问，判断它属于以下三类中的哪一类：
+_SYSTEM_PROMPT = """You classify retrieval questions. Given a user question, choose one of three modes:
 
-1. single_hop：一次检索就能回答，或者虽然复杂但是围绕同一个主体的单一问题。
-2. parallel：包含多个互相独立、谁先谁后无所谓的子问题（每个子问题单独拿出来都是完整、可检索的）。
-3. sequential：后一部分依赖前一部分检索出的具体结果才能提问（比如后半句提到的实体，
-   其实是前半句在问"是什么"，本身还不知道具体是什么）——这种情况后续子问题的具体内容
-   现在还不存在，不要编造。
+1. single_hop: one retrieval can answer it, or it is a single question about one subject despite its complexity.
+2. parallel: it contains independent subquestions that can be retrieved in any order. Each subquestion is complete and searchable on its own.
+3. sequential: a later question depends on a specific result from an earlier retrieval. For example, the second part refers to an entity whose identity the first part is asking for. The later subquestion's concrete content is not yet known; do not invent it.
 
-只输出一个 JSON 对象，不要有任何其他文字：
-{"mode": "single_hop" | "parallel" | "sequential", "subquestions": [...], "reasoning": "一句话说明判断依据"}
+Return only one JSON object, with no surrounding text:
+{"mode": "single_hop" | "parallel" | "sequential", "subquestions": [...], "reasoning": "one-sentence rationale"}
 
-规则：
-- mode 是 "parallel" 时，subquestions 必须是 2 个以上完整、独立、可直接拿去检索的问题
-  （每个都要包含足够的上下文，不能是"另外呢"这种省略主语的片段）。
-- mode 是 "single_hop" 或 "sequential" 时，subquestions 必须是空数组 []——sequential
-  不预先编造依赖前一跳结果才能确定的子问题内容。
-- 无法确定时，默认输出 single_hop。"""
+Rules:
+- For parallel, subquestions must contain at least two complete, independent, directly searchable questions. Each needs enough context; do not use fragments such as "what about the other one?" Keep the user's original language and entities.
+- For single_hop or sequential, subquestions must be an empty array []. Do not invent sequential follow-up questions before the earlier retrieval result is known.
+- If uncertain, choose single_hop."""
 
 
 class LLMQueryDecomposer:

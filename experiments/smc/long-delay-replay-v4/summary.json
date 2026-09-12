@@ -1,0 +1,240 @@
+{
+  "scenario_count": 36,
+  "complete_count": 30,
+  "data_gaps": [
+    {
+      "source_id": "long-mobile_data-sa-2",
+      "delay": 1,
+      "mode": "sa",
+      "gap": {
+        "role": "drafter",
+        "virtual_time": 4.71035209982656,
+        "state_hash": "bda48ffc01b20642bb90cace1093d970a37b65e09d87ac994db10b7580610b08",
+        "prompt_key": "dfe294eb5fd460254bd7f446200536b6fd2eb619eeb9934373c1df788196910f"
+      }
+    },
+    {
+      "source_id": "long-mobile_data-sa-2",
+      "delay": 1,
+      "mode": "smc",
+      "gap": {
+        "role": "drafter",
+        "virtual_time": 4.71035209982656,
+        "state_hash": "bda48ffc01b20642bb90cace1093d970a37b65e09d87ac994db10b7580610b08",
+        "prompt_key": "dfe294eb5fd460254bd7f446200536b6fd2eb619eeb9934373c1df788196910f"
+      }
+    },
+    {
+      "source_id": "long-mobile_data-sa-2",
+      "delay": 2,
+      "mode": "sa",
+      "gap": {
+        "role": "drafter",
+        "virtual_time": 4.71035209982656,
+        "state_hash": "bda48ffc01b20642bb90cace1093d970a37b65e09d87ac994db10b7580610b08",
+        "prompt_key": "dfe294eb5fd460254bd7f446200536b6fd2eb619eeb9934373c1df788196910f"
+      }
+    },
+    {
+      "source_id": "long-mobile_data-sa-2",
+      "delay": 2,
+      "mode": "smc",
+      "gap": {
+        "role": "drafter",
+        "virtual_time": 4.71035209982656,
+        "state_hash": "bda48ffc01b20642bb90cace1093d970a37b65e09d87ac994db10b7580610b08",
+        "prompt_key": "dfe294eb5fd460254bd7f446200536b6fd2eb619eeb9934373c1df788196910f"
+      }
+    },
+    {
+      "source_id": "long-mobile_data-sa-2",
+      "delay": 4,
+      "mode": "sa",
+      "gap": {
+        "role": "drafter",
+        "virtual_time": 4.71035209982656,
+        "state_hash": "bda48ffc01b20642bb90cace1093d970a37b65e09d87ac994db10b7580610b08",
+        "prompt_key": "dfe294eb5fd460254bd7f446200536b6fd2eb619eeb9934373c1df788196910f"
+      }
+    },
+    {
+      "source_id": "long-mobile_data-sa-2",
+      "delay": 4,
+      "mode": "smc",
+      "gap": {
+        "role": "drafter",
+        "virtual_time": 4.71035209982656,
+        "state_hash": "bda48ffc01b20642bb90cace1093d970a37b65e09d87ac994db10b7580610b08",
+        "prompt_key": "dfe294eb5fd460254bd7f446200536b6fd2eb619eeb9934373c1df788196910f"
+      }
+    }
+  ],
+  "balanced_source_ids": [
+    "long-mobile_data-sa-1",
+    "long-mobile_data-sa-3"
+  ],
+  "aggregate": [
+    {
+      "actor_delay": 0,
+      "mode": "sequential",
+      "paired_sources": 2,
+      "virtual_seconds": 33.34340129991763,
+      "token_proxy": 114048,
+      "actor_calls": 34,
+      "drafter_calls": 0,
+      "macro_actions": 0,
+      "tool_tokens": 330000,
+      "ready_two_step_events": 0
+    },
+    {
+      "actor_delay": 0,
+      "mode": "sa",
+      "paired_sources": 2,
+      "virtual_seconds": 31.59863774995321,
+      "token_proxy": 240494.5,
+      "actor_calls": 34,
+      "drafter_calls": 34,
+      "macro_actions": 0,
+      "tool_tokens": 330000,
+      "ready_two_step_events": 1
+    },
+    {
+      "actor_delay": 0,
+      "mode": "smc",
+      "paired_sources": 2,
+      "virtual_seconds": 31.35807000008646,
+      "token_proxy": 238971,
+      "actor_calls": 33.5,
+      "drafter_calls": 34,
+      "macro_actions": 0.5,
+      "tool_tokens": 330000,
+      "ready_two_step_events": 1
+    },
+    {
+      "actor_delay": 1,
+      "mode": "sequential",
+      "paired_sources": 2,
+      "virtual_seconds": 67.34340129991763,
+      "token_proxy": 114048,
+      "actor_calls": 34,
+      "drafter_calls": 0,
+      "macro_actions": 0,
+      "tool_tokens": 330000,
+      "ready_two_step_events": 0
+    },
+    {
+      "actor_delay": 1,
+      "mode": "sa",
+      "paired_sources": 2,
+      "virtual_seconds": 64.0434012999176,
+      "token_proxy": 240494.5,
+      "actor_calls": 34,
+      "drafter_calls": 34,
+      "macro_actions": 0,
+      "tool_tokens": 330000,
+      "ready_two_step_events": 32
+    },
+    {
+      "actor_delay": 1,
+      "mode": "smc",
+      "paired_sources": 2,
+      "virtual_seconds": 41.82333319977624,
+      "token_proxy": 198422.5,
+      "actor_calls": 22,
+      "drafter_calls": 34,
+      "macro_actions": 12,
+      "tool_tokens": 330000,
+      "ready_two_step_events": 19
+    },
+    {
+      "actor_delay": 2,
+      "mode": "sequential",
+      "paired_sources": 2,
+      "virtual_seconds": 101.34340129991756,
+      "token_proxy": 114048,
+      "actor_calls": 34,
+      "drafter_calls": 0,
+      "macro_actions": 0,
+      "tool_tokens": 330000,
+      "ready_two_step_events": 0
+    },
+    {
+      "actor_delay": 2,
+      "mode": "sa",
+      "paired_sources": 2,
+      "virtual_seconds": 98.0434012999176,
+      "token_proxy": 240494.5,
+      "actor_calls": 34,
+      "drafter_calls": 34,
+      "macro_actions": 0,
+      "tool_tokens": 330000,
+      "ready_two_step_events": 32
+    },
+    {
+      "actor_delay": 2,
+      "mode": "smc",
+      "paired_sources": 2,
+      "virtual_seconds": 63.82333319977624,
+      "token_proxy": 198422.5,
+      "actor_calls": 22,
+      "drafter_calls": 34,
+      "macro_actions": 12,
+      "tool_tokens": 330000,
+      "ready_two_step_events": 20
+    },
+    {
+      "actor_delay": 4,
+      "mode": "sequential",
+      "paired_sources": 2,
+      "virtual_seconds": 169.3434012999175,
+      "token_proxy": 114048,
+      "actor_calls": 34,
+      "drafter_calls": 0,
+      "macro_actions": 0,
+      "tool_tokens": 330000,
+      "ready_two_step_events": 0
+    },
+    {
+      "actor_delay": 4,
+      "mode": "sa",
+      "paired_sources": 2,
+      "virtual_seconds": 166.0434012999176,
+      "token_proxy": 240494.5,
+      "actor_calls": 34,
+      "drafter_calls": 34,
+      "macro_actions": 0,
+      "tool_tokens": 330000,
+      "ready_two_step_events": 32
+    },
+    {
+      "actor_delay": 4,
+      "mode": "smc",
+      "paired_sources": 2,
+      "virtual_seconds": 107.82333319977624,
+      "token_proxy": 198422.5,
+      "actor_calls": 22,
+      "drafter_calls": 34,
+      "macro_actions": 12,
+      "tool_tokens": 330000,
+      "ready_two_step_events": 20
+    }
+  ],
+  "audit": {
+    "all_responses_backed_by_same_role_state_prompt": true,
+    "no_live_api_calls_or_tokens": true,
+    "recorded_token_proxy_reconciles": true,
+    "uniform_actor_delay": true,
+    "no_future_tool_commit": true,
+    "one_commit_per_tool": true,
+    "tool_cost_reconciles": true,
+    "no_low_gain_gate": true,
+    "all_scenarios_recorded": true,
+    "zero_delay_original_reproduced": true,
+    "own_sources_unchanged": true,
+    "input_artifacts_unchanged": true,
+    "previous_sources_unchanged": true
+  },
+  "new_api_calls": 0,
+  "new_real_model_tokens": 0,
+  "recorded_future_preserved_complete_runs": 30
+}

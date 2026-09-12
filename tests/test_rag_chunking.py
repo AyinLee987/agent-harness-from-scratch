@@ -65,7 +65,7 @@ def test_plain_pipe_lines_are_not_mistaken_for_markdown_tables():
     body = "\n".join(item.text for item in _children(MedicalParentChildChunker(), document))
     assert "A | B is a choice, not a table." in body
     assert "Keep this explanation." in body
-    assert "表头:" not in body
+    assert "Table header:" not in body
 
 
 def test_table_rows_repeat_headers_and_record_real_source_spans():
@@ -77,11 +77,11 @@ def test_table_rows_repeat_headers_and_record_real_source_spans():
     chunker = MedicalParentChildChunker(target_tokens=20, min_tokens=5, max_tokens=45)
     chunks = chunker.chunk(document)
     children = [item for item in chunks if item.chunk_type == "child"]
-    table_chunks = [item for item in children if "表行:" in item.text]
+    table_chunks = [item for item in children if item.metadata.get("table_id")]
     assert table_chunks
     assert all("Population | Instruction" in item.text for item in table_chunks)
     for item in table_chunks:
-        assert item.metadata["source_format"] == "markdown_table_rows"
+        assert item.metadata["source_format"] == "markdown_table"
         for span in item.metadata["source_spans"]:
             assert item.char_start <= span["start"] < span["end"] <= item.char_end
             assert document.normalized_content[span["start"]:span["end"]] in item.text
@@ -110,7 +110,7 @@ def test_fenced_markdown_examples_do_not_create_sections_or_tables():
     children = _children(MedicalParentChildChunker(), document)
     assert children[0].section_path == [document.title, "Notes"]
     assert "# This is code" in children[0].text
-    assert "表头:" not in children[0].text
+    assert "Table header:" not in children[0].text
     assert children[-1].section_path == [document.title, "Next"]
 
 
@@ -138,39 +138,51 @@ def test_small_tail_does_not_push_previous_chunk_past_maximum():
     assert all(item.token_count <= 100 for item in children)
 
 
-def test_medical_paragraph_keeps_dose_population_and_conditions_together():
+def test_medical_paragraph_uses_bounded_cores_and_neighbor_context():
     content = "成人肾功能不全患者需由医生评估。用法用量：每日 5 mg；若出现不良反应，应暂停并就医。"
     document = _document("## 示例\n" + content)
     chunker = MedicalParentChildChunker(target_tokens=20, min_tokens=5, max_tokens=30)
     children = _children(chunker, document)
-    assert len(children) == 1
-    assert children[0].text == normalize_document_text(content)
+    assert len(children) > 1
+    assert all(item.token_count <= 30 for item in children)
+    assert "".join(item.text for item in children) == normalize_document_text(content)
+    window = children[0].metadata["context_spans"][0]
+    assert "不良反应" in document.normalized_content[window["start"]:window["end"]]
 
 
-def test_oversized_protected_paragraph_is_preserved_and_reported():
+def test_oversized_protected_paragraph_is_bounded_without_losing_source():
     document = _document("## 示例\n用法用量：" + "甲" * 200 + "；仅按医生处方使用。")
     chunker = MedicalParentChildChunker(target_tokens=40, min_tokens=10, max_tokens=60)
     chunks = chunker.chunk(document)
-    assert len([item for item in chunks if item.chunk_type == "child"]) == 1
-    assert chunker.validate(document, chunks).warnings
+    children = [item for item in chunks if item.chunk_type == "child"]
+    parent = next(item for item in chunks if item.chunk_type == "parent")
+    assert len(children) > 1
+    assert all(item.token_count <= 60 for item in children)
+    assert "".join(item.text for item in children) == parent.text
+    assert chunker.validate(document, chunks).valid
+    assert not chunker.validate(document, chunks).warnings
 
 
-def test_medical_section_heading_and_adjacent_chinese_dose_protect_paragraphs():
+def test_medical_heading_and_adjacent_chinese_dose_do_not_bypass_the_limit():
     chunker = MedicalParentChildChunker(target_tokens=20, min_tokens=5, max_tokens=30)
     document = _document("## Contraindications\n" + "Background condition. " * 15)
-    assert len(_children(chunker, document)) == 1
+    assert len(_children(chunker, document)) > 1
+    assert all(item.token_count <= 30 for item in _children(chunker, document))
     document = _document("## 示例\n服用5 mg后，" + "甲" * 50 + "；请遵医嘱。")
-    assert len(_children(chunker, document)) == 1
+    assert len(_children(chunker, document)) > 1
+    assert all(item.token_count <= 30 for item in _children(chunker, document))
 
 
-def test_evidence_grade_after_blank_line_stays_with_recommendation():
+def test_evidence_grade_after_blank_line_is_available_through_neighbor_context():
     document = _document("## 建议\n推荐意见：" + "甲" * 40 + "。\n\n证据等级：A。")
     chunker = MedicalParentChildChunker(target_tokens=20, min_tokens=5, max_tokens=30)
     children = _children(chunker, document)
-    assert len(children) == 1
-    assert children[0].evidence_grade == "A"
-    assert "推荐意见" in children[0].text
-    assert document.normalized_content[children[0].char_start:children[0].char_end] == children[0].text
+    assert len(children) > 1
+    assert all(item.token_count <= 30 for item in children)
+    qualified = next(item for item in children if item.evidence_grade == "A")
+    window = qualified.metadata["context_spans"][0]
+    assert "推荐意见" in document.normalized_content[window["start"]:window["end"]]
+    assert document.normalized_content[qualified.char_start:qualified.char_end] == qualified.text
 
 
 def test_validation_rejects_in_range_offsets_that_point_to_wrong_text():
@@ -190,10 +202,10 @@ def test_normalization_preserves_markdown_indentation():
 
 def test_chunker_version_change_reprocesses_existing_identical_document():
     repository = InMemoryRAGRepository()
-    previous = RAGIngestionService(repository, MedicalParentChildChunker(version="medical-parent-child-v1"))
+    previous = RAGIngestionService(repository, MedicalParentChildChunker(version="medical-parent-child-v2"))
     first = previous.ingest_text(logical_id="notes", title="Notes", content="## Notes\nSome background.")
     current = RAGIngestionService(repository, MedicalParentChildChunker())
     second = current.ingest_text(logical_id="notes", title="Notes", content="## Notes\nSome background.")
     assert not second.skipped
     assert second.document.id != first.document.id
-    assert second.document.chunker_version == "medical-parent-child-v2"
+    assert second.document.chunker_version == "medical-parent-child-v5"

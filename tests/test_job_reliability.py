@@ -32,7 +32,10 @@ def _write_once(path: str) -> str:
 @tool
 def _blocked_tool(pid_path: str) -> str:
     """Ignore cancellation completely, making process termination necessary."""
-    Path(pid_path).write_text(str(os.getpid()), encoding="utf-8")
+    # Existence is the parent's readiness signal; publish only complete bytes.
+    pending = Path(pid_path).with_suffix(".pending")
+    pending.write_text(str(os.getpid()), encoding="utf-8")
+    pending.replace(pid_path)
     time.sleep(30)
     return "should never complete"
 
@@ -46,7 +49,8 @@ def _spawn_blocked_descendant(pid_path: str) -> str:
     subprocess.Popen([
         sys.executable, "-c",
         "import os,sys,time; from pathlib import Path; "
-        "Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(30)",
+        "target=Path(sys.argv[1]); pending=target.with_suffix('.pending'); "
+        "pending.write_text(str(os.getpid())); pending.replace(target); time.sleep(30)",
         pid_path,
     ])
     time.sleep(30)

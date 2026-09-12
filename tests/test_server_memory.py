@@ -13,6 +13,7 @@ is what's under test.
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 
 from app import server
 from agent import (
@@ -25,9 +26,11 @@ from agent import (
     Usage,
 )
 from agent.memory import LLMEmbeddingProvider
+from agent.memory.models import MemoryCandidate, MemoryKind, utc_now
 
 
 def _install_memory_manager() -> MemoryManager:
+    """Install the legacy extractor without automatic consolidation."""
     manager = MemoryManager(
         LLMEmbeddingProvider(MockLLM(), model_id="test:hash"),
         extractor=ExplicitRequestMemoryExtractor(),
@@ -53,6 +56,7 @@ def test_memory_search_tool_and_hook_are_wired_when_manager_is_set():
         orchestrator, leader = server._build_leader_runtime()
         try:
             assert "memory_search" in leader.tools.names()
+            assert "memory_details" in leader.tools.names()
             assert leader.memory_manager is server.MEMORY_MANAGER
             assert leader.memory_namespace == server.MEMORY_NAMESPACE
             assert leader.memory_subject_id == server.MEMORY_SUBJECT_ID
@@ -62,11 +66,11 @@ def test_memory_search_tool_and_hook_are_wired_when_manager_is_set():
         server.MEMORY_MANAGER = None
 
 
-def test_explicit_remember_requests_persist_and_conflicting_facts_coexist(monkeypatch):
+def test_legacy_explicit_requests_persist_and_conflicting_facts_coexist(monkeypatch):
     """Two separate /api/run calls (two 'conversations', no conversation_id
     shared between them) -- 'remember I like coffee' then 'remember I don't
     like coffee'. Both must land as separate ACTIVE records: there is no
-    automatic conflict resolution by design (agent/memory/policy.py never
+    automatic conflict resolution in legacy mode (agent/memory/policy.py never
     supersedes on a plain 'remember ...' -- only MemoryManager.supersede()
     does, and nothing calls it here), so a contradiction is stored, not
     silently merged or overwritten.
@@ -137,5 +141,19 @@ def test_api_memory_endpoint_lists_active_records(monkeypatch):
         assert body["namespace"] == server.MEMORY_NAMESPACE
         assert body["subject_id"] == server.MEMORY_SUBJECT_ID
         assert [r["content"] for r in body["records"]] == ["我喜欢咖啡"]
+    finally:
+        server.MEMORY_MANAGER = None
+
+
+def test_api_memory_does_not_label_expired_rows_as_current():
+    manager = _install_memory_manager()
+    try:
+        manager.store_candidate(MemoryCandidate(
+            content="Temporary preference", kind=MemoryKind.USER_FACT,
+            namespace=server.MEMORY_NAMESPACE, subject_id=server.MEMORY_SUBJECT_ID,
+            source_type="user_message", explicit_user_request=True,
+            expires_at=utc_now() - timedelta(days=1),
+        ))
+        assert asyncio.run(server.list_memory())["records"] == []
     finally:
         server.MEMORY_MANAGER = None

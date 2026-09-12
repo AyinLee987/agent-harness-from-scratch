@@ -52,6 +52,7 @@ class AgentSpec:
     output_formats: List[str] = field(default_factory=lambda: ["text", "json"])
     enabled: bool = True
     capability_tools: Dict[str, List[str]] = field(default_factory=dict)
+    is_fallback: bool = False
 
     def __post_init__(self) -> None:
         if not self.name.strip():
@@ -71,6 +72,8 @@ class AgentSpec:
             raise ValueError("AgentSpec.output_formats must contain text and/or json.")
         if not isinstance(self.enabled, bool):
             raise ValueError("AgentSpec.enabled must be a boolean.")
+        if not isinstance(self.is_fallback, bool):
+            raise ValueError("AgentSpec.is_fallback must be a boolean.")
         if not isinstance(self.capability_tools, dict) or any(
             capability not in self.capabilities
             or not isinstance(tools, list)

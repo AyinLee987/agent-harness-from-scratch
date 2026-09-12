@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from agent import LLMResponse, MockLLM, ReActAgent, ToolCall, ToolRegistry, Usage, tool
@@ -158,3 +160,157 @@ def test_model_cannot_execute_a_tool_removed_by_the_contract():
     worker = registry.prepare("worker", parse_contract({"allowed_tools": ["calculator"]}))
     worker.run("Attempt the unavailable deployment tool.")
     assert effects == []
+
+
+def _fallback(**changes):
+    spec = AgentSpec(
+        "generalist", "Handles tasks across research, analysis, and calculations.",
+        capabilities=["web_fetch", "calculation", "analysis"],
+        aliases=["researcher", "analyst", "fetch", "calculate", "math", "网页", "计算"],
+        tool_names=["fetch", "calculator"],
+        capability_tools={"web_fetch": ["fetch"], "calculation": ["calculator"]},
+        is_fallback=True,
+    )
+    return replace(spec, **changes)
+
+
+@pytest.mark.parametrize("task, expected", [
+    ("请计算这些数据的总和", "analyst"), ("Calculate these totals", "analyst"),
+    ("查阅来源并读取网页", "researcher"), ("Fetch the original source pages", "researcher"),
+])
+def test_matching_fallback_never_changes_specialist_choice_or_scores(task, expected):
+    baseline = select_agent(_specs(), "auto", task)
+    selection = select_agent([*_specs(), _fallback()], "auto", task)
+    assert selection.agent_name == expected
+    assert selection.scores == baseline.scores
+    assert "generalist" not in selection.scores
+
+
+@pytest.mark.parametrize("specialists", [[], _specs()])
+def test_unique_fallback_handles_tasks_without_a_specialist_match(specialists):
+    selection = select_agent([*specialists, _fallback()], "auto", "xyzzy unrecognized request")
+    assert selection.agent_name == "generalist"
+    assert "fallback" in selection.reason
+
+
+def test_unique_fallback_handles_tasks_without_an_eligible_specialist():
+    selection = select_agent(
+        [*_specs(), _fallback(tool_names=["fetch", "calculator", "deploy"])],
+        "auto", "publish a release", parse_contract({"required_tools": ["deploy"]}),
+    )
+    assert selection.agent_name == "generalist"
+    assert set(selection.excluded) == {"researcher", "analyst"}
+    assert "no eligible specialist" in selection.reason
+
+
+def test_fallback_does_not_displace_the_sole_specialist_satisfying_requirements():
+    selection = select_agent(
+        [*_specs(), _fallback()], "auto", "xyzzy unrecognized request",
+        parse_contract({"required_tools": ["calculator"]}),
+    )
+    assert selection.agent_name == "analyst"
+    assert "satisfying required capabilities/tools" in selection.reason
+
+
+def test_fallback_is_used_below_the_specialist_score_threshold():
+    selection = select_agent(
+        [*_specs(), _fallback()], "auto", "calculations", min_score=10.0,
+    )
+    assert selection.agent_name == "generalist"
+    assert 0 < selection.scores["analyst"] < 10.0
+
+
+@pytest.mark.parametrize("changes, requirements, message", [
+    ({"enabled": False}, {}, "disabled"),
+    ({}, {"required_tools": ["deploy"]}, "missing tools"),
+    ({}, {"required_capabilities": ["vision"]}, "missing capabilities"),
+    ({"tool_names": None}, {"required_tools": ["calculator"]}, "undeclared"),
+    ({"output_formats": ["text"]}, {"output_format": "json"}, "output format"),
+    ({}, {"required_capabilities": ["calculation"], "allowed_tools": []}, "exceed allowed_tools"),
+])
+@pytest.mark.parametrize("role", ["auto", "generalist"])
+def test_fallback_never_bypasses_hard_requirements(changes, requirements, message, role):
+    with pytest.raises(RecoverableToolError, match=message):
+        select_agent([_fallback(**changes)], role, "calculate", parse_contract(requirements))
+
+
+def test_disabled_fallback_does_not_hide_a_specialist_no_match():
+    with pytest.raises(RecoverableToolError, match="agent_selection.no_match"):
+        select_agent([*_specs(), _fallback(enabled=False)], "auto", "xyzzy unrecognized request")
+
+
+def test_explicit_fallback_is_allowed_even_when_a_specialist_matches():
+    selection = select_agent(
+        [*_specs(), _fallback()], "generalist", "calculate a sum",
+        parse_contract({"required_tools": ["calculator"]}),
+    )
+    assert selection.agent_name == "generalist"
+    assert selection.reason == "explicit role; requirements satisfied"
+
+
+def test_matching_specialist_ambiguity_is_not_silently_replaced_by_fallback():
+    specs = [
+        AgentSpec("one", "Reviews documents."),
+        AgentSpec("two", "Reviews documents."),
+        _fallback(),
+    ]
+    with pytest.raises(RecoverableToolError, match="agent_selection.ambiguous: multiple Workers match"):
+        select_agent(specs, "auto", "reviews documents")
+
+
+@pytest.mark.parametrize("specialists", [[], _specs()])
+def test_multiple_eligible_fallbacks_require_an_explicit_choice(specialists):
+    specs = [*specialists, _fallback(), _fallback(name="backup")]
+    with pytest.raises(RecoverableToolError, match="multiple eligible fallback Workers"):
+        select_agent(specs, "auto", "xyzzy unrecognized request")
+    assert select_agent(specs, "backup", "xyzzy unrecognized request").agent_name == "backup"
+
+
+def test_multiple_fallbacks_do_not_interfere_with_a_matching_specialist():
+    selection = select_agent(
+        [*_specs(), _fallback(), _fallback(name="backup")], "auto", "calculate a sum",
+    )
+    assert selection.agent_name == "analyst"
+
+
+def test_only_eligible_fallbacks_participate_in_fallback_ambiguity():
+    selection = select_agent(
+        [_fallback(), _fallback(name="backup", enabled=False)], "auto", "xyzzy unrecognized request",
+    )
+    assert selection.agent_name == "generalist"
+    assert selection.excluded == {"backup": ["disabled"]}
+
+
+@pytest.mark.parametrize("allowed_tools", [[], ["calculator"]])
+def test_fallback_prepare_keeps_the_request_tool_allowlist(allowed_tools):
+    registry = AgentRegistry()
+    registry.register(
+        AgentSpec("generalist", "General tasks.", tool_names=["calculator", "deploy"], is_fallback=True),
+        _worker,
+    )
+    contract = parse_contract({"allowed_tools": allowed_tools})
+    selection = registry.select("auto", "xyzzy unrecognized request", contract)
+    worker = registry.prepare(selection.agent_name, contract)
+    assert worker.tools.names() == allowed_tools
+
+
+def test_agent_specs_remain_specialists_by_default():
+    assert AgentSpec("worker", "A worker.").is_fallback is False
+
+
+@pytest.mark.parametrize("invalid", [None, "true", 0, 1])
+def test_fallback_marker_must_be_a_boolean(invalid):
+    with pytest.raises(ValueError, match="AgentSpec.is_fallback must be a boolean"):
+        AgentSpec("worker", "A worker.", is_fallback=invalid)
+
+
+def test_role_summary_explains_fallback_preference_and_omits_disabled_roles():
+    registry = AgentRegistry()
+    registry.register(_specs()[1], _worker)
+    registry.register(_fallback(), _worker)
+    registry.register(_fallback(name="disabled_fallback", enabled=False), _worker)
+    summary = registry.role_summary()
+    assert "analyst: Performs calculations and focused analysis." in summary
+    assert "generalist: Handles tasks across research, analysis, and calculations." in summary
+    assert "Fallback role; prefer a matching specialist." in summary
+    assert "disabled_fallback" not in summary

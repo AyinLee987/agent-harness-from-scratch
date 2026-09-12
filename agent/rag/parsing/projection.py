@@ -66,6 +66,33 @@ class ParsedProjection:
                     if block.start < span["end"] and span["start"] < block.end
                 ],
             }
+            context_spans = chunk.metadata.get("context_spans")
+            if context_spans is not None:
+                context_indices = set()
+                for span in context_spans:
+                    context_indices.update(range(bisect_right(ends, span["start"]), bisect_left(starts, span["end"])))
+                context_blocks = [self.blocks[index] for index in sorted(context_indices)]
+                if not context_blocks:
+                    raise ValueError(f"Chunk {chunk.id} has no parsed source for its context window.")
+                context_regions = [
+                    {**copy.deepcopy(region), "block_id": block.block_id}
+                    for block in context_blocks for region in block.source_regions
+                ]
+                context_pages = [region["page"] for region in context_regions if region.get("page") is not None]
+                chunk.metadata["context_parsing"] = {
+                    "asset_id": self.asset_id,
+                    "block_ids": [block.block_id for block in context_blocks],
+                    "extraction_methods": list(dict.fromkeys(block.extraction_method for block in context_blocks)),
+                    "source_regions": context_regions,
+                    "page_start": min(context_pages) if context_pages else None,
+                    "page_end": max(context_pages) if context_pages else None,
+                    "block_spans": [
+                        {"block_id": block.block_id, "start": max(block.start, span["start"]),
+                         "end": min(block.end, span["end"])}
+                        for block in context_blocks for span in context_spans
+                        if block.start < span["end"] and span["start"] < block.end
+                    ],
+                }
 
 
 def _fingerprint(parsed: ParsedDocument) -> str:

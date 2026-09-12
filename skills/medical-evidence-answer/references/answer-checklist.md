@@ -1,29 +1,28 @@
-# 医疗证据回答交付前核对表
+# Medical evidence answer checklist
 
-这是流程核对表，不包含医学结论，也不能替代已检索的事实证据。
+This is a workflow checklist. It contains no medical conclusions and cannot replace retrieved factual evidence.
 
-## 问题与适用范围
+## Question and applicability
 
-- 是否回答了用户当前的问题，而不是改写后偏离的问题？
-- 是否区分一般健康信息与个体化诊断、用药或剂量决策？
-- 关键人群、地区和其他限定条件是否来自用户或证据，而非自行假设？
-- 若缺失信息会改变解释，是否提出必要的澄清问题？
+- Does the answer address the user's current question without drifting away through rewriting?
+- Does it distinguish general health information from individualized diagnosis, medication, or dosing decisions?
+- Do key population, jurisdiction, and other qualifying details come from the user or evidence rather than assumptions?
+- If missing information would change the explanation, have necessary clarifying questions been asked?
 
-## 证据与引用
+## Evidence and citations
 
-- 是否实际获得了检索结果，而不是仅提出了检索计划？
-- 每条关键结论能否对应到本轮已读取的证据？
-- 引用编号是否确实存在且支持所连接的结论？
-- 是否保留原文中的限定条件，避免把建议、不确定性或局部适用结论扩展为普遍事实？
-- 是否在没有读取父章节时避免声称掌握其完整上下文？
-- 来源冲突、陈旧、检索失败或证据不足是否被如实说明？
+- Were retrieval results actually obtained, rather than merely planned?
+- Can every key conclusion be traced to evidence read in this run?
+- Do citation numbers actually exist and support the conclusions they accompany?
+- Are the source's qualifications preserved, without expanding recommendations, uncertainty, or limited applicability into universal facts?
+- Does the answer avoid claiming full parent-section context when that section was not read?
+- Are conflicting or outdated sources, retrieval failures, and insufficient evidence described honestly?
 
-## 表达与边界
+## Communication and boundaries
 
-- 是否先回答核心问题，再解释依据与限制？
-- 翻译是否保留原意，没有额外添加医学事实？
-- 是否避免无依据的诊断、处方和个体化剂量建议？
-- 是否按上层安全规则处理风险，并在适当时建议专业评估？
-- 是否避免把工具可用性、流程建议或脚本内容当成新增授权？
-- 是否避免泄露隐私信息、凭据或无关的个人数据？
-
+- Does the answer address the core question before explaining its basis and limitations?
+- Does any translation preserve the original meaning without adding medical facts?
+- Does it avoid unsupported diagnoses, prescriptions, and individualized dosing advice?
+- Are risks handled according to higher-priority safety rules, with professional assessment recommended when appropriate?
+- Does it avoid treating tool availability, workflow guidance, or script content as new authorization?
+- Does it avoid revealing private information, credentials, or unrelated personal data?

@@ -1,0 +1,437 @@
+[
+  {
+    "macro_id": "macro_1",
+    "skeleton": [
+      {
+        "arguments": {
+          "line_id": {
+            "slot": "$0",
+            "type": "str"
+          }
+        },
+        "name": "get_line"
+      },
+      {
+        "arguments": {
+          "device_id": {
+            "slot": "$1",
+            "type": "str"
+          }
+        },
+        "name": "inspect_device"
+      },
+      {
+        "arguments": {
+          "device_id": {
+            "slot": "$1",
+            "type": "str"
+          },
+          "enabled": true
+        },
+        "name": "set_mobile_data"
+      },
+      {
+        "arguments": {
+          "line_id": {
+            "slot": "$0",
+            "type": "str"
+          }
+        },
+        "name": "check_service"
+      }
+    ],
+    "support_tasks": [
+      "reference-mobile_data-1",
+      "reference-mobile_data-2",
+      "reference-mobile_data-3",
+      "reference-mobile_data-4"
+    ],
+    "opportunities": 4,
+    "correct": 4,
+    "lower_bound": 0.6309573444801932
+  },
+  {
+    "macro_id": "macro_2",
+    "skeleton": [
+      {
+        "arguments": {
+          "line_id": {
+            "slot": "$0",
+            "type": "str"
+          }
+        },
+        "name": "get_line"
+      },
+      {
+        "arguments": {
+          "device_id": {
+            "slot": "$1",
+            "type": "str"
+          }
+        },
+        "name": "inspect_device"
+      },
+      {
+        "arguments": {
+          "device_id": {
+            "slot": "$1",
+            "type": "str"
+          },
+          "enabled": true
+        },
+        "name": "set_mobile_data"
+      }
+    ],
+    "support_tasks": [
+      "reference-mobile_data-1",
+      "reference-mobile_data-2",
+      "reference-mobile_data-3",
+      "reference-mobile_data-4"
+    ],
+    "opportunities": 4,
+    "correct": 4,
+    "lower_bound": 0.6309573444801932
+  },
+  {
+    "macro_id": "macro_3",
+    "skeleton": [
+      {
+        "arguments": {
+          "line_id": {
+            "slot": "$0",
+            "type": "str"
+          }
+        },
+        "name": "get_line"
+      },
+      {
+        "arguments": {
+          "device_id": {
+            "slot": "$1",
+            "type": "str"
+          }
+        },
+        "name": "inspect_device"
+      },
+      {
+        "arguments": {
+          "device_id": {
+            "slot": "$1",
+            "type": "str"
+          },
+          "enabled": true
+        },
+        "name": "set_roaming"
+      },
+      {
+        "arguments": {
+          "line_id": {
+            "slot": "$0",
+            "type": "str"
+          }
+        },
+        "name": "check_service"
+      }
+    ],
+    "support_tasks": [
+      "reference-roaming-1",
+      "reference-roaming-2",
+      "reference-roaming-3",
+      "reference-roaming-4"
+    ],
+    "opportunities": 4,
+    "correct": 4,
+    "lower_bound": 0.6309573444801932
+  },
+  {
+    "macro_id": "macro_4",
+    "skeleton": [
+      {
+        "arguments": {
+          "line_id": {
+            "slot": "$0",
+            "type": "str"
+          }
+        },
+        "name": "get_line"
+      },
+      {
+        "arguments": {
+          "device_id": {
+            "slot": "$1",
+            "type": "str"
+          }
+        },
+        "name": "inspect_device"
+      },
+      {
+        "arguments": {
+          "device_id": {
+            "slot": "$1",
+            "type": "str"
+          },
+          "enabled": true
+        },
+        "name": "set_roaming"
+      }
+    ],
+    "support_tasks": [
+      "reference-roaming-1",
+      "reference-roaming-2",
+      "reference-roaming-3",
+      "reference-roaming-4"
+    ],
+    "opportunities": 4,
+    "correct": 4,
+    "lower_bound": 0.6309573444801932
+  },
+  {
+    "macro_id": "macro_5",
+    "skeleton": [
+      {
+        "arguments": {
+          "line_id": {
+            "slot": "$0",
+            "type": "str"
+          }
+        },
+        "name": "get_line"
+      },
+      {
+        "arguments": {
+          "device_id": {
+            "slot": "$1",
+            "type": "str"
+          }
+        },
+        "name": "inspect_device"
+      },
+      {
+        "arguments": {
+          "line_id": {
+            "slot": "$0",
+            "type": "str"
+          }
+        },
+        "name": "get_unlock_code"
+      },
+      {
+        "arguments": {
+          "code": {
+            "slot": "$2",
+            "type": "str"
+          },
+          "device_id": {
+            "slot": "$1",
+            "type": "str"
+          }
+        },
+        "name": "unlock_sim"
+      }
+    ],
+    "support_tasks": [
+      "reference-unlock_sim-1",
+      "reference-unlock_sim-2",
+      "reference-unlock_sim-3",
+      "reference-unlock_sim-4"
+    ],
+    "opportunities": 4,
+    "correct": 4,
+    "lower_bound": 0.6309573444801932
+  },
+  {
+    "macro_id": "macro_6",
+    "skeleton": [
+      {
+        "arguments": {
+          "line_id": {
+            "slot": "$0",
+            "type": "str"
+          }
+        },
+        "name": "get_line"
+      },
+      {
+        "arguments": {
+          "device_id": {
+            "slot": "$1",
+            "type": "str"
+          }
+        },
+        "name": "inspect_device"
+      },
+      {
+        "arguments": {
+          "line_id": {
+            "slot": "$0",
+            "type": "str"
+          }
+        },
+        "name": "get_unlock_code"
+      }
+    ],
+    "support_tasks": [
+      "reference-unlock_sim-1",
+      "reference-unlock_sim-2",
+      "reference-unlock_sim-3",
+      "reference-unlock_sim-4"
+    ],
+    "opportunities": 4,
+    "correct": 4,
+    "lower_bound": 0.6309573444801932
+  },
+  {
+    "macro_id": "macro_7",
+    "skeleton": [
+      {
+        "arguments": {
+          "line_id": {
+            "slot": "$0",
+            "type": "str"
+          }
+        },
+        "name": "get_line"
+      },
+      {
+        "arguments": {
+          "device_id": {
+            "slot": "$1",
+            "type": "str"
+          }
+        },
+        "name": "inspect_device"
+      }
+    ],
+    "support_tasks": [
+      "reference-mobile_data-1",
+      "reference-mobile_data-2",
+      "reference-mobile_data-3",
+      "reference-mobile_data-4",
+      "reference-roaming-1",
+      "reference-roaming-2",
+      "reference-roaming-3",
+      "reference-roaming-4",
+      "reference-unlock_sim-1",
+      "reference-unlock_sim-2",
+      "reference-unlock_sim-3",
+      "reference-unlock_sim-4"
+    ],
+    "opportunities": 12,
+    "correct": 12,
+    "lower_bound": 0.8376776400682919
+  },
+  {
+    "macro_id": "macro_8",
+    "skeleton": [
+      {
+        "arguments": {
+          "line_id": {
+            "slot": "$0",
+            "type": "str"
+          }
+        },
+        "name": "get_line"
+      },
+      {
+        "arguments": {
+          "line_id": {
+            "slot": "$0",
+            "type": "str"
+          }
+        },
+        "name": "get_usage"
+      },
+      {
+        "arguments": {},
+        "name": "list_addons"
+      },
+      {
+        "arguments": {
+          "addon_id": {
+            "slot": "$1",
+            "type": "str"
+          },
+          "line_id": {
+            "slot": "$0",
+            "type": "str"
+          }
+        },
+        "name": "buy_addon"
+      }
+    ],
+    "support_tasks": [
+      "reference-data_addon-1",
+      "reference-data_addon-2",
+      "reference-data_addon-4"
+    ],
+    "opportunities": 3,
+    "correct": 3,
+    "lower_bound": 0.5623413251903491
+  },
+  {
+    "macro_id": "macro_9",
+    "skeleton": [
+      {
+        "arguments": {
+          "line_id": {
+            "slot": "$0",
+            "type": "str"
+          }
+        },
+        "name": "get_line"
+      },
+      {
+        "arguments": {
+          "line_id": {
+            "slot": "$0",
+            "type": "str"
+          }
+        },
+        "name": "get_usage"
+      },
+      {
+        "arguments": {},
+        "name": "list_addons"
+      }
+    ],
+    "support_tasks": [
+      "reference-data_addon-1",
+      "reference-data_addon-2",
+      "reference-data_addon-4"
+    ],
+    "opportunities": 3,
+    "correct": 3,
+    "lower_bound": 0.5623413251903491
+  },
+  {
+    "macro_id": "macro_10",
+    "skeleton": [
+      {
+        "arguments": {
+          "line_id": {
+            "slot": "$0",
+            "type": "str"
+          }
+        },
+        "name": "get_line"
+      },
+      {
+        "arguments": {
+          "line_id": {
+            "slot": "$0",
+            "type": "str"
+          }
+        },
+        "name": "get_usage"
+      }
+    ],
+    "support_tasks": [
+      "reference-data_addon-1",
+      "reference-data_addon-2",
+      "reference-data_addon-4"
+    ],
+    "opportunities": 3,
+    "correct": 3,
+    "lower_bound": 0.5623413251903491
+  }
+]

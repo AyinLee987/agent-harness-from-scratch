@@ -563,7 +563,7 @@ Cancelling the wait for synchronous `/api/run` also cannot automatically kill it
 | RAG parent chunks | Mapping and lookup exist; the current formatter injects only child text |
 | Evidence states | Heuristic checks and response rules, not hard guarantees of factual correctness or business authorization |
 | Full traces | Core events/logs and evaluation JSONL Spans are not the same default persistence switch |
-| Skills | Opt-in local, read-only workflow packages for Leader; bounded loading, protected instructions, version-checked resume; no script execution or automatic Worker inheritance |
+| Skills | Opt-in local, read-only workflow packages for Leader and fallback generalist; bounded loading, protected instructions, independent activation state; specialist Workers do not inherit them |
 
 ## Code References
 

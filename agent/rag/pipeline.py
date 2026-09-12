@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
-from typing import Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from ..errors import ControlSignal
 from ..execution_control import check_execution_control
 
 from .decomposition import QueryDecomposer, QueryDecomposition
 from .models import (
-    Citation, Evidence, EvidenceBundle, EvidenceConflict, EvidenceStatus,
+    Citation, Evidence, EvidenceBundle, EvidenceConflict, EvidenceContext, EvidenceStatus,
     MedicalQuery, RetrievalFilters, utc_now,
 )
 from .query import MedicalQueryPlanner
@@ -19,12 +19,14 @@ from .rerank import HeuristicReranker, Reranker
 from .repository import RAGRepository
 from .retrieval import Retriever, reciprocal_rank_fusion
 from .trace import emit_retrieval_trace
+from .limits import conservative_tokens, validate_token_limit
 
 _SEQUENTIAL_HINT = (
-    "这个问题看起来需要分步检索：下面这次检索只覆盖了整句话的字面意思，可能查不全。"
-    "如果答案依赖某个具体实体（比如药名、病名）而这个实体还没在证据里出现，"
-    "先从已有证据或你的推理里确定这个实体，再调用 medical_evidence_search 用这个"
-    "具体实体重新查一次，不要在证据不全的情况下直接编造。"
+    "This question appears to require sequential retrieval. The retrieval below only covers "
+    "the literal wording of the whole question and may be incomplete. If the answer depends "
+    "on a specific entity, such as a drug or condition, that has not appeared in the evidence, "
+    "identify it from the available evidence or reasoning, then call medical_evidence_search "
+    "again with that entity. Do not invent an answer while evidence is incomplete."
 )
 
 
@@ -133,14 +135,14 @@ class RAGPipeline:
             name: {hit.chunk_id: hit.score for hit in hits} for name, hits in result_sets.items()
         }
         evidence: List[Evidence] = []
-        seen_hashes: set[str] = set()
+        seen_chunks: set[str] = set()
         for fused in reciprocal_rank_fusion(result_sets):
             check_execution_control()
             chunk = self.repository.get_chunk(fused.chunk_id)
             document = self.repository.get_document(chunk.document_id) if chunk else None
-            if not chunk or not document or chunk.content_hash in seen_hashes:
+            if not chunk or not document or chunk.id in seen_chunks:
                 continue
-            seen_hashes.add(chunk.content_hash)
+            seen_chunks.add(chunk.id)
             parent = self.repository.get_chunk(chunk.parent_chunk_id) if chunk.parent_chunk_id else None
             evidence.append(Evidence(
                 document=document,
@@ -226,7 +228,7 @@ def _merge_parallel_bundles(query: MedicalQuery, sub_bundles: List[EvidenceBundl
     dropping half the user's question.
     """
     evidence: List[Evidence] = []
-    seen_hashes: set[str] = set()
+    seen_chunks: set[str] = set()
     candidates: List[Evidence] = []
     seen_candidates: set[str] = set()
     conflicts: List[EvidenceConflict] = []
@@ -234,14 +236,14 @@ def _merge_parallel_bundles(query: MedicalQuery, sub_bundles: List[EvidenceBundl
     missing: List[str] = []
     for sub in sub_bundles:
         for item in sub.candidates:
-            key = item.chunk.content_hash or item.chunk.id
+            key = item.chunk.id
             if key not in seen_candidates:
                 seen_candidates.add(key)
                 candidates.append(item)
         for item in sub.evidence:
-            if item.chunk.content_hash in seen_hashes:
+            if item.chunk.id in seen_chunks:
                 continue
-            seen_hashes.add(item.chunk.content_hash)
+            seen_chunks.add(item.chunk.id)
             evidence.append(item)
         conflicts.extend(sub.conflicts)
         for name in sub.degraded_components:
@@ -249,7 +251,7 @@ def _merge_parallel_bundles(query: MedicalQuery, sub_bundles: List[EvidenceBundl
                 degraded.append(name)
         if sub.status != EvidenceStatus.SUFFICIENT:
             detail = " ".join(sub.missing_information) or sub.status.value
-            missing.append(f"子问题「{sub.query.normalized}」: {detail}")
+            missing.append(f"Subquestion [{sub.query.normalized}]: {detail}")
 
     statuses = {sub.status for sub in sub_bundles}
     if conflicts:
@@ -297,33 +299,209 @@ class CitationCounter:
         return first
 
 
-def _parsed_source_context(item: Evidence) -> List[str]:
-    parsing = item.chunk.metadata.get("parsing")
+@dataclass
+class _SourceWindow:
+    items: List[Evidence]
+    text: str
+    start: int
+    end: int
+    spans: List[Dict[str, int]]
+    expandable: bool = False
+    parsing: Optional[Dict[str, Any]] = None
+
+
+def _source_window(item: Evidence) -> _SourceWindow:
+    chunk, parent = item.chunk, item.parent_chunk
+    spans = chunk.metadata.get("source_spans") or [{"start": chunk.char_start, "end": chunk.char_end}]
+    if chunk.metadata.get("source_format") != "plain_text" or "context_spans" not in chunk.metadata:
+        return _SourceWindow([item], chunk.text, chunk.char_start, chunk.char_end, spans)
+    context = chunk.metadata["context_spans"]
+    if not isinstance(context, list) or len(context) != 1 or not isinstance(context[0], dict):
+        raise ValueError("Plain evidence has an invalid context window.")
+    start, end = context[0].get("start"), context[0].get("end")
+    if (
+        type(start) is not int or type(end) is not int or parent is None
+        or parent.id != chunk.parent_chunk_id or parent.document_id != item.document.id
+        or chunk.document_id != item.document.id or parent.section_path != chunk.section_path
+        or not 0 <= parent.char_start <= start <= chunk.char_start < chunk.char_end <= end <= parent.char_end
+        or end > len(item.document.normalized_content)
+    ):
+        raise ValueError("Plain evidence context falls outside its source parent.")
+    text = item.document.normalized_content[start:end]
+    if (
+        text != parent.text[start - parent.char_start:end - parent.char_start]
+        or chunk.text != item.document.normalized_content[chunk.char_start:chunk.char_end]
+    ):
+        raise ValueError("Plain evidence context does not match the stored source.")
+    parsing = chunk.metadata.get("context_parsing")
+    if isinstance(chunk.metadata.get("parsing"), dict) and not isinstance(parsing, dict):
+        raise ValueError("Expanded parsed evidence is missing source provenance.")
+    return _SourceWindow([item], text, start, end, [{"start": start, "end": end}], True, parsing)
+
+
+def _merge_source_windows(windows: List[_SourceWindow]) -> List[_SourceWindow]:
+    merged: List[_SourceWindow] = []
+    for window in windows:
+        if not window.expandable:
+            merged.append(window)
+            continue
+        matches: List[int] = []
+        start, end = window.start, window.end
+        changed = True
+        while changed:
+            changed = False
+            for index, existing in enumerate(merged):
+                if index in matches or not existing.expandable:
+                    continue
+                if (
+                    existing.items[0].document.id == window.items[0].document.id
+                    and existing.items[0].chunk.parent_chunk_id == window.items[0].chunk.parent_chunk_id
+                    and existing.start < end and start < existing.end
+                ):
+                    matches.append(index)
+                    start, end = min(start, existing.start), max(end, existing.end)
+                    changed = True
+        if not matches:
+            merged.append(window)
+            continue
+        items: List[Evidence] = []
+        methods: List[str] = []
+        pages: List[int] = []
+        parsing: Optional[Dict[str, Any]] = None
+        for part in [merged[index] for index in sorted(matches)] + [window]:
+            for item in part.items:
+                if not any(old.chunk.id == item.chunk.id for old in items):
+                    items.append(item)
+            if part.parsing is not None:
+                parsing = {}
+                for method in part.parsing.get("extraction_methods", []):
+                    if isinstance(method, str) and method not in methods:
+                        methods.append(method)
+                pages.extend(value for key in ("page_start", "page_end")
+                             if type(value := part.parsing.get(key)) is int and value > 0)
+        if parsing is not None:
+            parsing = {"extraction_methods": methods,
+                       "page_start": min(pages) if pages else None,
+                       "page_end": max(pages) if pages else None}
+        combined = _SourceWindow(
+            items, items[0].document.normalized_content[start:end], start, end,
+            [{"start": start, "end": end}], True, parsing,
+        )
+        first = min(matches)
+        merged = [part for index, part in enumerate(merged) if index not in matches]
+        merged.insert(first, combined)
+    return merged
+
+
+def _parsed_source_context(item: Evidence, parsing: Optional[Dict[str, Any]] = None) -> List[str]:
+    parsing = item.chunk.metadata.get("parsing") if parsing is None else parsing
     if not isinstance(parsing, dict):
         return []
     raw_methods = parsing.get("extraction_methods", [])
     if not isinstance(raw_methods, list):
         raw_methods = []
     methods = [" ".join(method.split())[:128] for method in raw_methods[:16] if isinstance(method, str)]
-    lines = ["解析方式: " + (", ".join(methods) or "未标注")]
-    start, end = item.chunk.page_start, item.chunk.page_end
+    lines = ["Extraction methods: " + (", ".join(methods) or "Not specified")]
+    start = parsing.get("page_start", item.chunk.page_start)
+    end = parsing.get("page_end", item.chunk.page_end)
     if type(start) is int and start > 0:
         page = str(start)
         if type(end) is int and end > start:
             page += f"-{end}"
-        lines.append("原件页码: " + page)
+        lines.append("Original pages: " + page)
     if any(
         isinstance(method, str) and ("description" in method.lower() or "generated" in method.lower())
         for method in raw_methods
     ):
-        lines.append("解析提示: 以下证据含模型生成描述，并非直接原文；必须核对原始资料，不能将描述当作已核实的医学事实。")
+        lines.append("Extraction note: this evidence includes model-generated descriptions, not direct source text. Check the original material; do not treat descriptions as verified medical facts.")
     if any(isinstance(method, str) and "unverified" in method.lower() for method in raw_methods):
-        lines.append("解析提示: 图片解析方式未核实，可能包含识别错误或模型生成内容；必须对照原件，不能将其当作已核实原文。")
+        lines.append("Extraction note: the image extraction method is unverified and may include recognition errors or generated content. Check the original; do not treat this as verified source text.")
     return lines
 
 
 def format_evidence_context(
     bundle: EvidenceBundle, citation_counter: Optional[CitationCounter] = None,
+    *, max_tokens: int = 8192, count_tokens: Callable[[str], int] = conservative_tokens,
+) -> str:
+    """Keep the string API while assembling complete, traceable source windows."""
+    return assemble_evidence_context(
+        bundle, citation_counter, max_tokens=max_tokens, count_tokens=count_tokens,
+    ).text
+
+
+def assemble_evidence_context(
+    bundle: EvidenceBundle, citation_counter: Optional[CitationCounter] = None,
+    *, max_tokens: int = 8192, count_tokens: Callable[[str], int] = conservative_tokens,
+) -> EvidenceContext:
+    """Select whole neighboring windows without changing stored chunks or claims."""
+    validate_token_limit(max_tokens)
+    counter = citation_counter or CitationCounter()
+    start = counter.take(0)
+    selected: List[_SourceWindow] = []
+    requested = list(dict.fromkeys(item.chunk.id for item in bundle.evidence))
+    notice = "\nEvidence omitted: a complete source window could not fit the budget or be verified. Retrieve narrower evidence before making comparisons or aggregate claims."
+
+    def status_for(omitted: bool) -> EvidenceStatus:
+        if omitted and bundle.status == EvidenceStatus.SUFFICIENT:
+            return EvidenceStatus.INSUFFICIENT
+        return bundle.status
+
+    def selected_ids(windows: List[_SourceWindow]) -> List[str]:
+        found = {item.chunk.id for window in windows for item in window.items}
+        return [chunk_id for chunk_id in requested if chunk_id in found]
+
+    def render(windows: List[_SourceWindow]) -> str:
+        ids = selected_ids(windows)
+        omitted = len(ids) < len(requested)
+        items = [window.items[0] for window in windows]
+        value = _render_evidence_context(
+            replace(bundle, evidence=items, status=status_for(omitted)), CitationCounter(start), windows,
+        )
+        return value + (notice if omitted else "")
+
+    prepared: List[_SourceWindow] = []
+    seen: set[str] = set()
+    for item in bundle.evidence:
+        check_execution_control()
+        if item.chunk.id in seen:
+            continue
+        seen.add(item.chunk.id)
+        try:
+            window = _source_window(item)
+        except ValueError:
+            continue
+        prepared.append(window)
+    complete = _merge_source_windows(prepared)
+    # An interim omission notice can be longer than the final merged context.
+    # Try complete delivery first so that temporary overhead cannot reject it.
+    if count_tokens(render(complete)) <= max_tokens:
+        selected = complete
+    else:
+        for window in prepared:
+            check_execution_control()
+            candidate = _merge_source_windows(selected + [window])
+            if count_tokens(render(candidate)) <= max_tokens:
+                selected = candidate
+    result = render(selected)
+    if count_tokens(result) > max_tokens:
+        raise ValueError("RAG evidence metadata exceeds max_tokens; narrow the query or increase the context budget.")
+    counter.take(len(selected))
+    ids = selected_ids(selected)
+    omitted_ids = [chunk_id for chunk_id in requested if chunk_id not in ids]
+    windows = [
+        {"document_id": window.items[0].document.id,
+         "parent_chunk_id": window.items[0].chunk.parent_chunk_id,
+         "chunk_ids": [item.chunk.id for item in window.items],
+         "start": window.start, "end": window.end, "text": window.text,
+         "source_spans": window.spans, "citation_index": start + index}
+        for index, window in enumerate(selected)
+    ]
+    return EvidenceContext(result, status_for(bool(omitted_ids)), ids, omitted_ids, windows)
+
+
+def _render_evidence_context(
+    bundle: EvidenceBundle, citation_counter: Optional[CitationCounter] = None,
+    windows: Optional[List[_SourceWindow]] = None,
 ) -> str:
     """Render ``bundle`` as the text injected into the model's context.
 
@@ -334,33 +512,49 @@ def format_evidence_context(
     """
     counter = citation_counter or CitationCounter()
     start_index = counter.take(len(bundle.evidence))
-    lines = [f"证据状态: {bundle.status.value}", f"检索问题: {bundle.query.normalized}"]
+    lines = [f"Evidence status: {bundle.status.value}", f"Retrieval query: {bundle.query.normalized}"]
     if bundle.query.mode != "single_hop":
-        lines.append(f"问题类型: {bundle.query.mode}")
+        lines.append(f"Query mode: {bundle.query.mode}")
     if bundle.query.subquestions:
-        lines.append("拆解出的子问题: " + " | ".join(bundle.query.subquestions))
+        lines.append("Decomposed subquestions: " + " | ".join(bundle.query.subquestions))
     if bundle.decomposition_hint:
-        lines.append("多跳提示: " + bundle.decomposition_hint)
+        lines.append("Multi-hop hint: " + bundle.decomposition_hint)
     if bundle.degraded_components:
-        lines.append("降级组件: " + ", ".join(bundle.degraded_components))
+        lines.append("Degraded components: " + ", ".join(bundle.degraded_components))
     if bundle.missing_information:
-        lines.append("缺失信息: " + " ".join(bundle.missing_information))
+        lines.append("Missing information: " + " ".join(bundle.missing_information))
     for offset, item in enumerate(bundle.evidence):
         index = start_index + offset
         citation = item.citation
         lines.extend([
             f"[E{index}] {citation.title} | {citation.publisher} | v{citation.version} | "
             f"{' > '.join(citation.section_path)} | document_id={citation.document_id} | chunk_id={citation.chunk_id}",
-            f"适用地区: {item.document.jurisdiction or '未标注'} | 原文语言: {item.document.language} | "
-            f"资料类型: {item.document.document_type} | "
-            f"仅摘要: {bool(item.document.metadata.get('summary_only') or item.document.metadata.get('curated_summary'))} | "
-            f"需专业复核: {bool(item.document.metadata.get('review_required'))}",
+            f"Jurisdiction: {item.document.jurisdiction or 'Not specified'} | Source language: {item.document.language} | "
+            f"Document type: {item.document.document_type} | "
+            f"Summary only: {bool(item.document.metadata.get('summary_only') or item.document.metadata.get('curated_summary'))} | "
+            f"Professional review required: {bool(item.document.metadata.get('review_required'))}",
         ])
-        lines.extend(_parsed_source_context(item))
+        window = windows[offset] if windows is not None else None
+        lines.extend(_parsed_source_context(item, window.parsing if window is not None else None))
+        if window is not None and window.expandable:
+            lines.append(
+                f"Source window: parent_chunk_id={item.chunk.parent_chunk_id} | "
+                f"normalized_chars=[{window.start},{window.end}) | "
+                f"matched_chunk_ids={','.join(part.chunk.id for part in window.items)}"
+            )
+            if window.start < item.chunk.char_start or window.end > item.chunk.char_end:
+                lines.append("Includes adjacent source text. This window is not the entire section; further conditions may occur outside it.")
+        table = item.chunk.metadata
+        if table.get("table_id"):
+            lines.append(f"Table: {table.get('table_title', '')} | table_id={table['table_id']}")
+            lines.append(f"Rows: {table.get('table_row_start', 0)}-{table.get('table_row_end', 0)} of {table.get('table_row_count', 0)}")
+            if not table.get("table_complete"):
+                lines.append("Partial table: only this row group is shown. Retrieve other row groups before claiming totals, extrema, or whole-table comparisons.")
+            lines.extend(table.get("table_warnings", []))
         lines.extend([
-            item.chunk.text,
-            f"来源: {citation.source_url or '未提供'}",
+            window.text if window is not None else item.chunk.text,
+            f"Source: {citation.source_url or 'Not provided'}",
         ])
     if bundle.conflicts:
-        lines.append("检测到冲突证据，必须向用户明确说明，不能自行消解。")
+        lines.append("Conflicting evidence was detected. Explain the disagreement to the user; do not resolve it without support.")
     return "\n".join(lines)

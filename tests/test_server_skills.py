@@ -155,7 +155,7 @@ def test_disabling_skills_keeps_plain_direct_behavior(monkeypatch, skill_server)
     assert server._plan_run("Hello").skill_names == []
 
 
-def test_only_leader_receives_skill_tools_and_providers(skill_server):
+def test_specialists_do_not_inherit_leader_skill_tools_and_providers(skill_server):
     orchestrator, leader = server._build_leader_runtime(skill_names=["alpha"], attach_rag=False)
     try:
         assert {"read_skill", "read_skill_resource"} <= set(leader.tools.names())

@@ -636,6 +636,7 @@ class ReActLoop:
         stream = (bounded_stream(messages, tools=effect.tools, max_output_tokens=pending_call.output_tokens)
                   if bounded_stream is not None else self.llm.astream(messages, tools=effect.tools))
         measured_usage = None
+        finish_reason = None
         try:
             while True:
                 try:
@@ -654,6 +655,8 @@ class ReActLoop:
                 if chunk.get("type") == "text":
                     content += chunk["data"]
                     yield RunEvent(TEXT, {"step": effect.step_index, "token": chunk["data"]})
+                elif chunk.get("type") == "finish":
+                    finish_reason = chunk["data"].get("reason")
                 elif chunk.get("type") == "tool_call":
                     data = chunk["data"]
                     tool_calls.append(ToolCall(
@@ -665,7 +668,10 @@ class ReActLoop:
                 estimated=True,
             )
             pending_call.settle(usage)
-            response = LLMResponse(content=content, tool_calls=tool_calls, usage=usage)
+            response = LLMResponse(
+                content=content, tool_calls=tool_calls, usage=usage,
+                finish_reason=finish_reason,
+            )
             if control is not None:
                 try:
                     control.check()
@@ -1206,6 +1212,7 @@ class ReActLoop:
             step=step.index,
             wants_tool=response.wants_tool,
             tool_call_count=len(response.tool_calls),
+            finish_reason=response.finish_reason,
             prompt_tokens=response.usage.prompt_tokens,
             completion_tokens=response.usage.completion_tokens,
             total_tokens=response.usage.total_tokens,
@@ -1218,6 +1225,7 @@ class ReActLoop:
             {
                 "step": step.index,
                 "thought": response.content or "",
+                "finish_reason": response.finish_reason,
                 "tool_calls": [
                     {"id": tc.id, "name": tc.name, "arguments": tc.arguments}
                     for tc in response.tool_calls
@@ -1226,6 +1234,26 @@ class ReActLoop:
                 "estimated_usage": response.usage.estimated,
             },
         )
+
+        if response.finish_reason not in (None, "stop", "tool_calls") or (
+            response.finish_reason == "tool_calls" and not response.tool_calls
+        ):
+            reason = {
+                "length": "llm_output_truncated",
+                "content_filter": "llm_content_filtered",
+            }.get(response.finish_reason, "llm_incomplete_response")
+            message = (
+                "Model output reached its token limit before completing. No tools from "
+                "this response were executed. Increase models.react.max_output_tokens "
+                "(or the relevant model tier limit) and check the remaining run budget."
+                if reason == "llm_output_truncated" else
+                "The model response did not complete normally. No tools from this response were executed."
+            )
+            step.thought = response.content or ""
+            step.error = message
+            yield RunEvent(ERROR, {"step": step.index, "type": reason, "message": message})
+            state.update(__next__="finish", __answer__=None, __stop_reason__=reason)
+            return state
 
         if reflect:
             # No tools were offered, so this response can only be text --

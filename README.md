@@ -2,7 +2,27 @@
 
 SMC paper reproduction (arXiv:2609.03236): [method and commands](docs/smc-reproduction.md),
 [measured DeepSeek results](experiments/smc/deepseek-v4-flash-v2/report.md).
+
+Long-trajectory experiment with instant tools and separate simulated costs:
+[usage and timing assumptions](docs/smc-long-trajectories.md),
+[results](experiments/smc/long-virtual-v1/report.md).
 Actor and speculative subagent both use `deepseek-v4-flash`; 20 reference tasks and 5 held-out tasks.
+
+Opt-in in-flight reuse and low-gain fallback:
+[v2 pilot guide](docs/smc-inflight-v2.md),
+[six-condition results and full traces](experiments/smc/long-inflight-v2-pilot/report.md).
+
+Continuous-drafting feasibility probe (no early shutdown; shadow macros only):
+[v3 experiment guide](docs/smc-readiness-v3.md),
+[readiness and cost results](experiments/smc/long-readiness-v3/report.md).
+
+Offline actor-delay sensitivity replay (no new model requests):
+[v4 method and Leader/actor distinction](docs/smc-delay-replay-v4.md),
+[latency/token findings and full traces](experiments/smc/long-delay-replay-v4/findings.md).
+
+Real concurrent Flash/Flash pilot with a five-second actor sleep per request:
+[v5 timing contract](docs/smc-realtime-sleep5-v5.md),
+[measured results and full traces](experiments/smc/long-realtime-sleep5-v5/report.md).
 
 A modular Python medical-question-answering agent: FastAPI admission and routing,
 a shared ReAct runtime, medical RAG, conversation memory, bounded tools, and
@@ -10,6 +30,12 @@ optional Leader/Worker delegation. These are modules of the backend, not separat
 microservices.
 
 ## Overall Architecture
+
+The backend now requires an account by default. From the repository root, an
+administrator runs `python -m app.users alice` and enters the password twice
+without terminal echo. Start/restart the backend and sign in at its root URL.
+Self-registration is disabled. See [accounts, isolation, and the sandbox design](docs/auth-and-sandboxes.md)
+for configuration, API clients, existing-data behavior, and temporary tool restrictions.
 
 ```mermaid
 flowchart TD
@@ -49,16 +75,63 @@ omitted for readability. Every optional component still requires its own
 configuration. Skill selection does not itself force initial RAG retrieval:
 the original route's `needs_retrieval` decision is retained.
 
-- [Skill setup, file format, routing, limits, and security boundaries (中文)](docs/skills.md)
+- [Skill setup, file format, routing, limits, and security boundaries](docs/skills.md)
 - [Included medical-answer workflow Skill](skills/medical-evidence-answer/SKILL.md)
 - [Medical corpus import, provenance, and retrieval configuration](docs/medical-corpus.md)
-- [Multimodal parsing scaffold: local PDF, image/audio settings, reviewed ingestion (中文)](docs/multimodal-ingestion.md)
+- [Multimodal parsing: local PDF, PaddleOCR image uploads, audio settings, reviewed ingestion](docs/multimodal-ingestion.md)
+
+The backend-connected playground includes **Read image** for PNG/JPEG/WebP OCR.
+Configure the image parser, restart the server, then review the extracted text
+and select **Use this text** to add it to your draft. Sending remains a separate
+action; uploads do not automatically become shared RAG documents.
 
 Skills are opt-in (`ENABLE_SKILLS=1`) and provide operating instructions, not
 medical facts or additional permissions. Selected instructions are loaded in
-full for the Leader; supporting text is read on demand. This release does not
-execute bundled scripts, install dependencies, or automatically pass Skills to
-Workers. See the Skill guide before enabling third-party content.
+full for the Leader and the fallback `generalist`; supporting text is read on
+demand. Each run keeps its own activation state. Specialist Workers do not
+inherit Skills, and the Skill interface does not execute bundled scripts or
+install dependencies. See the Skill guide before enabling third-party content.
+
+## Model Names from Environment Variables
+
+The server loads `.env` at startup; existing process environment variables take
+precedence. Set `REACT_MODEL` for the Leader, Workers, and direct answers, and
+`FAST_MODEL` for intent routing, query decomposition, reranking, titles, and
+summaries. Restart the server after changing `.env`.
+
+For an existing DeepSeek deployment, for example:
+
+```dotenv
+REACT_MODEL=deepseek-reasoner
+FAST_MODEL=deepseek-chat
+```
+
+A nonblank tier variable overrides its `models.react.model` or
+`models.fast.model` value in `config/agent.yaml`. Otherwise, the YAML name wins,
+followed by `DEEPSEEK_MODEL`, `BAILIAN_MODEL`, or `OPENAI_MODEL` for the selected
+client, then the client's built-in default. Empty or whitespace-only environment
+values are ignored. Direct Python callers can still override provider defaults
+with `model=...`; `OpenAILLM` also honors `OPENAI_EMBED_MODEL` when no explicit
+embedding model is passed.
+
+With `models.fast.provider: auto`, an explicit fast model uses the ReAct
+provider and endpoint. If neither `FAST_MODEL` nor a fast YAML model is set,
+the fast tier inherits the complete ReAct model selection. Model-name variables
+do not switch providers or enable API access: provider, endpoint, and key
+selection still follow `config/agent.yaml` and the existing API-key settings.
+See [.env.example](.env.example) for all model variables.
+
+Each model tier also has `max_output_tokens` in `config/agent.yaml`, defaulting
+to 4096. This per-call ceiling includes generated tool arguments and any
+provider-counted reasoning; it is separate from the cumulative run token budget.
+The budget ledger may lower it when less allowance remains. The former implicit
+256-token reserve was too small for multi-Worker dispatch arguments.
+
+Provider finish reasons are preserved in both synchronous and streamed calls.
+Truncated, filtered, or incomplete responses fail explicitly instead of becoming
+successful answers or executing partial tool calls. Check `finish_reason` in
+`llm.call.completed` logs; a statement promising to dispatch Workers is not an
+execution receipt. An unnamed automatic fast tier inherits the ReAct limit too.
 
 ## Live Process Inspection
 
@@ -467,6 +540,8 @@ sequenceDiagram
 
 `par` indicates permitted concurrency, bounded by the thread-pool limit. Leader inspection and cancellation can interleave with Worker execution. A `wait_subagents` timeout is a recoverable error; unlike `await_jobs`, it does not automatically produce a resumable checkpoint.
 
+The fallback `generalist` has every enabled business tool, including optional MCP, local files/CLI, RAG, memory and Skill reading. `auto` prefers eligible specialists; `generalist` handles tasks they cannot cover. It remains a leaf Worker and does not automatically retry failed tasks.
+
 Workers now share one execution deadline across their calls, with process isolation for explicitly safe local tools and separate resource-stop state. `spawn_subagent` accepts an optional output contract and `role="auto"` for capability selection. See [Worker execution, contracts, and capability selection](docs/multi-agent-reliability.md) for interfaces, examples, and cancellation limits.
 
 ## 7. Background Jobs: Submission, Suspension, Resume, Claim Conflicts, and Crash Boundaries
@@ -565,6 +640,44 @@ The API does not automatically wake the original request when a Job finishes; th
 
 ## 8. Output, Conversations, Long-Term Memory, Traces, and Disconnects
 
+### Memory evidence and consolidation
+
+Memory writes separate extracted evidence from the current facts available for
+retrieval. Fact keys and cosine similarity find possible matches; evidence,
+scope, and time determine whether to add, reinforce, update, or request review.
+The diagram below adapts Codex's evidence-based consolidation approach to this
+project's structured storage. See [Memory consolidation](docs/memory-consolidation.md)
+for the source prompt, decision rules, and API details.
+
+```mermaid
+flowchart TD
+    A[Completed user task] --> B[Phase 1: bounded atomic extraction]
+    B --> C{Storage policy}
+    C -->|Skip| X[No persistence]
+    C -->|Permission required| P[Process-local permission request]
+    P -->|User permits storage| D[Durable EXTRACTED evidence]
+    C -->|Approved| D
+    D --> E[Same scope and kind: fact key plus vector candidates]
+    E --> F[Phase 2: evidence and time comparison]
+    F --> G[Persist decision and expected record versions]
+    G -->|Duplicate| H[Add supporting evidence]
+    G -->|New fact| I[Insert current record]
+    G -->|Supported update| J[Atomic version replacement]
+    G -->|Uncertain| K[Durable conflict review]
+    K -->|Replace selected complete records| L[Check reviewed versions in transaction]
+    L --> J
+    K -->|Keep existing| R[Close proposal and preserve current records]
+    H --> N[Current authoritative records]
+    I --> N
+    J --> N
+    R --> N
+    N --> O[Compact search and summary]
+    O --> Q[On-demand memory details and sources]
+    K -->|Surface unresolved conflicts| O
+```
+
+### Completion and delivery lifecycle
+
 ```mermaid
 sequenceDiagram
     autonumber
@@ -597,9 +710,15 @@ sequenceDiagram
             alt SKIP
                 M->>M: Discard candidate
             else REQUIRE_CONFIRMATION
-                M->>S: Save pending-confirmation record
+                M->>M: Queue process-local storage permission request
             else EPHEMERAL / PERSIST
-                M->>S: Save expiring / Persistent memory
+                M->>S: Persist approved evidence before consolidation
+                M->>M: Compare same-scope facts, evidence, and time
+                alt Supported decision
+                    M->>S: Add, reinforce, or atomically replace current memory
+                else Uncertain conflict
+                    M->>S: Persist conflict proposal for user review
+                end
             end
         end
         alt Memory processing succeeds
@@ -640,6 +759,22 @@ Medical corpus download/import, provenance, Markdown chunking, embedding-cache
 configuration, and local validation results are documented in
 [docs/medical-corpus.md](docs/medical-corpus.md).
 
+Markdown tables retain v4 row semantics in the v5 chunker: small tables stay whole, large tables use row
+groups, embeddings use table descriptions, and keyword retrieval retains exact
+values. Input and evidence budgets preserve whole rows. See
+[docs/rag-tables.md](docs/rag-tables.md) for source mapping, limits, and reindexing.
+
+Long prose, including medical paragraphs, uses bounded v5 slices with exact
+normalized-parent coverage checks. Retrieval expands each matched core with its
+immediate neighbors from the same parent, merges overlapping source windows, and
+records what actually fits the answer budget. See the [v5 long-text implementation and A/B experiment](docs/rag-long-text-v5.md)
+and the earlier [chunking audit](docs/rag-chunking-audit-2026-09-11.md).
+
+Existing parent chunks can be exported with their source headings and rebuilt
+into a separate v5 database. See the [parent-based corpus rebuild](docs/rag-parent-rebuild.md)
+for the offline command, the completed 1,028-document migration, and paired
+database/cache configuration.
+
 | Capability | Current implementation boundary |
 |---|---|
 | Synchronous and SSE paths | Share the ReAct state machine, but differ in transport, conversation persistence, and disconnect behavior |
@@ -649,13 +784,14 @@ configuration, and local validation results are documented in
 | Hard timeouts for regular tools | Require explicit process isolation and a declaration that the tool is safe to isolate |
 | Stagnation and pagination control | Require configured read/pagination semantics, not enabled for every tool by default |
 | Cross-turn budgets | Require application-managed ledger reuse; the same conversation ID does not imply a shared cumulative budget |
-| RAG parent chunks | Mapping and lookup exist; the current formatter injects only child text |
+| RAG parent chunks | v5 plain-text hits read bounded neighbor windows from their parent; legacy chunks retain core-only formatting |
 | Evidence states | Heuristic checks and response rules, not hard guarantees of factual correctness or business authorization |
 | Full traces | Core events/logs and evaluation JSONL Spans are not the same default persistence switch |
-| Skills | Opt-in local, read-only workflow packages for Leader; bounded loading, protected instructions, version-checked resume; no script execution or automatic Worker inheritance |
+| Skills | Opt-in local, read-only workflow packages for Leader and fallback generalist; bounded loading, protected instructions, independent activation state; specialist Workers do not inherit them |
 
 ## Code References
 
+- [Memory consolidation](docs/memory-consolidation.md): two-phase evidence extraction, versioned updates, durable conflict review, and scoped retrieval.
 - `app/server.py`: `_plan_run`, `_run_direct`, `_build_leader_runtime`, `run`, `stream`, and `resume_run`.
 - `agent/trigger/react_loop.py`: context preparation, Think/Act, model-effect execution, cursors, terminal states, and memory callbacks.
 - `agent/trigger/router.py` and `agent/trigger/gateway.py`: routing fallback and admission.

@@ -2,8 +2,8 @@
 
 Isolates a different axis from ``tool_scaling_kit.py``: not "how many
 tools", but "how long is each tool's description" -- the original framing
-of the interview question this whole experiment answers ("tool 太多导致
-description 太长, 导致模型调用工具准确率降低"). Tool *count* stays fixed
+of the interview question this whole experiment answers ("too many tools make descriptions too long,
+reducing tool-call accuracy"). Tool *count* stays fixed
 at whatever ``ALL_TOOLS`` currently is and every name/parameter/behavior is
 identical to the concise kit; only ``description`` is bloated, by wrapping
 each concise tool in :class:`VerboseTool`.

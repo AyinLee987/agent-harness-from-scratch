@@ -1,36 +1,117 @@
-# 多模态解析与入库框架
+# Multimodal parsing and ingestion framework
 
-本阶段是可运行的解析/入库基础层，不是完整的文件上传管理系统。聊天 ReAct
-循环和原有文本入库接口保持独立；没有自动把用户聊天附件写入公共知识库。
+This stage provides a working parsing/ingestion foundation, not a complete file upload
+management system. The chat ReAct loop and existing text ingestion interface remain
+independent; user chat attachments are not automatically added to the shared knowledge base.
 
-## 已实现的边界
+## Implemented scope
 
-- TXT/Markdown：本地 UTF-8 解析，保留文字，不进行有损解码。
-- PDF：本地 pypdf 提取文本层，逐页保存真实页码；不调用图片 API、不做 OCR。
-- 图片/音频：可替换 DocumentParser 接口及项目约定的 http_json 适配器。
-  尚未选择具体服务商，配置默认关闭，BASE_URL/API_KEY 留空。
-- SourceAsset → ParsedDocument/ContentBlock → 原有父子 chunk 的来源映射。
-  原件单独保存，SQLite 的 raw_content 仍是提取文本，不塞二进制或 base64。
-- 解析预览与发布分开；PDF、图片、音频必须显式确认审核，空结果不能发布。
-- 原件页码、资产 ID、解析方式进入 RAG 流程卡片。生成型图片说明有额外提示，
-  不作为直接原文冒充已核实医学事实。
+- TXT/Markdown: local UTF-8 parsing preserves text without lossy decoding.
+- PDF: local pypdf extraction of the text layer, retaining actual page numbers per page;
+  no image API calls or OCR.
+- Images/audio: a replaceable DocumentParser interface and the project's http_json adapter.
+  Images additionally support the PaddleOCR asynchronous Jobs API. Defaults remain disabled.
+- Uploaded PNG/JPEG/WebP images: the served playground's **Read image** action calls
+  `POST /api/ocr` and presents editable OCR text. **Use this text** adds it to the draft;
+  sending the message is a separate action. Upload previews do not publish corpus documents.
+- Source mapping from SourceAsset → ParsedDocument/ContentBlock → existing parent/child chunks.
+  Originals are stored separately; SQLite raw_content remains extracted text, without binary data or base64.
+- Parsing previews and publication are separate; PDFs, images, and audio require explicit
+  review confirmation, and empty results cannot be published.
+- Original page numbers, asset IDs, and extraction methods appear in RAG process cards.
+  Generated image descriptions carry an additional notice and are not presented as direct
+  source text or verified medical facts.
 
-尚未实现：浏览器文件上传、持久化解析任务队列、人工审核管理页、扫描 PDF OCR
-自动衔接、原件预览/区域高亮、视频解析、原生图片向量检索、多租户权限系统。
-SourceRegion 的 bbox 是扩展占位；当前不解释服务商的坐标系或据此绘制高亮。
+Not yet implemented: general document/audio browser uploads, a persistent parsing job queue, a human review
+management page, automatic OCR handoff for scanned PDFs, original-file previews/region
+highlighting, video parsing, native image vector search, or multitenant permissions.
+SourceRegion bbox is an extension placeholder; the current implementation neither interprets
+provider coordinate systems nor uses them to draw highlights.
 
-## 安装与配置
+## PaddleOCR Jobs API and image upload
 
-在现有项目环境安装可选依赖：
+Set these values in the local `.env`, supply a parser-specific key, and restart
+the backend. Existing process environment variables take precedence over `.env`.
+
+```dotenv
+RAG_ALLOW_REMOTE_PARSING=1
+RAG_IMAGE_PARSER_PROVIDER=paddleocr
+RAG_IMAGE_PARSER_BASE_URL=https://paddleocr.aistudio-app.com/api/v2/ocr/jobs
+RAG_IMAGE_PARSER_API_KEY=<your parser key>
+RAG_IMAGE_PARSER_MODEL=PaddleOCR-VL-1.6
+RAG_IMAGE_PARSER_OPTIONS={"useDocOrientationClassify":false,"useDocUnwarping":false}
+```
+
+Set the image OCR timeout in `config/agent.yaml`:
+
+```yaml
+ocr:
+  timeout_seconds: 180.0
+```
+
+This positive, finite number applies to image extraction in both the upload
+endpoint and parsing CLI. For PaddleOCR it covers submission, polling, and
+result download together. It is independent of `RAG_PARSE_TIMEOUT_SECONDS`,
+which still controls PDF/audio parsing and the separate upload-body read.
+Missing YAML settings default to 180 seconds. `AGENT_CONFIG_PATH` selects an
+alternate YAML file. Restart the server after changes: uploads use the startup
+configuration, while each CLI invocation loads it afresh. The browser defers to
+the backend timeout instead of imposing its former fixed 240-second cutoff.
+
+The adapter accepts the origin or full Jobs URL, so it never appends `/parse`
+to the Jobs path. `RAG_IMAGE_PARSER_ENDPOINT` applies only to `http_json`.
+The model and key are independent of the chat and embedding models.
+Options accept boolean `useDocOrientationClassify`, `useDocUnwarping`,
+`useTextlineOrientation`, and `useChartRecognition`. The disabled preprocessing
+above recovered all columns in the tested upright screenshot; evaluate rotated
+photos separately. Empty options retain the provider's defaults.
+
+The adapter submits multipart `file`, `model`, and `optionalPayload`, then polls
+the returned `jobId` and reads the completed JSONL result. It normalizes both
+plain OCR and document layout results. Rectangular HTML tables become Markdown
+tables; merged, irregular, or incomplete tables are rejected for manual review.
+A table without explicit header tags receives a first-row inference warning.
+Plain OCR lines are never promoted to verified table cells. Original asset
+identity, page number, and available bounding boxes remain in the parsed blocks.
+The protocol follows the [official PaddleOCR client](https://github.com/PaddlePaddle/PaddleOCR/blob/main/paddleocr/_api_client/_http.py).
+
+The served playground's **Read image** button sends a raw image body to
+`POST /api/ocr` with its image Content-Type. The route returns `text`, `blocks`,
+`warnings`, `requires_review`, `parser`, `model`, `source_sha256`, and
+`published=false`. It holds at most two OCR slots per server process, enforces
+the configured upload byte limit, validates file signatures, and returns an
+editable preview. Text enters the chat draft only after **Use this text**;
+the draft limit is checked without truncating cells. The preview endpoint uses
+temporary in-memory assets. Use the existing parsing/ingestion CLI for durable
+source storage and explicitly reviewed corpus publication.
+
+Submission, polling, and result retrieval share one monotonic deadline. Each
+network operation receives the remaining time, and response streaming also
+checks it. These are bounded network waits, not forced thread termination.
+The upload itself has a separate timeout. A disconnected client does not free
+a slot while its OCR worker is still running. Requests are not resubmitted
+automatically. A timeout returns HTTP 504 with the known `job_id`; retain it
+because the provider may still finish the job. A timeout during submission can
+leave an unknown remote job with no returned ID. Structured logs record known
+job IDs and state changes. Persistent job recovery/cancellation is not yet
+implemented. Signed result downloads never receive the API bearer token.
+
+See [the measured table test](image-table-vl-2026-09-11.md) for accuracy and
+latency on the supplied sample.
+
+## Installation and configuration
+
+Install the optional dependencies in the existing project environment:
 
 ```powershell
 python -m pip install -r requirements-parsing.txt
 ```
 
-PDF 不需要 base_url 或 api_key。pypdf 的依赖是惰性导入，不装该依赖不会阻止
-原有聊天或 TXT/Markdown 路径运行。
+PDF parsing requires no base_url or api_key. pypdf is imported lazily; leaving it uninstalled
+does not prevent existing chat or TXT/Markdown paths from running.
 
-本地 .env 和受版本控制的 .env.example 都包含以下设置，真实密钥只填本地 .env：
+Both the local .env and version-controlled .env.example contain these settings; put real
+credentials only in the local .env:
 
 ```dotenv
 RAG_PDF_PARSER=pypdf
@@ -50,55 +131,65 @@ RAG_AUDIO_PARSER_ENDPOINT=/parse
 RAG_AUDIO_PARSER_MODEL=
 ```
 
-启用某一类外部解析时，同时设置它的 PROVIDER=http_json 和
-RAG_ALLOW_REMOTE_PARSING=1，再填服务地址。ENDPOINT 追加在 BASE_URL 后面，
-例如 https://parser.example/v1 加 /parse 得到 https://parser.example/v1/parse。
-MODEL 可选，API_KEY 不继承聊天或 embedding 密钥；自建无鉴权本机服务可留空。
-除 loopback 本机地址外只允许 HTTPS；不跟随重定向、不使用环境代理、不自动重试。
+To enable external parsing for a media type, set its PROVIDER=http_json together with
+RAG_ALLOW_REMOTE_PARSING=1, then supply the service URL. ENDPOINT is appended to BASE_URL;
+for example, https://parser.example/v1 plus /parse becomes https://parser.example/v1/parse.
+MODEL is optional. API_KEY does not inherit chat or embedding credentials and may be empty
+for a self-hosted local service without authentication. Only HTTPS is allowed except for
+loopback addresses. Requests do not follow redirects, use environment proxies, or retry automatically.
 
-**http_json 是本项目定义的接口契约，不是所有 OCR/ASR 服务通用的协议。**
-不能直接假定视觉聊天 API、音频转写 API 或某家 OCR API 只改地址就能兼容。
-选定服务商后新增适配器，不必修改知识库和切块层。
+**http_json is an interface contract defined by this project, not a universal OCR/ASR protocol.**
+Changing only the URL does not make a vision chat API, audio transcription API, or arbitrary
+OCR API compatible. After selecting a provider, add an adapter without changing the knowledge
+base or chunking layers.
 
-## 先解析，再审核发布
+## Parse first, then review and publish
 
 ```powershell
 python -m app.rag_parse "C:\documents\guide.pdf"
 ```
 
-该命令只解析并保存原件及结构化 JSON，不构造 embedding provider、不修改 RAG
-数据库。PDF 解析完全本地；显式启用的图片/音频解析会把文件内容交给配置的服务。
-远程请求使用 source.bin 作为上传文件名，但这不会移除文件内容本身的患者信息。
+This command only parses and saves the original file and structured JSON. It does not construct
+an embedding provider or modify the RAG database. PDF parsing is entirely local; explicitly
+enabled image/audio parsing sends file content to the configured service. Remote requests use
+source.bin as the upload filename, which does not remove patient information within the file itself.
 
-输出包括 parser、block_count、requires_review、warnings、parsed_json。
-检查 parsed_json 对应内容与原件，尤其药名、剂量、单位、小数点、否定词和表格关系。
-确认后复用这份结果入库，不重复调用 OCR/ASR：
+Output includes parser, block_count, requires_review, warnings, and parsed_json. Compare the
+parsed_json content with the original, especially drug names, doses, units, decimal points,
+negations, and table relationships. After review, reuse this result for ingestion without
+calling OCR/ASR again:
 
 ```powershell
-python -m app.rag_parse "data\rag_assets\<sha256>\parsed-<fingerprint>.json" --from-parsed --publish --reviewed --logical-id "manual/guide" --title "资料标题" --publisher "实际发布机构" --language zh-CN --jurisdiction CN --version 1
+python -m app.rag_parse "data\rag_assets\<sha256>\parsed-<fingerprint>.json" --from-parsed --publish --reviewed --logical-id "manual/guide" --title "Document title" --publisher "Actual publishing organization" --language zh-CN --jurisdiction CN --version 1
 ```
 
---publish 会使用现有 RAG embedding 配置，可能产生外部调用与费用；只有解析不产生
-embedding 调用。--reviewed 是操作者确认，不是系统自动完成专业医学审查。
-源文件按 SHA-256 保存，相同字节复用原件。解析器版本、配置指纹、正文和来源位置
-参与发布去重；API key 轮换不改变解析配置指纹，密钥和原始服务 URL 不写入解析结果。
-失败发布不替换旧 ACTIVE 文档，原件/解析结果保留供排查，不自动删除。
+--publish uses the existing RAG embedding configuration and may incur external calls and costs;
+parsing alone makes no embedding calls. --reviewed is operator confirmation, not an automatic
+professional medical review by the system. Original files are stored by SHA-256, and identical
+bytes reuse the same original. Parser version, configuration fingerprint, text, and source
+locations participate in publication deduplication. API key rotation does not change the parsing
+configuration fingerprint; credentials and raw service URLs are not written to parsed results.
+Failed publication does not replace the previous ACTIVE document. Originals and parsed results
+remain for troubleshooting and are not automatically deleted.
 
-**CLI 是独立进程。** 发布会写入 SQLite 和向量缓存，但不会刷新其他正在运行的
-服务进程的内存索引；需要重新启动 RAG 服务加载新版本。未来上传接口应调用同进程
-入库协调器或增加索引版本通知，不能把“写库成功”当成“所有进程已可检索”。
+**The CLI is a separate process.** Publication writes to SQLite and the vector cache but does
+not refresh in-memory indexes in other running service processes. Restart the RAG service to
+load the new version. A future upload interface should call an ingestion coordinator in the
+same process or add index-version notifications; a successful database write does not mean every
+process can already retrieve the content.
 
-## 图片/音频 http_json 契约
+## Image/audio http_json contract
 
-请求：multipart POST，file 字段为原始文件，MODEL 非空时另带 model 字段；
-API_KEY 非空时使用 Authorization: Bearer。响应必须为未压缩 JSON，示例音频结果：
+Request: multipart POST, with the original file in the file field and a model field when MODEL
+is nonempty. A nonempty API_KEY supplies Authorization: Bearer. Responses must be uncompressed
+JSON; an example audio result follows:
 
 ```json
 {
   "parser_version": "asr-service-v1",
   "blocks": [
     {
-      "text": "用于测试的转写正文。",
+      "text": "Transcribed text for testing.",
       "block_type": "transcript",
       "extraction_method": "asr",
       "source_regions": [{"start_seconds": 0.0, "end_seconds": 3.2}]
@@ -108,29 +199,37 @@ API_KEY 非空时使用 Authorization: Bearer。响应必须为未压缩 JSON，
 }
 ```
 
-图片 OCR 可用 block_type=paragraph、extraction_method=ocr；模型生成图像描述须
-标为 image_model_description，不能伪称直接抽取。适配器始终强制 requires_review，
-图片缺少 extraction_method 时标为 image_unverified，不默认猜成 OCR。
-不接受服务返回的原件身份、存储路径、审核通过声明或任意 metadata。
+Image OCR can use block_type=paragraph and extraction_method=ocr. Model-generated image
+descriptions must be labeled image_model_description and cannot claim direct extraction.
+The adapter always enforces requires_review. Images without extraction_method are marked
+image_unverified, without assuming OCR. The adapter does not accept service-provided original
+asset identity, storage paths, review-approval claims, or arbitrary metadata.
 
-解析器可通过构造注入替换，AssetStore 同时提供本地文件和内存实现；测试使用
-假解析器、httpx MockTransport 与内存知识库，不依赖外部服务。
+Parsers can be replaced through constructor injection. AssetStore offers both local-file and
+in-memory implementations. Tests use fake parsers, httpx MockTransport, and in-memory knowledge
+bases without external services.
 
-## PDF 限制与资源边界
+## PDF limitations and resource bounds
 
-pypdf 适合有文本层的 PDF，不是 OCR 引擎。空页/扫描页可能无文字，含图页也可能
-只提取到周边正文，均保留警告；混合 PDF 不会偷偷上传缺失页面。表格阅读顺序、
-跨页关系、公式和隐藏 OCR 错误不能仅凭提取结果验证，所有 PDF 默认要求审核。
-参考：[pypdf 官方提取说明](https://pypdf.readthedocs.io/en/stable/user/extract-text.html)。
+pypdf works with PDFs that contain text layers; it is not an OCR engine. Empty/scanned pages may
+yield no text, and pages containing images may yield only surrounding text; warnings are retained
+in each case. Mixed PDFs do not silently upload missing pages. Extraction alone cannot validate
+table reading order, cross-page relationships, formulas, or hidden OCR errors, so all PDFs
+require review by default. See the [official pypdf extraction guide](https://pypdf.readthedocs.io/en/stable/user/extract-text.html).
 
-默认限制：文件 20 MiB、200 页、2,000 块、正文 1,000,000 字符、序列化结果
-4 MiB、超时 60 秒。可通过 RAG_PARSE_MAX_FILE_BYTES/MAX_PAGES/MAX_BLOCKS/
-MAX_OUTPUT_CHARS/MAX_RESPONSE_BYTES 和 RAG_PARSE_TIMEOUT_SECONDS 调整。
+Default limits: 20 MiB files, 200 pages, 2,000 blocks, 1,000,000 text characters, 4 MiB serialized
+results, and a 60-second timeout. Adjust them through RAG_PARSE_MAX_FILE_BYTES/MAX_PAGES/MAX_BLOCKS/
+MAX_OUTPUT_CHARS/MAX_RESPONSE_BYTES and RAG_PARSE_TIMEOUT_SECONDS. Image OCR uses
+the separate `ocr.timeout_seconds` setting in `config/agent.yaml` (180 seconds by default).
 
-PDF 使用 spawn 子进程，超时后尝试终止/回收，同时限制 pypdf 内容流解压等预算。
-这不是 Windows OS 级内存沙箱，不能保证任意恶意 PDF 的峰值内存上限；不应直接
-暴露为公网不可信文件处理服务。HTTP 解析超时是网络操作超时加流式阶段经过时间
-检查，不是与本地 PDF 相同的进程级强制截止。
+PDF parsing uses a spawn child process, attempts termination/cleanup on timeout, and also bounds
+operations such as pypdf content-stream decompression. This is not a Windows OS-level memory
+sandbox and cannot guarantee peak memory limits for arbitrary malicious PDFs; it should not be
+exposed directly as a public service for untrusted files. HTTP parsing timeouts combine network
+operation timeouts with elapsed-time checks during streaming, rather than the same process-level
+forced deadline used for local PDFs.
 
-当前资料按本机操作者权限处理。病历等个人资料不应混入公共知识库；云端解析、
-多用户访问和外网部署前，需要补充脱敏、资源隔离、鉴权及数据保留策略。
+Documents currently use the local operator's permissions. Personal records such as patient files
+should not be mixed into a shared knowledge base. Cloud parsing, multiuser access, and public
+network deployment require additional redaction, resource isolation, authentication, and data
+retention policies.

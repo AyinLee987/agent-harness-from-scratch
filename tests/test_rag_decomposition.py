@@ -246,8 +246,8 @@ def test_format_evidence_context_renders_decomposition_fields():
     pipeline = RAGPipeline(repository, bm25, dense, decomposer=decomposer)
     bundle = pipeline.retrieve("治疗高血压的一线药物在老年人的推荐剂量是多少？")
     text = format_evidence_context(bundle)
-    assert "问题类型: sequential" in text
-    assert "多跳提示:" in text
+    assert "Query mode: sequential" in text
+    assert "Multi-hop hint:" in text
 
 
 def test_decomposer_exception_during_retrieve_falls_back_to_single_hop():

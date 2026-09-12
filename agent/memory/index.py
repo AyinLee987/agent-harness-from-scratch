@@ -8,6 +8,7 @@ from typing import Dict, List, Optional, Protocol, Sequence, Set
 
 import numpy as np
 
+from ..execution_control import check_execution_control, execution_lock
 from .errors import MemoryConfigurationError
 from .models import MemoryKind
 
@@ -81,11 +82,13 @@ class InMemoryVectorIndex:
         subject_id: Optional[str] = None,
         kinds: Optional[Set[MemoryKind]] = None,
     ) -> List[VectorHit]:
+        check_execution_control()
         query = np.asarray(vector, dtype=np.float32)
         self._validate_dimension(query)
         scored: List[VectorHit] = []
-        with self._lock:
+        with execution_lock(self._lock):
             for record_id, item in self._items.items():
+                check_execution_control()
                 if namespace is not None and item["namespace"] != namespace:
                     continue
                 if subject_id is not None and item["subject_id"] != subject_id:
@@ -94,6 +97,7 @@ class InMemoryVectorIndex:
                     continue
                 scored.append(VectorHit(record_id, _cosine(query, item["vector"])))
         scored.sort(key=lambda item: item.score, reverse=True)
+        check_execution_control()
         return scored[: max(0, limit)]
 
     def delete(self, record_id: str) -> bool:
@@ -107,7 +111,7 @@ class InMemoryVectorIndex:
     def _validate_dimension(self, vector: np.ndarray) -> None:
         if vector.ndim != 1 or len(vector) == 0:
             raise MemoryConfigurationError("Memory embeddings must be non-empty vectors.")
-        with self._lock:
+        with execution_lock(self._lock):
             if self._dimension is None:
                 self._dimension = len(vector)
             elif len(vector) != self._dimension:

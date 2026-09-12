@@ -92,7 +92,7 @@ def main() -> int:
     try:
         embeddings = build_rag_embeddings()
         bm25 = BM25Retriever(repository)
-        dense = DenseRetriever(repository, embeddings)
+        dense = DenseRetriever(repository, embeddings, max_input_tokens=int(os.getenv("RAG_EMBEDDING_MAX_INPUT_TOKENS", "8192")))
         ingestion = RAGIngestionService(
             repository, MedicalParentChildChunker(), [bm25, dense]
         )

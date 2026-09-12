@@ -131,6 +131,7 @@ class LLMResponse:
     content: Optional[str] = None
     tool_calls: List[ToolCall] = field(default_factory=list)
     usage: Usage = field(default_factory=Usage)
+    finish_reason: Optional[str] = None
 
     @property
     def wants_tool(self) -> bool:
@@ -186,6 +187,8 @@ class BaseLLM(ABC):
                 "type": "tool_call",
                 "data": {"id": tc.id, "name": tc.name, "arguments": tc.arguments},
             }
+        if response.finish_reason is not None:
+            yield {"type": "finish", "data": {"reason": response.finish_reason}}
 
 
 # ---------------------------------------------------------------------------
@@ -448,14 +451,16 @@ class OpenAILLM(BaseLLM):
     Imported lazily so the repo stays importable without the ``openai`` package.
 
     Set ``OPENAI_BASE_URL`` to point at any OpenAI-compatible endpoint
-    (DeepSeek, Ollama, vLLM, etc.) without switching class.
+    (DeepSeek, Ollama, vLLM, etc.) without switching class. Explicit model
+    names override ``OPENAI_MODEL`` and ``OPENAI_EMBED_MODEL``; unset or blank
+    environment values retain the built-in chat and embedding defaults.
     """
 
     def __init__(
         self,
-        model: str = "gpt-4o-mini",
+        model: Optional[str] = None,
         temperature: float = 0.0,
-        embed_model: str = "text-embedding-3-small",
+        embed_model: Optional[str] = None,
         base_url: str | None = None,
         retry_policy: Optional[RetryPolicy] = None,
         api_key: str | None = None,
@@ -482,9 +487,13 @@ class OpenAILLM(BaseLLM):
         if base_url:
             kwargs["base_url"] = base_url
         self._client = OpenAI(**kwargs)
-        self.model = model
+        self.model = model or os.environ.get("OPENAI_MODEL", "").strip() or "gpt-4o-mini"
         self.temperature = temperature
-        self.embed_model = embed_model
+        self.embed_model = (
+            embed_model
+            or os.environ.get("OPENAI_EMBED_MODEL", "").strip()
+            or "text-embedding-3-small"
+        )
         self.max_output_tokens = (
             _positive_output_limit(max_output_tokens) if max_output_tokens is not None else None
         )
@@ -542,7 +551,10 @@ class OpenAILLM(BaseLLM):
             prompt_tokens=getattr(resp.usage, "prompt_tokens", 0),
             completion_tokens=getattr(resp.usage, "completion_tokens", 0),
         )
-        return LLMResponse(content=choice.content, tool_calls=tool_calls, usage=usage)
+        return LLMResponse(
+            content=choice.content, tool_calls=tool_calls, usage=usage,
+            finish_reason=getattr(resp.choices[0], "finish_reason", None),
+        )
 
     async def astream_with_budget(
         self, messages: List[Dict[str, Any]],
@@ -592,6 +604,8 @@ class OpenAILLM(BaseLLM):
                     "completion_tokens": response.usage.completion_tokens,
                     "estimated": response.usage.estimated,
                 }}
+            if response.finish_reason is not None:
+                yield {"type": "finish", "data": {"reason": response.finish_reason}}
             return
         try:
             from openai import AsyncOpenAI
@@ -617,6 +631,7 @@ class OpenAILLM(BaseLLM):
         try:
             stream = await aclient.chat.completions.create(**kwargs)
             tool_call_buf: Dict[int, Dict[str, Any]] = {}
+            finish_reason = None
             async for chunk in stream:
                 usage = getattr(chunk, "usage", None)
                 prompt = getattr(usage, "prompt_tokens", None)
@@ -630,6 +645,8 @@ class OpenAILLM(BaseLLM):
                 if not chunk.choices:
                     continue
                 choice = chunk.choices[0]
+                if choice.finish_reason is not None:
+                    finish_reason = choice.finish_reason
                 delta = choice.delta
                 if delta is not None:
                     if delta.content:
@@ -651,6 +668,11 @@ class OpenAILLM(BaseLLM):
                             "arguments": parse_tool_arguments(entry["arguments"]),
                         }}
                     tool_call_buf.clear()
+            # Keep terminal metadata after usage. A truncated or unclosed tool
+            # call must not disappear and leave a preamble looking like an answer.
+            if finish_reason is None or (tool_call_buf and finish_reason in ("stop", "tool_calls")):
+                finish_reason = "incomplete"
+            yield {"type": "finish", "data": {"reason": finish_reason}}
         finally:
             try:
                 if stream is not None:
@@ -677,7 +699,8 @@ class DeepSeekLLM(OpenAILLM):
 
     DeepSeek's API is fully compatible with the OpenAI chat-completions protocol,
     so this is a thin preset over :class:`OpenAILLM`.  Set ``DEEPSEEK_API_KEY``
-    (or ``OPENAI_API_KEY``) in your environment.
+    (or ``OPENAI_API_KEY``) in your environment. An explicit ``model`` wins
+    over ``DEEPSEEK_MODEL``; an unset or blank value defaults to ``deepseek-chat``.
 
     .. code-block:: python
 
@@ -729,7 +752,9 @@ class DeepSeekLLM(OpenAILLM):
             base_url=os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
             **client_kwargs(self.retry_policy),
         )
-        self.model = model or self.MODELS["chat"]
+        self.model = (
+            model or os.environ.get("DEEPSEEK_MODEL", "").strip() or self.MODELS["chat"]
+        )
         self.temperature = temperature
         self.embed_model = ""  # not used — embed() is overridden below
         self.max_output_tokens = (
@@ -805,7 +830,10 @@ class DeepSeekLLM(OpenAILLM):
             prompt_tokens=getattr(resp.usage, "prompt_tokens", 0),
             completion_tokens=getattr(resp.usage, "completion_tokens", 0),
         )
-        return LLMResponse(content=content, tool_calls=tool_calls, usage=usage)
+        return LLMResponse(
+            content=content, tool_calls=tool_calls, usage=usage,
+            finish_reason=getattr(resp.choices[0], "finish_reason", None),
+        )
 
     async def astream(
         self,
@@ -831,11 +859,12 @@ class DeepSeekLLM(OpenAILLM):
 # Bailian (Alibaba Bailian / DashScope) implementation
 # ---------------------------------------------------------------------------
 class BailianLLM(OpenAILLM):
-    """Alibaba Bailian (百炼) API client — OpenAI-compatible, preset for Bailian models.
+    """Alibaba Bailian API client — OpenAI-compatible, preset for Bailian models.
 
-    百炼's API is fully compatible with the OpenAI chat-completions protocol,
+    Bailian's API is fully compatible with the OpenAI chat-completions protocol,
     so this is a thin preset over :class:`OpenAILLM`.  Set ``BAILIAN_API_KEY``
-    (or ``OPENAI_API_KEY``) in your environment.
+    (or ``OPENAI_API_KEY``) in your environment. An explicit ``model`` wins
+    over ``BAILIAN_MODEL``; an unset or blank value defaults to ``qwen-plus``.
 
     .. code-block:: python
 
@@ -894,7 +923,9 @@ class BailianLLM(OpenAILLM):
         self._client = OpenAI(
             api_key=api_key, base_url=base_url, **client_kwargs(self.retry_policy)
         )
-        self.model = model or self.MODELS["chat"]
+        self.model = (
+            model or os.environ.get("BAILIAN_MODEL", "").strip() or self.MODELS["chat"]
+        )
         self.temperature = temperature
         self.embed_model = (
             embed_model

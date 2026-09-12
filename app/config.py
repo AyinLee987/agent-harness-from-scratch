@@ -18,6 +18,7 @@ instead. Nothing here is hot-reloaded — restart the process to pick up edits.
 from __future__ import annotations
 
 import os
+import math
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Type, TypeVar
@@ -105,7 +106,9 @@ class ModelConfig:
     ``provider: openai_compatible`` is the general case: DeepSeek, Bailian,
     Ollama, vLLM and OpenAI itself all speak the same protocol, so a
     ``base_url`` + ``api_key_env`` + ``model`` triple reaches any of them
-    without needing a class per vendor.
+    without needing a class per vendor. At model construction, REACT_MODEL
+    or FAST_MODEL overrides the respective YAML model name. Provider-specific
+    model environment variables supply defaults when no name is configured.
     """
 
     provider: str = "auto"
@@ -113,6 +116,15 @@ class ModelConfig:
     base_url: Optional[str] = None
     api_key_env: Optional[str] = None
     temperature: float = 0.0
+    max_output_tokens: int = 4096
+
+    def __post_init__(self) -> None:
+        if (
+            isinstance(self.max_output_tokens, bool)
+            or not isinstance(self.max_output_tokens, int)
+            or self.max_output_tokens < 1
+        ):
+            raise ValueError("models.*.max_output_tokens must be a positive integer.")
 
 
 @dataclass(frozen=True)
@@ -234,6 +246,39 @@ class GatewayConfig:
 
 
 @dataclass(frozen=True)
+class OCRConfig:
+    """Bound image extraction independently of chat, PDF, and audio timeouts."""
+
+    timeout_seconds: float = 180.0
+
+    def __post_init__(self) -> None:
+        value = self.timeout_seconds
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or not math.isfinite(value) or value <= 0):
+            raise ValueError("ocr.timeout_seconds must be a positive finite number.")
+
+
+@dataclass(frozen=True)
+class AuthConfig:
+    """Local accounts are enabled by default; credentials live outside YAML."""
+
+    enabled: bool = True
+    allow_registration: bool = False
+    session_seconds: int = 43200
+    max_parallel_hashes: int = 2
+    cookie_secure: bool = False
+
+    def __post_init__(self) -> None:
+        for name in ("enabled", "allow_registration", "cookie_secure"):
+            if type(getattr(self, name)) is not bool:
+                raise ValueError("auth." + name + " must be a boolean.")
+        if type(self.session_seconds) is not int or not 60 <= self.session_seconds <= 604800:
+            raise ValueError("auth.session_seconds must be an integer between 60 and 604800.")
+        if type(self.max_parallel_hashes) is not int or not 1 <= self.max_parallel_hashes <= 8:
+            raise ValueError("auth.max_parallel_hashes must be an integer between 1 and 8.")
+
+
+@dataclass(frozen=True)
 class AgentConfig:
     leader: LeaderConfig = field(default_factory=LeaderConfig)
     worker: WorkerConfig = field(default_factory=WorkerConfig)
@@ -247,6 +292,8 @@ class AgentConfig:
     tool_router: ToolRouterConfig = field(default_factory=ToolRouterConfig)
     jobs: JobsConfig = field(default_factory=JobsConfig)
     skills: SkillsConfig = field(default_factory=SkillsConfig)
+    ocr: OCRConfig = field(default_factory=OCRConfig)
+    auth: AuthConfig = field(default_factory=AuthConfig)
 
 
 def _build(cls: Type[T], data: Optional[Dict[str, Any]]) -> T:
@@ -290,6 +337,8 @@ def load_agent_config(path: Optional[os.PathLike] = None) -> AgentConfig:
         tool_router=_build(ToolRouterConfig, raw.get("tool_router")),
         jobs=_build(JobsConfig, raw.get("jobs")),
         skills=_build(SkillsConfig, raw.get("skills")),
+        ocr=_build(OCRConfig, raw.get("ocr")),
+        auth=_build(AuthConfig, raw.get("auth")),
     )
 
 
