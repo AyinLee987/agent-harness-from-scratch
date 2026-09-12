@@ -29,7 +29,9 @@ openai>=1.0
 
 # Optional: only needed for ChromaVectorStore (agent/state/chroma_store.py).
 # The repo runs fully (and CI passes) without this -- LongTermMemory and
-# DenseRetriever both default to NumPyVectorStore.
+# The core DenseRetriever defaults to NumPyVectorStore. The HTTP/CLI RAG setup
+# selects Faiss by default: additionally install requirements-vectors.txt.
+# CubeSandbox execution additionally needs requirements-sandbox.txt.
 chromadb>=0.5
 
 # Dev / test

@@ -11,9 +11,12 @@ import threading
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
-from typing import Dict, List, Optional, Protocol, Sequence
+from typing import Callable, Dict, List, Optional, Protocol, Sequence, Tuple
 
-from .models import Chunk, Document, DocumentStatus, utc_now
+from agent.execution_control import check_execution_control, execution_lock
+
+from .models import Chunk, Document, DocumentStatus, RetrievalFilters, utc_now
+from .sqlite_search import SQLiteSearchIndex
 
 
 class RAGRepository(Protocol):
@@ -27,6 +30,7 @@ class RAGRepository(Protocol):
     def get_chunks(self, chunk_ids: Sequence[str]) -> List[Chunk]: ...
     def chunks_for_document(self, document_id: str) -> List[Chunk]: ...
     def active_chunks(self) -> List[Chunk]: ...
+    def matching_chunk_ids(self, filters: RetrievalFilters, candidate_ids: Optional[Sequence[str]] = None) -> List[str]: ...
     def publish(self, document_id: str) -> Document: ...
 
 
@@ -130,6 +134,26 @@ class InMemoryRAGRepository:
             current.status = DocumentStatus.ACTIVE
             return copy.deepcopy(current)
 
+    def matching_chunk_ids(
+        self, filters: RetrievalFilters, candidate_ids: Optional[Sequence[str]] = None,
+    ) -> List[str]:
+        from .retrieval import document_matches
+
+        check_execution_control()
+        if candidate_ids is not None and not candidate_ids:
+            return []
+        candidates = set(candidate_ids) if candidate_ids is not None else None
+        matches: List[str] = []
+        with execution_lock(self._lock):
+            for chunk in self._chunks.values():
+                check_execution_control()
+                if chunk.chunk_type != "child" or (candidates is not None and chunk.id not in candidates):
+                    continue
+                document = self._documents.get(chunk.document_id)
+                if document is not None and document_matches(document, chunk, filters):
+                    matches.append(chunk.id)
+        return matches
+
 
 def content_checksum(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -164,6 +188,7 @@ class SQLiteRAGRepository:
                     ON rag_chunks(document_id, sequence_no);
                 """
             )
+        self._search_index = SQLiteSearchIndex(self._connection, self._lock)
 
     def close(self) -> None:
         with self._lock:
@@ -262,6 +287,25 @@ class SQLiteRAGRepository:
                 (DocumentStatus.ACTIVE.value,),
             ).fetchall()
         return [self._decode_chunk(row["payload"]) for row in rows]
+
+    def matching_chunk_ids(
+        self, filters: RetrievalFilters, candidate_ids: Optional[Sequence[str]] = None,
+    ) -> List[str]:
+        return self._search_index.matching_chunk_ids(filters, candidate_ids)
+
+    def initialize_lexical_index(self) -> None:
+        self._search_index.initialize_fts()
+
+    def rebuild_lexical_index(self, encode: Callable[[Chunk], str]) -> None:
+        self._search_index.rebuild(self._decode_chunk, encode)
+
+    def index_lexical_chunks(self, chunks: Sequence[Chunk], encode: Callable[[Chunk], str]) -> None:
+        self._search_index.index_chunks(chunks, encode)
+
+    def search_lexical_index(
+        self, match: str, filters: RetrievalFilters, limit: int,
+    ) -> List[Tuple[str, float]]:
+        return self._search_index.search(match, filters, limit)
 
     def publish(self, document_id: str) -> Document:
         with self._lock, self._connection:

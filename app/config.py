@@ -279,6 +279,34 @@ class AuthConfig:
 
 
 @dataclass(frozen=True)
+class SandboxConfig:
+    """Shared remote workspace ceilings; deployment credentials remain in .env."""
+
+    max_active: int = 4
+    execution_seconds: float = 60.0
+    idle_seconds: int = 900
+    request_timeout_seconds: float = 5.0
+    max_cpu_count: int = 2
+    max_memory_mb: int = 1024
+    max_input_bytes: int = 65536
+    max_output_bytes: int = 65536
+    allow_internet_access: bool = False
+
+    def __post_init__(self) -> None:
+        for name in ("max_active", "idle_seconds", "max_cpu_count", "max_memory_mb",
+                     "max_input_bytes", "max_output_bytes"):
+            value = getattr(self, name)
+            if type(value) is not int or value <= 0:
+                raise ValueError("sandbox." + name + " must be a positive integer.")
+        for name in ("execution_seconds", "request_timeout_seconds"):
+            value = getattr(self, name)
+            if type(value) not in (float, int) or not math.isfinite(value) or value <= 0:
+                raise ValueError("sandbox." + name + " must be positive and finite.")
+        if type(self.allow_internet_access) is not bool:
+            raise ValueError("sandbox.allow_internet_access must be a boolean.")
+
+
+@dataclass(frozen=True)
 class AgentConfig:
     leader: LeaderConfig = field(default_factory=LeaderConfig)
     worker: WorkerConfig = field(default_factory=WorkerConfig)
@@ -294,6 +322,7 @@ class AgentConfig:
     skills: SkillsConfig = field(default_factory=SkillsConfig)
     ocr: OCRConfig = field(default_factory=OCRConfig)
     auth: AuthConfig = field(default_factory=AuthConfig)
+    sandbox: SandboxConfig = field(default_factory=SandboxConfig)
 
 
 def _build(cls: Type[T], data: Optional[Dict[str, Any]]) -> T:
@@ -339,6 +368,7 @@ def load_agent_config(path: Optional[os.PathLike] = None) -> AgentConfig:
         skills=_build(SkillsConfig, raw.get("skills")),
         ocr=_build(OCRConfig, raw.get("ocr")),
         auth=_build(AuthConfig, raw.get("auth")),
+        sandbox=_build(SandboxConfig, raw.get("sandbox")),
     )
 
 

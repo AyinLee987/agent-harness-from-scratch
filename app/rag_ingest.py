@@ -23,7 +23,7 @@ if str(_REPO_ROOT) not in sys.path:
 from dotenv import load_dotenv
 
 from agent import (
-    BM25Retriever, DenseRetriever, MedicalParentChildChunker,
+    DenseRetriever, MedicalParentChildChunker,
     OpenAICompatibleEmbeddingProvider, RAGIngestionService, SQLiteRAGRepository,
 )
 from agent.rag.embedding_cache import CachedEmbeddingProvider
@@ -91,8 +91,11 @@ def main() -> int:
     embeddings = None
     try:
         embeddings = build_rag_embeddings()
-        bm25 = BM25Retriever(repository)
-        dense = DenseRetriever(repository, embeddings, max_input_tokens=int(os.getenv("RAG_EMBEDDING_MAX_INPUT_TOKENS", "8192")))
+        from app.rag_backends import build_bm25, build_dense_store
+
+        bm25 = build_bm25(repository)
+        bm25.rebuild()
+        dense = DenseRetriever(repository, embeddings, build_dense_store(), max_input_tokens=int(os.getenv("RAG_EMBEDDING_MAX_INPUT_TOKENS", "8192")))
         ingestion = RAGIngestionService(
             repository, MedicalParentChildChunker(), [bm25, dense]
         )

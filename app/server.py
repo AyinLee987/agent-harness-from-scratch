@@ -55,7 +55,12 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from app.ocr import upload_image
 from app.auth import install_auth
 from app.tenancy import UserJobRunner, conversation_key, memory_subject
+from app.sandbox import install_sandbox
 from agent.auth import AuthService, SQLiteAuthStore, current_user
+from agent.sandbox import (
+    SANDBOX_TOOL_NAMES, CubeSandboxProvider, SandboxManager, SQLiteSandboxStore,
+    create_sandbox_tools,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel
@@ -163,6 +168,7 @@ logger = get_logger("server")
 # and app/config.py. Loaded once at import time; edit the YAML and restart
 # to pick up changes. AGENT_CONFIG_PATH points at a different file.
 CONFIG = load_agent_config()
+SANDBOX_MANAGER: Optional[SandboxManager] = None
 
 # Keep cancelled executions charged across request-scoped orchestrators until
 # they really stop, including when HTTP admission control is disabled.
@@ -568,11 +574,13 @@ def _start_rag():
     repository_path = _Path(os.getenv("RAG_DB_PATH", "data/rag.sqlite"))
     repository_path.parent.mkdir(parents=True, exist_ok=True)
     repository = SQLiteRAGRepository(repository_path)
-    bm25 = BM25Retriever(repository)
+    from app.rag_backends import build_bm25, build_dense_store
+    bm25 = build_bm25(repository)
     # Keep handles available to lifespan cleanup even if rebuilding fails.
     RAG_REPOSITORY = repository
     RAG_EMBEDDINGS = build_rag_embeddings()
-    dense = DenseRetriever(repository, RAG_EMBEDDINGS, max_input_tokens=int(os.getenv("RAG_EMBEDDING_MAX_INPUT_TOKENS", "8192")))
+    dense = DenseRetriever(repository, RAG_EMBEDDINGS, vector_store=build_dense_store(),
+                           max_input_tokens=int(os.getenv("RAG_EMBEDDING_MAX_INPUT_TOKENS", "8192")))
     bm25.rebuild()
     dense.rebuild()
     ingestion = RAGIngestionService(
@@ -817,16 +825,20 @@ def _build_leader_runtime(
         )
 
     workers = AgentRegistry()
+    user = current_user.get()
+    sandbox_tools = create_sandbox_tools(SANDBOX_MANAGER, user.user_id) if user and SANDBOX_MANAGER else []
     research_base_tools = _copy_tools("fetch__fetch")
     analyst_base_tools = _copy_tools("calculator", "datetime")
+    analyst_base_tools.register_many(sandbox_tools)
     worker_rag = RAG_PIPELINE
     worker_memory = MEMORY_MANAGER
     subject_id = memory_subject(MEMORY_SUBJECT_ID)
     generalist_base_tools = _copy_tools(*REGISTRY.names())
+    generalist_base_tools.register_many(sandbox_tools)
     generalist_names = generalist_base_tools.names()
     generalist_bounded = [
         name for name in generalist_names
-        if isinstance(generalist_base_tools.get(name), MCPTool)
+        if isinstance(generalist_base_tools.get(name), MCPTool) or name in SANDBOX_TOOL_NAMES
     ]
     generalist_process_safe = [
         name for name in generalist_names
@@ -854,6 +866,9 @@ def _build_leader_runtime(
     analyst_names = analyst_base_tools.names()
     analyst_capabilities = ["analysis"]
     analyst_aliases = ["analysis", "analyze", "compare", "分析", "比较"]
+    if sandbox_tools:
+        analyst_capabilities.extend(["code_execution", "sandbox_files"])
+        analyst_aliases.extend(["python", "code", "script", "sandbox", "代码", "脚本", "沙箱"])
     if "calculator" in analyst_names:
         analyst_capabilities.append("calculation")
         analyst_aliases.extend(["calculate", "arithmetic", "计算", "加减乘除", "毛利率"])
@@ -908,7 +923,8 @@ def _build_leader_runtime(
             ]),
             tool_execution=BoundedToolExecution(
                 CONFIG.run_budget.subagent_timeout_seconds,
-                process_safe_tools=analyst_names,
+                process_safe_tools=[name for name in analyst_names if name not in SANDBOX_TOOL_NAMES],
+                bounded_tools=[name for name in analyst_names if name in SANDBOX_TOOL_NAMES],
             ),
             system_prompt=(
                 "You are an analysis Worker. Solve only the delegated task, "
@@ -981,7 +997,9 @@ def _build_leader_runtime(
             "analyst", "Performs focused analysis using its listed tools.",
             capabilities=analyst_capabilities,
             capability_tools={
-                name: ([] if name == "analysis" else [
+                name: (["sandbox_python", "sandbox_shell"] if name == "code_execution" else
+                       ["sandbox_read_file", "sandbox_write_file"] if name == "sandbox_files" else
+                       [] if name == "analysis" else [
                     "calculator" if name == "calculation" else "datetime"
                 ])
                 for name in analyst_capabilities
@@ -1029,6 +1047,7 @@ def _build_leader_runtime(
         capacity=WORKER_CAPACITY,
     )
     leader_registry = _copy_tools(*REGISTRY.names())
+    leader_registry.register_many(sandbox_tools)
     # One counter shared between the Leader's mandatory RAG injection and
     # its medical_evidence_search tool, scoped to this one run -- see
     # CitationCounter's docstring for the [E1]/[E1] collision this avoids.
@@ -1285,17 +1304,48 @@ def _register_job_tools(registry: ToolRegistry) -> ToolRegistry:
     return rebuilt
 
 
+def _build_sandbox_provider() -> CubeSandboxProvider:
+    settings = CONFIG.sandbox
+    return CubeSandboxProvider(
+        api_url=os.getenv("CUBE_API_URL", ""), template_id=os.getenv("CUBE_TEMPLATE_ID", ""),
+        api_key=os.getenv("CUBE_API_KEY"), proxy_node_ip=os.getenv("CUBE_PROXY_NODE_IP"),
+        proxy_port=int(os.getenv("CUBE_PROXY_PORT_HTTP", "80")),
+        sandbox_domain=os.getenv("CUBE_SANDBOX_DOMAIN", "cube.app"),
+        request_timeout=settings.request_timeout_seconds, idle_seconds=settings.idle_seconds,
+        cpu_count=settings.max_cpu_count, memory_mb=settings.max_memory_mb,
+        allow_internet_access=settings.allow_internet_access, max_output_bytes=settings.max_output_bytes,
+    )
+
+
+def _start_sandbox() -> None:
+    global SANDBOX_MANAGER
+    if not _enabled("ENABLE_SANDBOX"):
+        return
+    if not CONFIG.auth.enabled:
+        raise ValueError("ENABLE_SANDBOX requires account authentication.")
+    settings = CONFIG.sandbox
+    provider = _build_sandbox_provider()
+    store = SQLiteSandboxStore(os.getenv("SANDBOX_DB_PATH", "data/sandboxes.sqlite"))
+    SANDBOX_MANAGER = SandboxManager(
+        store, provider, max_active=settings.max_active, execution_seconds=settings.execution_seconds,
+        idle_seconds=settings.idle_seconds, request_timeout=settings.request_timeout_seconds,
+        max_input_bytes=settings.max_input_bytes, max_output_bytes=settings.max_output_bytes,
+    )
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     """Connect explicitly enabled MCP servers and close them on shutdown."""
 
     global MCP_MANAGER, RAG_REPOSITORY, RAG_PIPELINE, RAG_INGESTION, MEMORY_MANAGER, SESSION_STORE
     global JOB_RUNNER, CHECKPOINT_STORE, RAG_EMBEDDINGS, SKILL_REPOSITORY
+    global SANDBOX_MANAGER
     manager = None
     try:
         if CONFIG.auth.enabled:
             store = await asyncio.to_thread(SQLiteAuthStore, os.getenv("AUTH_DB_PATH", "data/auth.sqlite"))
             _app.state.auth_service = AuthService(store, session_seconds=CONFIG.auth.session_seconds, max_hashes=CONFIG.auth.max_parallel_hashes)
+        await asyncio.to_thread(_start_sandbox)
         await asyncio.to_thread(_start_skills)
         await asyncio.to_thread(_start_rag)
         await asyncio.to_thread(_start_memory)
@@ -1325,6 +1375,9 @@ async def lifespan(_app: FastAPI):
             MCP_MANAGER = manager
         yield
     finally:
+        if SANDBOX_MANAGER is not None:
+            await asyncio.to_thread(SANDBOX_MANAGER.close)
+            SANDBOX_MANAGER = None
         SKILL_REPOSITORY = None
         if JOB_RUNNER is not None:
             # Jobs still running are cancelled rather than waited on: an
@@ -1373,6 +1426,7 @@ app.add_middleware(
 )
 app.add_middleware(RequestLoggingMiddleware)
 install_auth(app, CONFIG.auth)
+install_sandbox(app, lambda: SANDBOX_MANAGER)
 @app.post("/api/ocr")
 async def parse_uploaded_image(request: Request) -> Dict[str, Any]:
     return await upload_image(request, ocr_config=CONFIG.ocr)

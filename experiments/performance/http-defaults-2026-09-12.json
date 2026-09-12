@@ -1,0 +1,2729 @@
+{
+  "schema_version": 1,
+  "baseline_ref": "97fea19",
+  "working_commit": "97fea19d257597c2a0ba80860e61614ea570639d",
+  "python": "3.14.7",
+  "platform": "Windows-11-10.0.26200-SP0",
+  "logical_cpu_count": 16,
+  "optimized_source_sha256": {
+    "app/server.py": "2e4ab22d78e5ac4dc146d9979cb5668ae55e018c0f3cc2c5b33d16ed4a5b3c53",
+    "app/tenancy.py": "a3cc165b6708b2569068b1b70b27fd621cdac031cff4c80779a82c4e4731305d",
+    "app/rag_backends.py": "2656a4a5bae87bc359c74e23b8feba86713ea497e0ff0a62bb8be9218eae891e",
+    "agent/rag/fts.py": "e97407d4224b3b0950ceb8a702189abffbb7deb3cb311979ede837000fcbc15b",
+    "agent/rag/retrieval.py": "adc794a4d81d3333cfc91ed51c15f1aebd95ee81cc9102c544ee45a19e89dcca",
+    "agent/rag/repository.py": "7be7ef97aa524b374122b539de105d45c7d0589dfb8b94a76e5fcfc2a694550b",
+    "agent/state/faiss_store.py": "fadcf56b54b1881c5990254b6c6dfb0c08f9f642e312fe2be2972ce612063bf4"
+  },
+  "rag_enabled": true,
+  "fake_provider_delay_ms": 50.0,
+  "auth_and_session_storage": "temporary SQLite files",
+  "profile": {
+    "concurrency": [
+      8,
+      32,
+      64,
+      128
+    ],
+    "requests_per_level": 128,
+    "arrival_model": "closed loop, each client sends its next request after completion",
+    "warmup_requests": 2,
+    "request_timeout_seconds": 20.0,
+    "gateway_max_concurrency": 8,
+    "rate_limit_per_second": 100,
+    "queue_timeout_seconds": 30.0
+  },
+  "limitations": [
+    "Real loopback HTTP and app routes, with a fake model response and no live model quality/cost/latency measurement.",
+    "Router, durable memory, jobs, OCR, CLI, external sandboxes, and deployment startup integrations are disabled.",
+    "Authentication/session storage uses temporary SQLite files; real scrypt login happens before timed samples.",
+    "The app uses a shared OpenAI client pointed at the fake endpoint; per-request client construction is excluded.",
+    "Optional RAG uses the real corpus copy with fixed cached query vectors; no remote embedding calls.",
+    "Finite closed-loop samples do not establish long-duration stability or production capacity.",
+    "No Worker is spawned; RAG uses HeuristicReranker, excluding the extra model calls of ENABLE_LLM_RERANKER=1."
+  ],
+  "variants": {
+    "optimized": {
+      "loads": [
+        {
+          "concurrency": 8,
+          "requests": 128,
+          "status_counts": {
+            "200": 128
+          },
+          "successes": 128,
+          "rate_limited_429": 0,
+          "unavailable_503": 0,
+          "timeouts": 0,
+          "wall_seconds": 5.724355400016066,
+          "server_cpu_seconds": 6.5,
+          "successful_requests_per_second": 22.360596268994893,
+          "success_p50_ms": 338.7294000131078,
+          "success_p95_ms": 505.8869650005363,
+          "provider_calls": 128,
+          "max_simultaneous_provider_calls": 8,
+          "gateway_available_after": 8,
+          "outcomes": [
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 424.6232000004966
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 445.59319998370484
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 453.72689998475835
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 463.6035000148695
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 466.0155000165105
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 498.3302000036929
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 502.42740000248887
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 504.82349999947473
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 334.9846999917645
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 358.015300007537
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 373.7037999962922
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 328.21809998131357
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 367.3605999792926
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 411.4473999943584
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 350.96020001219586
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 358.1048999913037
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 283.5381999902893
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 342.1412000025157
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 342.3756000120193
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 316.97189999977127
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 322.1103999821935
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 332.7796999947168
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 311.3131999853067
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 311.9841000007
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 319.281999982195
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 291.3626999943517
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 309.79949998436496
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 319.4748999958392
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 314.88779999199323
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 327.63290000730194
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 327.7156999974977
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 337.5727999955416
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 355.8167000010144
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 370.7029000215698
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 350.31930002151057
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 350.2252000034787
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 399.50369999860413
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 424.7306000033859
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 400.78369999537244
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 373.76980000408366
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 165.04469999927096
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 338.32960002473556
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 345.4562999831978
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 354.0514000051189
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 380.7057999947574
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 385.04150000517257
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 409.3161000055261
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 418.2349000184331
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 319.8360000096727
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 345.3628999995999
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 315.7937999931164
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 376.3676999951713
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 343.3946000004653
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 413.069500005804
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 350.1467000169214
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 368.4036000049673
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 410.9572999877855
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 264.0841999964323
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 286.4124999905471
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 340.4210000007879
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 300.69239999284036
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 301.4084000024013
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 354.84049998922274
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 348.9420000114478
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 311.8319999775849
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 295.21649997332133
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 289.5435999962501
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 283.6409999872558
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 284.46580001036637
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 292.92310000164434
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 299.1078000050038
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 328.46270001027733
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 339.12920000148006
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 334.88830001442693
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 303.4177999943495
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 332.3435000202153
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 361.15750001044944
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 368.7932000029832
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 337.8093999926932
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 342.74370002094656
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 371.5618000132963
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 296.68269999092445
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 288.54659997159615
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 265.9867999900598
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 320.92960001318716
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 314.97160001890734
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 337.4437000020407
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 308.79969999659806
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 345.1372999988962
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 280.36999999312684
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 297.64109998359345
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 275.12429998023435
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 260.2776999992784
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 367.57889998261817
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 355.8146999857854
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 325.9562999883201
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 346.5104000060819
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 531.108100025449
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 521.0931000183336
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 533.208899985766
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 522.6457999960985
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 506.4596000011079
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 501.03920002584346
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 549.4009000249207
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 547.9129999876022
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 337.3338999808766
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 269.6676000196021
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 279.6520999982022
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 335.90950001962483
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 265.19849998294376
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 342.2542999906
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 374.1564000083599
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 289.84569999738596
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 330.39909999934025
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 332.0679999887943
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 322.74440000765026
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 294.56150002079085
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 317.78559999656864
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 387.7846999967005
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 331.48970000911504
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 355.06139998324215
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 298.73539999243803
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 272.3441999987699
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 306.3904999871738
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 364.53659998369403
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 314.1342999879271
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 354.13249998237006
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 381.39009999576956
+            }
+          ]
+        },
+        {
+          "concurrency": 32,
+          "requests": 128,
+          "status_counts": {
+            "200": 128
+          },
+          "successes": 128,
+          "rate_limited_429": 0,
+          "unavailable_503": 0,
+          "timeouts": 0,
+          "wall_seconds": 5.419925099995453,
+          "server_cpu_seconds": 6.296875,
+          "successful_requests_per_second": 23.616562524103404,
+          "success_p50_ms": 1323.3725499885622,
+          "success_p95_ms": 1745.6483349946204,
+          "provider_calls": 128,
+          "max_simultaneous_provider_calls": 8,
+          "gateway_available_after": 8,
+          "outcomes": [
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 330.5120999866631
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 332.51320000272244
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 337.0489000226371
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 344.8541999969166
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 347.4494000256527
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 606.457899993984
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 659.2164000030607
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 663.5174000111874
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 669.0442999824882
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 680.3018000209704
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 685.049199993955
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 685.4668000014499
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 687.2790999768768
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 700.4881000029854
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 701.2161000166088
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 914.3084999814164
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 989.7466000111308
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1012.8583000041544
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1021.123999991687
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1282.7881000121124
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1303.0144000076689
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1309.5507999823894
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1322.0318999956362
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1329.971499973908
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1328.8305000169203
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1335.7432000047993
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1339.2698999959975
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1339.9845999956597
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 671.3659000233747
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 671.5150999953039
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1354.0877999912482
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1361.5681999945082
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 916.4047999947798
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1297.9075999755878
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1312.2155999881215
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1351.6373000165913
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1297.9700999858323
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1619.269599992549
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1281.426499976078
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1326.880099979462
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1315.8406000002287
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1301.9877999904566
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1654.4957000005525
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1996.2978000112344
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 673.661600012565
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1307.008700008737
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 669.1003000014462
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 673.4899000148289
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1687.0501000084914
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1385.4582000058144
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1340.9564000030514
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1370.8090000145603
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1396.7475999961607
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1428.298500017263
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1700.032699998701
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2714.517100015655
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1398.430000001099
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1390.8939000102691
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1822.478600020986
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1385.4814999795053
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1378.9312999870162
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 765.4585000127554
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1398.2208999805152
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1770.2105999924242
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1157.351000001654
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1329.1679999965709
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1329.7774999809917
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1650.183299992932
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1324.7131999814883
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1332.4236999906134
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1337.8833000024315
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1368.8808000006247
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1691.1477000103332
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1329.7018999874126
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1338.550699991174
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 631.9089000171516
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 645.2344999997877
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1370.9491999761667
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 630.9297999832779
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1369.9274999962654
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1376.8423000001349
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 942.8199999965727
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 996.9328999868594
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1022.2068000002764
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1318.793500016909
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1281.8468999757897
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2048.1253000034485
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1346.2179999914952
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1354.4084000168368
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 3057.0398999843746
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1341.3418999989517
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1331.7756000033114
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1339.2939000041224
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1401.6016999958083
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1368.3790999930352
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1381.0444999835454
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2101.4571000123397
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1035.0488999974914
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1135.8600999810733
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1117.7592999883927
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 737.5769000209402
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1121.8530999904033
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1449.491899984423
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1412.948699988192
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1453.836800006684
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1395.61780000804
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1411.218600027496
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1462.62839998235
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1409.8255000135396
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1432.2210999962408
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1456.7721000057645
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1441.363799996907
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1471.038799994858
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1006.7409999901429
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1048.4150999982376
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1043.4416999923997
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1076.08299999265
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1042.9292999906465
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1077.7098000107799
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 745.1162000070326
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1453.923399996711
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1651.0015999956522
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1274.9325000040699
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1286.7626999795903
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1292.0138000044972
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 254.46830000146292
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1306.7633000027854
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 299.7728000045754
+            }
+          ]
+        },
+        {
+          "concurrency": 64,
+          "requests": 128,
+          "status_counts": {
+            "200": 128
+          },
+          "successes": 128,
+          "rate_limited_429": 0,
+          "unavailable_503": 0,
+          "timeouts": 0,
+          "wall_seconds": 6.336683100002119,
+          "server_cpu_seconds": 7.25,
+          "successful_requests_per_second": 20.199842406503993,
+          "success_p50_ms": 2538.7684499874013,
+          "success_p95_ms": 4722.6822949989555,
+          "provider_calls": 128,
+          "max_simultaneous_provider_calls": 8,
+          "gateway_available_after": 8,
+          "outcomes": [
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 413.577900006203
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2337.744099990232
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2341.616100020474
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2356.085000006715
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2361.365399992792
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2371.067600004608
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2377.6978000241797
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2381.2389000086114
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2389.905499992892
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2394.6804000006523
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2389.3175999983214
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2400.637699989602
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2393.944500014186
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2395.7285000069533
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2424.3223999801558
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2431.9590000086464
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2417.9762999992818
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2426.4918999979272
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2446.4912000112236
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2462.8680999740027
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2446.315000008326
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2457.853100000648
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2462.8354999877047
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2473.2007999846246
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2493.060600012541
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2490.5818999977782
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2480.3008000017144
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2485.6077000149526
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2490.0378999882378
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2518.4900000167545
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2500.5908999883104
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2529.9344999948516
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2522.7596000186168
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2538.182299991604
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2523.1955000199378
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2534.872099990025
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2556.2232000229415
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2540.066699992167
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2548.7757999799214
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2575.6325000256766
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2570.411199994851
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2563.061299995752
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2583.2093999779318
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2566.2636999913957
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2590.246900013881
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2586.308400001144
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2593.9917000068817
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2588.8961000018753
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 4303.415899979882
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 4294.185300008394
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 4303.988600004232
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 4316.532800003188
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 4325.569900014671
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 4332.830600003945
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 4329.901300021447
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 4355.534100002842
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 4358.981900004437
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 4860.757399990689
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 4838.917399989441
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 4849.3744999868795
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 4866.69319999055
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 4859.524100000272
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 4890.889100002823
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2521.6611999785528
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2540.7115000125486
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2459.839399991324
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2569.14889998734
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 4506.817100016633
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2541.2279999873135
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2573.6249000183307
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2509.7486000158824
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2600.1591999956872
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2594.068500009598
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2468.1734000041615
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2464.0605000022333
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2566.7620000022
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2578.2552999735344
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 4949.383200000739
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2548.910000012256
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2586.5079000068363
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2530.1942999940366
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2568.470400001388
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2536.5224999841303
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2555.1366999861784
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2506.12230002298
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2655.4847999941558
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2626.9341000006534
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2501.3015999866184
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2530.9914000099525
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2539.3545999831986
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2514.749399997527
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2550.1056000066455
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2544.2479999910574
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2648.4596999944188
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2491.8903000070713
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2579.6783000114374
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 3180.3365999949165
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 3084.9378000129946
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 3103.247699997155
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 3113.512099982472
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 3125.2746999962255
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 3141.3220000104047
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 3109.466699999757
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 3159.599199978402
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 3088.545599981444
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 3245.0156999984756
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 3127.6634000241756
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 3133.498499984853
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 3127.3521999828517
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 3124.75540000014
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 3111.1643000040203
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 3134.23719999264
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1643.306499987375
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1638.218500011135
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1622.463899984723
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1631.767300015781
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1112.6655999978539
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1652.586300013354
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1112.7088000066578
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1673.0557000264525
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1400.1894999819342
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1962.1619999816176
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1921.8893999932334
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1436.1508000001777
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1441.5322999993805
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1999.7571000130847
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1353.9866000064649
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1465.4603000089992
+            }
+          ]
+        },
+        {
+          "concurrency": 128,
+          "requests": 128,
+          "status_counts": {
+            "200": 128
+          },
+          "successes": 128,
+          "rate_limited_429": 0,
+          "unavailable_503": 0,
+          "timeouts": 0,
+          "wall_seconds": 6.198371000005864,
+          "server_cpu_seconds": 7.234375,
+          "successful_requests_per_second": 20.650587065517524,
+          "success_p50_ms": 5191.636750008911,
+          "success_p95_ms": 6038.697235008294,
+          "provider_calls": 128,
+          "max_simultaneous_provider_calls": 8,
+          "gateway_available_after": 8,
+          "outcomes": [
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 474.9731999763753
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1662.9565000184812
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1680.1048000052106
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1685.6755999906454
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1697.5594000250567
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1692.4348000029568
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1823.9018000022043
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1835.515500017209
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1894.21470000525
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1882.0377000083681
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1891.2851999921259
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1879.605599999195
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1891.9379999861121
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1870.617399981711
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1912.8954999905545
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1890.584000007948
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1902.3451000102796
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1926.1947000049986
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1886.5551000053529
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1927.5471000000834
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1934.5458000025246
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1914.720300002955
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1923.9141999860294
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1925.7131000049412
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1940.7168999896385
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1918.356499983929
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1950.0311999872793
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1992.6754000189248
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1918.7488000025041
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1949.1276000044309
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1962.3647999833338
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1996.0175000014715
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 1992.7106999966782
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2250.528000004124
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 2525.8370999945328
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 3869.799400010379
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5069.2167000088375
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 4997.661000001244
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5020.936599990819
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5051.948300009826
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5069.605500000762
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5038.1323999899905
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5086.6946000023745
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5107.202699990012
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5107.0851999975275
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5087.44229999138
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5157.816100021591
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5150.731800007634
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5116.500200005248
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5115.364500001306
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5131.1122000042815
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5144.650100002764
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5108.792399987578
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5139.380800013896
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5124.996600003215
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5188.640500011388
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5140.801900008228
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5149.3894000013825
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5118.272799998522
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5157.51290001208
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5151.730699988548
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5174.13190001389
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5199.30160001968
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5228.942399990046
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5161.286999995355
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5239.325200003805
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5172.248599992599
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5196.156899997732
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5194.633000006434
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5195.028600021033
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5249.956499988912
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5202.853300026618
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5317.83399998676
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5227.056000003358
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5217.189999995753
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5234.920799994143
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5261.832299991511
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5295.324900012929
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5300.748899986502
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5314.38719999278
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5273.977600008948
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5294.318000000203
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5347.712499991758
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5362.840199988568
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5329.93490001536
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5393.280400021467
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5295.81579999649
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5317.941799992695
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5389.650199998869
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5330.33989998512
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5404.390199983027
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5375.296800018987
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5347.7041000151075
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5329.85650000046
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5358.444999990752
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5403.527799993753
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5389.59020000766
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5393.668200005777
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5355.840100004571
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5363.542900013272
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5458.049700013362
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5408.911000005901
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5410.528299980797
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5378.251299989643
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5453.289900004165
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5459.587199991802
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5411.507200013148
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5437.995999993291
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5410.83130001789
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5439.303999999538
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5482.389599987073
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5495.4309000168
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5558.9880000043195
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5540.9251999808475
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5546.065000002272
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5546.349799988093
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5588.323700008914
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5555.97710001166
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5577.473399986047
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 5646.49390001432
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 6030.469599994831
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 6098.539099999471
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 6078.789399995003
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 6043.127500015544
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 6106.654800008982
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 6105.561600008514
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 6110.155300004408
+            },
+            {
+              "status": 200,
+              "answer_present": true,
+              "latency_ms": 6110.66390000633
+            }
+          ]
+        }
+      ],
+      "http_identity_checks": {
+        "run_success": true,
+        "owner_can_read": true,
+        "other_user_cannot_read": true
+      },
+      "runtime": {
+        "process_cpu_seconds": 5.578125,
+        "threads": 2,
+        "rag": {
+          "active_child_chunks": 3863,
+          "dimension": 1024,
+          "fingerprint": "19bbea2ba5a1e130c18d526df3b34c3667e272459f072a541ae92d2e485db27f",
+          "payload_fingerprint": "b517f8028155b84f165f4b805f4809a6b22eb207ede1466a17cb362b87af3d5e"
+        },
+        "loaded_source_sha256": {
+          "app/server.py": "2e4ab22d78e5ac4dc146d9979cb5668ae55e018c0f3cc2c5b33d16ed4a5b3c53",
+          "app/tenancy.py": "a3cc165b6708b2569068b1b70b27fd621cdac031cff4c80779a82c4e4731305d",
+          "app/rag_backends.py": "2656a4a5bae87bc359c74e23b8feba86713ea497e0ff0a62bb8be9218eae891e",
+          "agent/rag/fts.py": "e97407d4224b3b0950ceb8a702189abffbb7deb3cb311979ede837000fcbc15b",
+          "agent/rag/retrieval.py": "adc794a4d81d3333cfc91ed51c15f1aebd95ee81cc9102c544ee45a19e89dcca",
+          "agent/rag/repository.py": "7be7ef97aa524b374122b539de105d45c7d0589dfb8b94a76e5fcfc2a694550b",
+          "agent/rag/sqlite_search.py": "730c548decc6acb2e867b67bfddb462332e82e32fd0a35065b500101764c3cfe",
+          "agent/state/faiss_store.py": "fadcf56b54b1881c5990254b6c6dfb0c08f9f642e312fe2be2972ce612063bf4",
+          "agent/state/store.py": "f78bb922eb38920401e099990662f8732df6f1f3fbd08bbb78c47042e7d991e9"
+        },
+        "auth_and_session_storage": "temporary SQLite files",
+        "gateway_available": 8
+      }
+    }
+  },
+  "hardware": {
+    "cpu_model": "AMD Ryzen 7 8845H",
+    "physical_cores": 8,
+    "logical_cores": 16,
+    "physical_ram_gib": 15.3,
+    "source": "Read-only Windows CIM hardware snapshot"
+  }
+}

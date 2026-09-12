@@ -68,7 +68,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 raise ValueError("No extracted text to publish; scanned PDFs require OCR first.")
             publishing = True
             # Imports and embedding construction occur only after explicit opt-in.
-            from agent.rag import BM25Retriever, DenseRetriever, MedicalParentChildChunker, RAGIngestionService, SQLiteRAGRepository
+            from agent.rag import DenseRetriever, MedicalParentChildChunker, RAGIngestionService, SQLiteRAGRepository
+            from .rag_backends import build_bm25, build_dense_store
             from .rag_ingest import build_rag_embeddings
 
             db = args.db or Path(os.getenv("RAG_DB_PATH", "data/rag.sqlite"))
@@ -77,8 +78,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             repository = SQLiteRAGRepository(db)
             try:
                 embeddings = build_rag_embeddings()
+                bm25 = build_bm25(repository)
+                bm25.rebuild()
                 ingestion = RAGIngestionService(repository, MedicalParentChildChunker(), [
-                    BM25Retriever(repository), DenseRetriever(repository, embeddings, max_input_tokens=int(os.getenv("RAG_EMBEDDING_MAX_INPUT_TOKENS", "8192"))),
+                    bm25, DenseRetriever(repository, embeddings, build_dense_store(), max_input_tokens=int(os.getenv("RAG_EMBEDDING_MAX_INPUT_TOKENS", "8192"))),
                 ])
                 result = ingestion.ingest_parsed(
                     parsed, logical_id=args.logical_id, title=args.title or Path(parsed.asset.filename).stem,

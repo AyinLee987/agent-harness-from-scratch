@@ -37,6 +37,14 @@ without terminal echo. Start/restart the backend and sign in at its root URL.
 Self-registration is disabled. See [accounts, isolation, and the sandbox design](docs/auth-and-sandboxes.md)
 for configuration, API clients, existing-data behavior, and temporary tool restrictions.
 
+Authenticated code execution can use [tenant-owned CubeSandbox workspaces](docs/cubesandbox.md).
+Install `requirements-sandbox.txt`, configure an existing cluster, and set
+`ENABLE_SANDBOX=1`. The default retrieval backend is now SQLite FTS5 BM25 plus
+Faiss C++ exact cosine search; install `requirements-vectors.txt` before enabling
+RAG. Reference backends remain selectable with `RAG_BM25_BACKEND=python` and
+`RAG_VECTOR_BACKEND=numpy`. See the [measured performance and concurrency report](docs/performance-2026-09-12.md)
+for benchmark scope, ranking changes, and reproduction commands.
+
 ```mermaid
 flowchart TD
     UI["Browser chat UI"] --> API["FastAPI /api/run and /api/stream"]

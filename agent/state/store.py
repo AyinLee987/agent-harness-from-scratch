@@ -24,7 +24,7 @@ import struct
 import uuid
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -65,6 +65,22 @@ class BaseVectorStore(ABC):
         self, query_embedding: List[float], k: int = 3
     ) -> List[Tuple[str, str, float]]:
         """Return up to ``k`` ``(id, text, score)`` tuples ranked by cosine similarity."""
+
+    def search_filtered(
+        self, query_embedding: List[float], record_ids: Sequence[str], k: int = 3
+    ) -> List[Tuple[str, str, float]]:
+        """Rank eligible records before taking the limit, without losing recall.
+
+        Backends with native selectors override this reference implementation.
+        Filtering a global top-k would miss eligible records below that cutoff.
+        """
+        allowed = set(record_ids)
+        if k <= 0 or not allowed:
+            return []
+        return [
+            hit for hit in self.search(query_embedding, k=len(self))
+            if hit[0] in allowed
+        ][:k]
 
     @abstractmethod
     def delete(self, record_id: str) -> bool:

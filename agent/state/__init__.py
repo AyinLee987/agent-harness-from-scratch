@@ -16,6 +16,7 @@ from .checkpoints import (
 )
 from .chroma_store import ChromaVectorStore, VectorStoreConfigurationError
 from .context import ExecutionContext, Step
+from .faiss_store import FaissVectorStore
 from .memory import LongTermMemory, MemoryRecord, ShortTermMemory
 from .store import BaseVectorStore, NumPyVectorStore, SQLiteVectorStore
 
@@ -27,6 +28,7 @@ __all__ = [
     "SQLiteCheckpointStore",
     "ChromaVectorStore",
     "ExecutionContext",
+    "FaissVectorStore",
     "LongTermMemory",
     "MemoryRecord",
     "NumPyVectorStore",

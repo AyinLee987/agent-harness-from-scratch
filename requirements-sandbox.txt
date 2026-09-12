@@ -1,0 +1,2 @@
+# Optional remote sandbox backend. The adapter is verified against this SDK.
+cubesandbox==0.7.0

@@ -1,7 +1,9 @@
 # Accounts, tenant isolation, and sandbox design
 
 Account authentication and application-level data isolation are implemented.
-Docker/WASM execution sandboxes are a proposed next stage, not implemented here.
+CubeSandbox execution is implemented behind `ENABLE_SANDBOX=1`; see
+[setup, execution tools, deadlines, and validation](cubesandbox.md).
+Docker/WASM remain alternative future backends.
 
 ## Administrator setup
 
@@ -128,7 +130,7 @@ are not automatically assigned to the first account. Migration requires an
 explicit owner mapping. Losing the auth database also loses account identities
 and checkpoint ownership, so back it up consistently with application data.
 
-Until execution isolation exists, authenticated runtimes only copy calculator
+Authenticated runtimes only copy calculator
 and datetime from the global tool registry. Scoped memory, read-only RAG,
 operator-installed Skills, and delegation remain available when configured.
 Shared-host file/CLI, MCP, and dynamic tool-discovery capabilities are excluded
@@ -136,14 +138,18 @@ from authenticated Leader/Worker registries. In particular, the Generalist has
 all tools allowed for that user, not all host tools. Operators must keep Skills
 and the shared corpus free of private account-specific data. Uploaded OCR images
 use the configured parsing service; authentication does not make it a local OCR
-sandbox or change where that service processes content.
+sandbox or change where that service processes content. When CubeSandbox is
+configured, account-bound Python, shell, and file tools execute in the user's
+remote workspace and are added separately to the Leader/analyst/generalist.
 
-## Proposed next step: Docker execution provider
+## Earlier design: an alternative Docker provider
 
-For this repository, prefer Docker for the first execution backend: the existing
+The initial proposal considered Docker because the existing
 Python, filesystem, CLI, and binary dependency ecosystem maps naturally to Linux
 containers. Wasmtime/WASI is useful later for small capability-limited plugins;
-it is not a drop-in host for arbitrary Python packages or OS commands. See
+it is not a drop-in host for arbitrary Python packages or OS commands. CubeSandbox
+was selected for the implemented version. The following remains a design for
+an optional future Docker backend, not a description of current behavior. See
 [Docker security](https://docs.docker.com/engine/security/) and
 [Wasmtime security](https://docs.wasmtime.dev/security.html).
 

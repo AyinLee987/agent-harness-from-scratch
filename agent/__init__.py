@@ -21,6 +21,12 @@ Public surface:
 """
 
 from .auth import AuthService, AuthStore, InMemoryAuthStore, PasswordHasher, SQLiteAuthStore, User
+from .sandbox import (
+    CubeSandboxProvider, InMemorySandboxProvider, InMemorySandboxStore,
+    SandboxManager, SandboxProvider, SandboxRecord, SandboxState, SandboxStore,
+    SQLiteSandboxStore, create_sandbox_tools,
+)
+from .rag.fts import SQLiteFTS5BM25Retriever
 
 from .agent import AgentResult, ReActAgent
 from .compression import CompressionResult, ContextCompressor
@@ -176,6 +182,7 @@ from .state import (
     CheckpointStore,
     ChromaVectorStore,
     ExecutionContext,
+    FaissVectorStore,
     InMemoryCheckpointStore,
     RunCheckpoint,
     SQLiteCheckpointStore,
@@ -225,6 +232,9 @@ from .trigger.gateway import (
 __version__ = "0.2.0"
 
 __all__ = [
+    "CubeSandboxProvider", "FaissVectorStore", "InMemorySandboxProvider", "InMemorySandboxStore",
+    "SandboxManager", "SandboxProvider", "SandboxRecord", "SandboxState", "SandboxStore",
+    "SQLiteFTS5BM25Retriever", "SQLiteSandboxStore", "create_sandbox_tools",
     "AuthService", "AuthStore", "InMemoryAuthStore", "PasswordHasher", "SQLiteAuthStore", "User",
     "FileSkillRepository",
     "InMemorySkillRepository",

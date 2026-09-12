@@ -1,0 +1,3 @@
+# Optional native C++ exact vector search. Includes Windows CPython 3.14 wheels.
+# The NumPy reference backend remains available without this package.
+faiss-cpu==1.15.0

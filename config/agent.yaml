@@ -24,6 +24,20 @@ auth:
   # Set true behind HTTPS in a deployed environment; false permits local HTTP.
   cookie_secure: false
 
+sandbox:
+  # Set ENABLE_SANDBOX=1 and Cube deployment variables in .env to enable.
+  max_active: 4
+  # One operation at a time per authenticated user; includes VM creation.
+  execution_seconds: 60
+  idle_seconds: 900
+  request_timeout_seconds: 5
+  # The Cube template must already fit these verified allocation ceilings.
+  max_cpu_count: 2
+  max_memory_mb: 1024
+  max_input_bytes: 65536
+  max_output_bytes: 65536
+  allow_internet_access: false
+
 leader:
   # Hard cap on think/act iterations for one Leader run. A client request
   # (POST /api/run's max_steps) can still override this per call.

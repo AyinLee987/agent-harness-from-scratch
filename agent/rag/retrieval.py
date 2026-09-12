@@ -171,22 +171,42 @@ class DenseRetriever:
 
     def search(self, query: MedicalQuery, limit: int = 20) -> List[RetrievalHit]:
         check_execution_control()
+        if limit <= 0:
+            return []
         text = " ".join(query.semantic_queries) or query.normalized
         self._validate_input(text)
         vector = self.embeddings.embed_query(text)
         check_execution_control()
+        matching_ids = getattr(self.repository, "matching_chunk_ids", None)
+        eligible = matching_ids(query.filters) if matching_ids is not None else None
+        if eligible is not None and not eligible:
+            return []
         with execution_lock(self._lock):
             total = len(self._store)
             if not total:
                 return []
-            # Ask the store for every candidate, not just `limit` -- filtering
-            # by document/jurisdiction/population happens *after* the vector
-            # search, so under-asking here could drop a match that would
-            # have made the cut. A real ANN backend swapped in later would
-            # want this over-fetch amount tuned instead of "everything";
-            # brute-force backends are the same cost either way.
-            hits = self._store.search(vector, k=total)
+            filtered_search = getattr(self._store, "search_filtered", None)
+            if eligible is not None and filtered_search is not None:
+                # Native indexes can restrict scoring to eligible IDs and
+                # return TopK without hydrating every document and chunk.
+                hits = filtered_search(vector, eligible, k=limit)
+            else:
+                # Older structural adapters remain supported. They must
+                # over-fetch before filtering to preserve filtered recall.
+                hits = self._store.search(vector, k=total)
         check_execution_control()
+        if eligible is not None:
+            # Visibility may have changed while the native call released the
+            # GIL. Revalidate the small result set against current source data.
+            selected = set(eligible)
+            hits = [hit for hit in hits if hit[0] in selected][:limit]
+            current = set(matching_ids(query.filters, [hit[0] for hit in hits]))
+            return [
+                RetrievalHit(chunk_id, score, rank, self.name)
+                for rank, (chunk_id, _text, score) in enumerate(
+                    (hit for hit in hits if hit[0] in current), 1,
+                )
+            ]
         scored: List[Tuple[str, float]] = []
         for chunk_id, _text, score in hits:
             check_execution_control()
@@ -194,6 +214,8 @@ class DenseRetriever:
             document = self.repository.get_document(chunk.document_id) if chunk else None
             if chunk and document and document_matches(document, chunk, query.filters):
                 scored.append((chunk_id, score))
+                if len(scored) >= limit:
+                    break
         # `hits` is already sorted by score descending; filtering preserves
         # that order, so no re-sort is needed.
         return [RetrievalHit(item, score, rank + 1, self.name) for rank, (item, score) in enumerate(scored[:limit])]

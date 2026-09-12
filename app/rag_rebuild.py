@@ -25,6 +25,8 @@ from agent.rag.limits import conservative_tokens
 from agent.rag.models import Chunk, Document, DocumentStatus, utc_now
 from agent.rag.repository import SQLiteRAGRepository, content_checksum
 
+from .rag_backends import build_bm25
+
 
 _MAX_DOCUMENTS = 100_000
 _MAX_CHUNKS = 1_000_000
@@ -383,6 +385,9 @@ def export_and_rebuild(
             active = repository.list_documents(DocumentStatus.ACTIVE)
             if len(active) != len(prepared):
                 raise ValueError("Target active document count differs from the preflight count.")
+            lexical = build_bm25(repository)
+            lexical.rebuild()
+            manifest["lexical_backend"] = type(lexical).__name__
         with closing(_read_only(target)) as reader:
             _quick_check(reader)
         manifest.update({

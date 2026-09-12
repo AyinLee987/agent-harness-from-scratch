@@ -2,17 +2,18 @@
 
 The goal is behavioral parity: a test written once against the abstract
 ``BaseVectorStore`` interface and parametrized over each concrete backend
-(``NumPyVectorStore``, ``SQLiteVectorStore``, ``ChromaVectorStore``, and any
+(``NumPyVectorStore``, ``SQLiteVectorStore``, ``ChromaVectorStore``, ``FaissVectorStore``, and any
 future Qdrant/pgvector implementation) instead of duplicating the same
 assertions per backend. Add a new backend to the ``store`` fixture's
 params and it's covered by every test below for free.
 
-The ``chroma`` backend is skipped when the optional ``chromadb`` package
-isn't installed (same pattern the live-LLM tests use for missing API keys)
--- everything else here has zero optional dependencies.
+The ``chroma`` and ``faiss`` backends are skipped when their optional
+packages are not installed. Reference backends need no optional packages.
 """
 
 from __future__ import annotations
+
+from importlib.util import find_spec
 
 import pytest
 
@@ -28,6 +29,7 @@ except ImportError:
 @pytest.fixture(params=[
     "numpy",
     "sqlite",
+    pytest.param("faiss", marks=pytest.mark.skipif(find_spec("faiss") is None, reason="faiss-cpu not installed")),
     pytest.param("chroma", marks=pytest.mark.skipif(not HAS_CHROMADB, reason="chromadb not installed")),
 ])
 def store(request, tmp_path) -> BaseVectorStore:
@@ -35,6 +37,9 @@ def store(request, tmp_path) -> BaseVectorStore:
         return NumPyVectorStore()
     if request.param == "sqlite":
         return SQLiteVectorStore(tmp_path / "vectors.db")
+    if request.param == "faiss":
+        from agent.state.faiss_store import FaissVectorStore
+        return FaissVectorStore()
     from agent.state.chroma_store import ChromaVectorStore
     return ChromaVectorStore(persist_directory=str(tmp_path / "chroma"))
 
@@ -116,3 +121,19 @@ def test_all_lists_records_without_exposing_embeddings(store: BaseVectorStore):
     assert record["text"] == "hello"
     assert record["metadata"] == {"tag": "greeting"}
     assert "embedding" not in record
+
+
+def test_filtered_search_takes_top_k_after_eligibility(store: BaseVectorStore):
+    store.add("excluded best match", [1.0, 0.0], record_id="excluded")
+    store.add("eligible", [0.7, 0.7], record_id="allowed")
+    store.add("eligible worse", [-1.0, 0.0], record_id="worse")
+    hits = store.search_filtered([1.0, 0.0], ["allowed", "worse", "allowed", "missing"], k=1)
+    assert [item[0] for item in hits] == ["allowed"]
+
+
+def test_filtered_search_with_no_candidates_or_nonpositive_limit_is_empty(store: BaseVectorStore):
+    store.add("one", [1.0, 0.0], record_id="one")
+    assert store.search_filtered([1.0, 0.0], [], k=2) == []
+    assert store.search_filtered([1.0, 0.0], ["missing"], k=2) == []
+    assert store.search_filtered([1.0, 0.0], ["one"], k=0) == []
+    assert store.search_filtered([1.0, 0.0], ["one"], k=-1) == []

@@ -4,6 +4,7 @@ from .chunking import ChunkValidation, MedicalParentChildChunker, approximate_to
 from .context import RAGContextProvider, create_rag_search_tool
 from .decomposition import LLMQueryDecomposer, QueryDecomposer, QueryDecomposition
 from .embedding_cache import CachedEmbeddingProvider
+from .fts import SQLiteFTS5BM25Retriever
 from .ingestion import DocumentIndexer, RAGIngestionService
 from .models import (
     Chunk, Citation, Document, DocumentStatus, Evidence, EvidenceBundle, EvidenceConflict, EvidenceContext,
@@ -32,7 +33,7 @@ __all__ = [
     "MedicalParentChildChunker", "MedicalQuery", "MedicalQueryPlanner", "QueryDecomposer",
     "QueryDecomposition", "RAGConfig", "RAGContextProvider",
     "RAGIngestionService", "RAGPipeline", "RAGRepository", "Reranker", "Retriever",
-    "RetrievalFilters", "RetrievalHit", "SQLiteRAGRepository", "approximate_tokens", "assemble_evidence_context",
+    "RetrievalFilters", "RetrievalHit", "SQLiteFTS5BM25Retriever", "SQLiteRAGRepository", "approximate_tokens", "assemble_evidence_context",
     "content_checksum", "create_rag_search_tool", "format_evidence_context",
     "normalize_document_text", "reciprocal_rank_fusion", "tokenize",
 ]
