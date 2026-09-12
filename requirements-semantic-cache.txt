@@ -1,0 +1,2 @@
+# Optional, isolated Redis semantic-result-cache experiment; not a runtime dependency.
+redis==8.1.0

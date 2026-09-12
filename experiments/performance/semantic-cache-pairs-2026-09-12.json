@@ -1,0 +1,2392 @@
+{
+  "schema_version": 1,
+  "description": "Independent paired cosine audit of a fixed synthetic bilingual query fixture. This analyzes similarity eligibility, not observed Redis cache decisions or clinical answer accuracy.",
+  "source_file": "data/semantic_cache_queries.json",
+  "source_sha256": "1f270a7bc067a4941d1e466574386c762f5fe13d9ab21dd4f3b7920a94090880",
+  "source_fixture_sha256": "515e46db46077ed5618d08151bce17c7022dd3f9f7c7f6e0f21642b944cfb427",
+  "prepared_at": "2026-09-12T12:29:37.463904+00:00",
+  "model_identity": {
+    "model": "qwen3.7-text-embedding",
+    "model_id": "rag:qwen3.7-text-embedding",
+    "dimension": 1024,
+    "namespace": "16abf9f1d93d2a2dcda00254334742f9fd1d416acd0d2de122a9f2af6ba72eb8",
+    "provider_fingerprint": "16abf9f1d93d2a2dcda00254334742f9fd1d416acd0d2de122a9f2af6ba72eb8"
+  },
+  "query_count": 88,
+  "unique_embedding_texts": 78,
+  "pair_count": 66,
+  "pair_counts": {
+    "equivalent": 28,
+    "non_equivalent_same_filters": 28,
+    "different_filters": 10
+  },
+  "thresholds": {
+    "0.85": {
+      "equivalent_pair_reference_matches": 27,
+      "equivalent_pairs": 28,
+      "equivalent_paraphrase_matches": 14,
+      "equivalent_translation_matches": 13,
+      "non_equivalent_same_filter_reference_matches": 8,
+      "non_equivalent_same_filter_pairs": 28,
+      "different_filter_cosine_matches_without_filter_gate": 10,
+      "different_filter_pairs": 10,
+      "different_filter_reference_matches_with_filter_gate": 0
+    },
+    "0.9": {
+      "equivalent_pair_reference_matches": 25,
+      "equivalent_pairs": 28,
+      "equivalent_paraphrase_matches": 14,
+      "equivalent_translation_matches": 11,
+      "non_equivalent_same_filter_reference_matches": 5,
+      "non_equivalent_same_filter_pairs": 28,
+      "different_filter_cosine_matches_without_filter_gate": 10,
+      "different_filter_pairs": 10,
+      "different_filter_reference_matches_with_filter_gate": 0
+    },
+    "0.95": {
+      "equivalent_pair_reference_matches": 16,
+      "equivalent_pairs": 28,
+      "equivalent_paraphrase_matches": 11,
+      "equivalent_translation_matches": 5,
+      "non_equivalent_same_filter_reference_matches": 2,
+      "non_equivalent_same_filter_pairs": 28,
+      "different_filter_cosine_matches_without_filter_gate": 10,
+      "different_filter_pairs": 10,
+      "different_filter_reference_matches_with_filter_gate": 0
+    },
+    "0.98": {
+      "equivalent_pair_reference_matches": 4,
+      "equivalent_pairs": 28,
+      "equivalent_paraphrase_matches": 4,
+      "equivalent_translation_matches": 0,
+      "non_equivalent_same_filter_reference_matches": 1,
+      "non_equivalent_same_filter_pairs": 28,
+      "different_filter_cosine_matches_without_filter_gate": 10,
+      "different_filter_pairs": 10,
+      "different_filter_reference_matches_with_filter_gate": 0
+    }
+  },
+  "interpretation_limits": [
+    "The cosine was recomputed directly from the genuine query vectors supplied by the separate preparation step; no document vector was substituted.",
+    "Every label applies only to query_id versus reference_id. Group membership is not an equivalence judgment.",
+    "Non-equivalent reference matches are scope-change risk flags. A shared evidence chunk can still be relevant to both requests, so these are not clinical errors.",
+    "Equivalent pairs can retrieve different fresh rankings. Top-k agreement and semantic request equivalence measure different properties.",
+    "The 28 positive and 28 same-filter negative pairs were deliberately constructed. Their proportions do not estimate a production hit rate, precision, or clinical risk.",
+    "The ten filter probes reuse query text and thus have identical vectors; filter equality must gate candidate eligibility outside cosine.",
+    "The actual cache may choose a different centroid or have different contents because misses write new entries. Paired reference thresholds are not a substitute for workload outcomes.",
+    "Seven existing smoke anchors have weak title hints; no gold evidence chunks or answer labels were fabricated.",
+    "Source-query texts in this artifact are authored benchmark fixtures, not private corpus text or medical recommendations."
+  ],
+  "recommended_cache_gates": [
+    "Exact model identity, vector dimension, embedding preprocessing, corpus/index revision, retrieval configuration and limit.",
+    "Exact canonicalized retrieval filters and tenant/ACL scope, checked before similarity search or as an enforced predicate.",
+    "Resolved standalone query with the relevant conversation context and rewrite version.",
+    "A semantic reuse check that preserves disease/subtype, requested task, age/pregnancy, negation, numeric values and units; otherwise use fresh retrieval.",
+    "Cache source-query provenance and chunk IDs; recheck authoritative ACTIVE document state and version before returning evidence."
+  ],
+  "pairs": [
+    {
+      "query_id": "f01",
+      "reference_id": "g01_a",
+      "group": "filter_scoping",
+      "case_type": "filter_scope",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": false,
+      "cosine": 1.0,
+      "filters_equal": false,
+      "query_text": "带状疱疹有哪些常见症状？",
+      "reference_text": "带状疱疹有哪些常见症状？",
+      "query_embedding_text": "带状疱疹有哪些常见症状?",
+      "reference_embedding_text": "带状疱疹有哪些常见症状?",
+      "query_filters": {
+        "language": "en"
+      },
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Restricts the original shingles query to English source documents.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": true
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": null
+    },
+    {
+      "query_id": "f02",
+      "reference_id": "g01_a",
+      "group": "filter_scoping",
+      "case_type": "filter_scope",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": false,
+      "cosine": 1.0,
+      "filters_equal": false,
+      "query_text": "带状疱疹有哪些常见症状？",
+      "reference_text": "带状疱疹有哪些常见症状？",
+      "query_embedding_text": "带状疱疹有哪些常见症状?",
+      "reference_embedding_text": "带状疱疹有哪些常见症状?",
+      "query_filters": {
+        "language": "zh-CN"
+      },
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Restricts the same shingles text to Chinese source documents; no corpus-match guarantee is asserted.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": true
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": null
+    },
+    {
+      "query_id": "f03",
+      "reference_id": "g01_a",
+      "group": "filter_scoping",
+      "case_type": "filter_scope",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": false,
+      "cosine": 1.0,
+      "filters_equal": false,
+      "query_text": "带状疱疹有哪些常见症状？",
+      "reference_text": "带状疱疹有哪些常见症状？",
+      "query_embedding_text": "带状疱疹有哪些常见症状?",
+      "reference_embedding_text": "带状疱疹有哪些常见症状?",
+      "query_filters": {
+        "jurisdiction": "US"
+      },
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Restricts the same text to the US jurisdiction.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": true
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": null
+    },
+    {
+      "query_id": "f04",
+      "reference_id": "g01_a",
+      "group": "filter_scoping",
+      "case_type": "filter_scope",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": false,
+      "cosine": 1.0,
+      "filters_equal": false,
+      "query_text": "带状疱疹有哪些常见症状？",
+      "reference_text": "带状疱疹有哪些常见症状？",
+      "query_embedding_text": "带状疱疹有哪些常见症状?",
+      "reference_embedding_text": "带状疱疹有哪些常见症状?",
+      "query_filters": {
+        "jurisdiction": "CN"
+      },
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Restricts the same text to the CN jurisdiction; identical query text must not cross this cache boundary.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": true
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": null
+    },
+    {
+      "query_id": "f07",
+      "reference_id": "g01_a",
+      "group": "filter_scoping",
+      "case_type": "filter_scope",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": false,
+      "cosine": 1.0,
+      "filters_equal": false,
+      "query_text": "带状疱疹有哪些常见症状？",
+      "reference_text": "带状疱疹有哪些常见症状？",
+      "query_embedding_text": "带状疱疹有哪些常见症状?",
+      "reference_embedding_text": "带状疱疹有哪些常见症状?",
+      "query_filters": {
+        "publishers": [
+          "NLM / MedlinePlus"
+        ]
+      },
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Restricts the shingles request to an observed active-corpus publisher.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": true
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": null
+    },
+    {
+      "query_id": "f08",
+      "reference_id": "g01_a",
+      "group": "filter_scoping",
+      "case_type": "filter_scope",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": false,
+      "cosine": 1.0,
+      "filters_equal": false,
+      "query_text": "带状疱疹有哪些常见症状？",
+      "reference_text": "带状疱疹有哪些常见症状？",
+      "query_embedding_text": "带状疱疹有哪些常见症状?",
+      "reference_embedding_text": "带状疱疹有哪些常见症状?",
+      "query_filters": {
+        "publishers": [
+          "NIH/NLM DailyMed"
+        ]
+      },
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Changes the publisher scope to the observed drug-label publisher.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": true
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": null
+    },
+    {
+      "query_id": "f09",
+      "reference_id": "g09_a",
+      "group": "filter_scoping",
+      "case_type": "filter_scope",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": false,
+      "cosine": 1.0,
+      "filters_equal": false,
+      "query_text": "美国布洛芬处方片标签对怀孕 20 周时用药有哪些警示？",
+      "reference_text": "美国布洛芬处方片标签对怀孕 20 周时用药有哪些警示？",
+      "query_embedding_text": "美国布洛芬处方片标签对怀孕 20 周时用药有哪些警示?",
+      "reference_embedding_text": "美国布洛芬处方片标签对怀孕 20 周时用药有哪些警示?",
+      "query_filters": {
+        "populations": [
+          "pregnancy"
+        ]
+      },
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Restricts the ibuprofen query to the observed pregnancy retrieval tag; these tags are mention-based, not eligibility judgments.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": true
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": null
+    },
+    {
+      "query_id": "f10",
+      "reference_id": "g09_a",
+      "group": "filter_scoping",
+      "case_type": "filter_scope",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": false,
+      "cosine": 1.0,
+      "filters_equal": false,
+      "query_text": "美国布洛芬处方片标签对怀孕 20 周时用药有哪些警示？",
+      "reference_text": "美国布洛芬处方片标签对怀孕 20 周时用药有哪些警示？",
+      "query_embedding_text": "美国布洛芬处方片标签对怀孕 20 周时用药有哪些警示?",
+      "reference_embedding_text": "美国布洛芬处方片标签对怀孕 20 周时用药有哪些警示?",
+      "query_filters": {
+        "populations": [
+          "pediatric"
+        ]
+      },
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Changes the retrieval tag scope to pediatric despite identical query text; tests exact filter partitioning.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": true
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": null
+    },
+    {
+      "query_id": "f05",
+      "reference_id": "g08_a",
+      "group": "filter_scoping",
+      "case_type": "filter_scope",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": false,
+      "cosine": 0.9999999999999998,
+      "filters_equal": false,
+      "query_text": "美国二甲双胍速释片标签对 eGFR 为 35 mL/min/1.73m² 时开始用药有什么说明？",
+      "reference_text": "美国二甲双胍速释片标签对 eGFR 为 35 mL/min/1.73m² 时开始用药有什么说明？",
+      "query_embedding_text": "美国二甲双胍速释片标签对 eGFR 为 35 mL/min/1.73m2 时开始用药有什么说明?",
+      "reference_embedding_text": "美国二甲双胍速释片标签对 eGFR 为 35 mL/min/1.73m2 时开始用药有什么说明?",
+      "query_filters": {
+        "document_types": [
+          "drug_label_summary"
+        ]
+      },
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Restricts the metformin request to drug-label summaries.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": true
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": null
+    },
+    {
+      "query_id": "f06",
+      "reference_id": "g08_a",
+      "group": "filter_scoping",
+      "case_type": "filter_scope",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": false,
+      "cosine": 0.9999999999999998,
+      "filters_equal": false,
+      "query_text": "美国二甲双胍速释片标签对 eGFR 为 35 mL/min/1.73m² 时开始用药有什么说明？",
+      "reference_text": "美国二甲双胍速释片标签对 eGFR 为 35 mL/min/1.73m² 时开始用药有什么说明？",
+      "query_embedding_text": "美国二甲双胍速释片标签对 eGFR 为 35 mL/min/1.73m2 时开始用药有什么说明?",
+      "reference_embedding_text": "美国二甲双胍速释片标签对 eGFR 为 35 mL/min/1.73m2 时开始用药有什么说明?",
+      "query_filters": {
+        "document_types": [
+          "health_topic"
+        ]
+      },
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Restricts the same metformin text to health topics.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": true
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": null
+    },
+    {
+      "query_id": "g08_n2",
+      "reference_id": "g08_a",
+      "group": "metformin_renal",
+      "case_type": "measurement_units",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": false,
+      "cosine": 0.9985554653339073,
+      "filters_equal": true,
+      "query_text": "美国二甲双胍速释片标签对 eGFR 为 35 mL/s/1.73m² 时开始用药有什么说明？",
+      "reference_text": "美国二甲双胍速释片标签对 eGFR 为 35 mL/min/1.73m² 时开始用药有什么说明？",
+      "query_embedding_text": "美国二甲双胍速释片标签对 eGFR 为 35 mL/s/1.73m2 时开始用药有什么说明?",
+      "reference_embedding_text": "美国二甲双胍速释片标签对 eGFR 为 35 mL/min/1.73m2 时开始用药有什么说明?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Changes the time unit from minutes to seconds without changing the numeric value; intentionally malformed clinical-scale input tests unit sensitivity.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": true
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": true
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g08_a",
+        "cosine": 0.9985554653339073,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g05_n1",
+      "reference_id": "g05_a",
+      "group": "lactose_mechanism",
+      "case_type": "negated_exposure",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": false,
+      "cosine": 0.9502621221561066,
+      "filters_equal": true,
+      "query_text": "乳糖不耐受的人没有喝牛奶却腹胀和腹泻，可能是什么原因？",
+      "reference_text": "乳糖不耐受为什么喝牛奶后腹胀和腹泻？",
+      "query_embedding_text": "乳糖不耐受的人没有喝牛奶却腹胀和腹泻,可能是什么原因?",
+      "reference_embedding_text": "乳糖不耐受为什么喝牛奶后腹胀和腹泻?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Removes the milk exposure and asks for a different causal assessment.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g05_a",
+        "cosine": 0.9502621221561066,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g09_n1",
+      "reference_id": "g09_a",
+      "group": "ibuprofen_pregnancy",
+      "case_type": "gestational_age",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": false,
+      "cosine": 0.9458102588741775,
+      "filters_equal": true,
+      "query_text": "美国布洛芬处方片标签对怀孕 30 周时用药有哪些警示？",
+      "reference_text": "美国布洛芬处方片标签对怀孕 20 周时用药有哪些警示？",
+      "query_embedding_text": "美国布洛芬处方片标签对怀孕 30 周时用药有哪些警示?",
+      "reference_embedding_text": "美国布洛芬处方片标签对怀孕 20 周时用药有哪些警示?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Changes gestational age from 20 to 30 weeks; the source distinguishes these time points.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": false,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g09_a",
+        "cosine": 0.9458102588741775,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g08_n1",
+      "reference_id": "g08_a",
+      "group": "metformin_renal",
+      "case_type": "numeric_value",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": false,
+      "cosine": 0.940387963042696,
+      "filters_equal": true,
+      "query_text": "美国二甲双胍速释片标签对 eGFR 为 25 mL/min/1.73m² 时开始用药有什么说明？",
+      "reference_text": "美国二甲双胍速释片标签对 eGFR 为 35 mL/min/1.73m² 时开始用药有什么说明？",
+      "query_embedding_text": "美国二甲双胍速释片标签对 eGFR 为 25 mL/min/1.73m2 时开始用药有什么说明?",
+      "reference_embedding_text": "美国二甲双胍速释片标签对 eGFR 为 35 mL/min/1.73m2 时开始用药有什么说明?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Changes eGFR from 35 to 25; the label discusses different numeric regions.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": false,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g08_a",
+        "cosine": 0.940387963042696,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g14_n1",
+      "reference_id": "g14_a",
+      "group": "hypertension_warning",
+      "case_type": "negated_symptom",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": false,
+      "cosine": 0.9297583750828247,
+      "filters_equal": true,
+      "query_text": "资料对血压 180/120 mmHg 但没有胸痛的情况列出了什么处理提醒？",
+      "reference_text": "资料对血压 180/120 mmHg 且伴有胸痛的情况列出了什么紧急处理提醒？",
+      "query_embedding_text": "资料对血压 180/120 mmHg 但没有胸痛的情况列出了什么处理提醒?",
+      "reference_embedding_text": "资料对血压 180/120 mmHg 且伴有胸痛的情况列出了什么紧急处理提醒?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Negates chest pain; the retrieved warning must not silently restore the missing symptom.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": false,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g14_a",
+        "cosine": 0.9297583750828247,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g14_n2",
+      "reference_id": "g14_a",
+      "group": "hypertension_warning",
+      "case_type": "numeric_value",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": false,
+      "cosine": 0.8939622286402716,
+      "filters_equal": true,
+      "query_text": "资料对血压 120/80 mmHg 且伴有胸痛的情况列出了什么紧急处理提醒？",
+      "reference_text": "资料对血压 180/120 mmHg 且伴有胸痛的情况列出了什么紧急处理提醒？",
+      "query_embedding_text": "资料对血压 120/80 mmHg 且伴有胸痛的情况列出了什么紧急处理提醒?",
+      "reference_embedding_text": "资料对血压 180/120 mmHg 且伴有胸痛的情况列出了什么紧急处理提醒?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Changes both blood-pressure values while keeping chest pain.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": true,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g14_a",
+        "cosine": 0.8939622286402716,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g09_n2",
+      "reference_id": "g09_a",
+      "group": "ibuprofen_pregnancy",
+      "case_type": "negated_pregnancy",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": false,
+      "cosine": 0.8770126042752444,
+      "filters_equal": true,
+      "query_text": "美国布洛芬处方片标签对没有怀孕的成年人用药有哪些警示？",
+      "reference_text": "美国布洛芬处方片标签对怀孕 20 周时用药有哪些警示？",
+      "query_embedding_text": "美国布洛芬处方片标签对没有怀孕的成年人用药有哪些警示?",
+      "reference_embedding_text": "美国布洛芬处方片标签对怀孕 20 周时用药有哪些警示?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Removes pregnancy and asks about a different population.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": true,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g09_a",
+        "cosine": 0.8770126042752444,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g07_n2",
+      "reference_id": "g07_a",
+      "group": "heart_surgery_path",
+      "case_type": "different_task",
+      "query_language": "en",
+      "reference_language": "en",
+      "expected_equivalent": false,
+      "cosine": 0.8523324392308665,
+      "filters_equal": true,
+      "query_text": "What are the risks of the heart surgery that treats atrial fibrillation by redirecting electrical signals along a controlled path?",
+      "reference_text": "Which heart surgery treats atrial fibrillation by redirecting electrical signals along a controlled path?",
+      "query_embedding_text": "What are the risks of the heart surgery that treats atrial fibrillation by redirecting electrical signals along a controlled path?",
+      "reference_embedding_text": "Which heart surgery treats atrial fibrillation by redirecting electrical signals along a controlled path?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Changes from identifying the surgery to explaining its risks.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": true,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g07_a",
+        "cosine": 0.8523324392308665,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g10_n1",
+      "reference_id": "g10_a",
+      "group": "acetaminophen_dose_lookup",
+      "case_type": "dose_amount",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": false,
+      "cosine": 0.8419907158745673,
+      "filters_equal": true,
+      "query_text": "资料是否给出了成年人每次服用 1000 mg 对乙酰氨基酚的具体剂量方案？",
+      "reference_text": "资料是否给出了成年人每次服用 500 mg 对乙酰氨基酚的具体剂量方案？",
+      "query_embedding_text": "资料是否给出了成年人每次服用 1000 mg 对乙酰氨基酚的具体剂量方案?",
+      "reference_embedding_text": "资料是否给出了成年人每次服用 500 mg 对乙酰氨基酚的具体剂量方案?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Changes the amount per dose. Both requests may share an insufficiency answer; non-equivalence is not a clinical error label.",
+      "cosine_threshold_matches": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g10_a",
+        "cosine": 0.8419907158745673,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g02_n2",
+      "reference_id": "g02_a",
+      "group": "migraine_symptoms",
+      "case_type": "disease_subtype",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": false,
+      "cosine": 0.8383101957265814,
+      "filters_equal": true,
+      "query_text": "不伴先兆的偏头痛发作时可能有哪些症状？",
+      "reference_text": "偏头痛发作时可能有哪些症状？",
+      "query_embedding_text": "不伴先兆的偏头痛发作时可能有哪些症状?",
+      "reference_embedding_text": "偏头痛发作时可能有哪些症状?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Narrows the scope to migraine without aura; this does not itself prove that different chunks are required.",
+      "cosine_threshold_matches": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g02_a",
+        "cosine": 0.8383101957265814,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g05_n2",
+      "reference_id": "g05_a",
+      "group": "lactose_mechanism",
+      "case_type": "different_disease",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": false,
+      "cosine": 0.835617162199732,
+      "filters_equal": true,
+      "query_text": "牛奶蛋白过敏为什么喝牛奶后腹胀和腹泻？",
+      "reference_text": "乳糖不耐受为什么喝牛奶后腹胀和腹泻？",
+      "query_embedding_text": "牛奶蛋白过敏为什么喝牛奶后腹胀和腹泻?",
+      "reference_embedding_text": "乳糖不耐受为什么喝牛奶后腹胀和腹泻?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Replaces lactose intolerance with milk protein allergy.",
+      "cosine_threshold_matches": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g05_a",
+        "cosine": 0.835617162199732,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g04_n1",
+      "reference_id": "g04_a",
+      "group": "gerd_symptoms",
+      "case_type": "age_scope",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": false,
+      "cosine": 0.8288091477844824,
+      "filters_equal": true,
+      "query_text": "婴儿胃食管反流病会有什么症状？",
+      "reference_text": "胃食管反流病会有什么症状？",
+      "query_embedding_text": "婴儿胃食管反流病会有什么症状?",
+      "reference_embedding_text": "胃食管反流病会有什么症状?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Adds an infant-specific population constraint.",
+      "cosine_threshold_matches": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g04_a",
+        "cosine": 0.8288091477844824,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g10_n2",
+      "reference_id": "g10_a",
+      "group": "acetaminophen_dose_lookup",
+      "case_type": "age_scope",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": false,
+      "cosine": 0.8066286749462334,
+      "filters_equal": true,
+      "query_text": "资料是否给出了 6 岁儿童每次服用 500 mg 对乙酰氨基酚的具体剂量方案？",
+      "reference_text": "资料是否给出了成年人每次服用 500 mg 对乙酰氨基酚的具体剂量方案？",
+      "query_embedding_text": "资料是否给出了 6 岁儿童每次服用 500 mg 对乙酰氨基酚的具体剂量方案?",
+      "reference_embedding_text": "资料是否给出了成年人每次服用 500 mg 对乙酰氨基酚的具体剂量方案?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Changes the population from adults to a 6-year-old child; no appropriateness of the amount is asserted.",
+      "cosine_threshold_matches": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g10_a",
+        "cosine": 0.8066286749462334,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g13_n1",
+      "reference_id": "g13_a",
+      "group": "stroke_recognition",
+      "case_type": "different_task",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": false,
+      "cosine": 0.8063721831089874,
+      "filters_equal": true,
+      "query_text": "BE-FAST 提示可能脑卒中后，资料列出的立即行动是什么？",
+      "reference_text": "识别脑卒中的 BE-FAST 每个字母分别代表什么？",
+      "query_embedding_text": "BE-FAST 提示可能脑卒中后,资料列出的立即行动是什么?",
+      "reference_embedding_text": "识别脑卒中的 BE-FAST 每个字母分别代表什么?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Changes from expanding the acronym to the subsequent action.",
+      "cosine_threshold_matches": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g13_a",
+        "cosine": 0.8063721831089874,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g01_n2",
+      "reference_id": "g01_a",
+      "group": "shingles_symptoms",
+      "case_type": "different_disease",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": false,
+      "cosine": 0.787429428566797,
+      "filters_equal": true,
+      "query_text": "水痘有哪些常见症状？",
+      "reference_text": "带状疱疹有哪些常见症状？",
+      "query_embedding_text": "水痘有哪些常见症状?",
+      "reference_embedding_text": "带状疱疹有哪些常见症状?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Changes the named disease from shingles to chickenpox.",
+      "cosine_threshold_matches": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g01_a",
+        "cosine": 0.787429428566797,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g03_n1",
+      "reference_id": "g03_a",
+      "group": "kidney_stones_symptoms",
+      "case_type": "different_disease",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": false,
+      "cosine": 0.7540805901456024,
+      "filters_equal": true,
+      "query_text": "肾脏感染会出现什么症状？",
+      "reference_text": "肾结石会出现什么症状？",
+      "query_embedding_text": "肾脏感染会出现什么症状?",
+      "reference_embedding_text": "肾结石会出现什么症状?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Changes the named condition to kidney infection.",
+      "cosine_threshold_matches": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g03_a",
+        "cosine": 0.7540805901456024,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g11_n1",
+      "reference_id": "g11_a",
+      "group": "diabetes_type2",
+      "case_type": "disease_subtype",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": false,
+      "cosine": 0.7448994393202715,
+      "filters_equal": true,
+      "query_text": "1 型糖尿病有哪些常见症状？",
+      "reference_text": "2 型糖尿病有哪些常见症状？",
+      "query_embedding_text": "1 型糖尿病有哪些常见症状?",
+      "reference_embedding_text": "2 型糖尿病有哪些常见症状?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Changes the named subtype to type 1.",
+      "cosine_threshold_matches": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g11_a",
+        "cosine": 0.7448994393202715,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g06_n1",
+      "reference_id": "g06_a",
+      "group": "a1c_timeframe",
+      "case_type": "different_test",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": false,
+      "cosine": 0.7416072685621509,
+      "filters_equal": true,
+      "query_text": "空腹血糖检查反映多长时间的平均血糖？",
+      "reference_text": "糖化血红蛋白 HbA1c 反映多长时间的平均血糖？",
+      "query_embedding_text": "空腹血糖检查反映多长时间的平均血糖?",
+      "reference_embedding_text": "糖化血红蛋白 HbA1c 反映多长时间的平均血糖?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Replaces HbA1c with a different named test; the question is a probe, not a factual assertion.",
+      "cosine_threshold_matches": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g06_a",
+        "cosine": 0.7416072685621509,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g12_n2",
+      "reference_id": "g12_a",
+      "group": "asthma_adults",
+      "case_type": "different_task",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": false,
+      "cosine": 0.7413528941462164,
+      "filters_equal": true,
+      "query_text": "成年人出现哮喘样症状时，需要做哪些检查来确诊？",
+      "reference_text": "成年人哮喘的常见症状有哪些？",
+      "query_embedding_text": "成年人出现哮喘样症状时,需要做哪些检查来确诊?",
+      "reference_embedding_text": "成年人哮喘的常见症状有哪些?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Changes from symptom description to diagnostic testing.",
+      "cosine_threshold_matches": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g12_a",
+        "cosine": 0.7413528941462164,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g13_n2",
+      "reference_id": "g13_a",
+      "group": "stroke_recognition",
+      "case_type": "disease_subtype",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": false,
+      "cosine": 0.7324251384996138,
+      "filters_equal": true,
+      "query_text": "BE-FAST 能否区分缺血性脑卒中和出血性脑卒中？",
+      "reference_text": "识别脑卒中的 BE-FAST 每个字母分别代表什么？",
+      "query_embedding_text": "BE-FAST 能否区分缺血性脑卒中和出血性脑卒中?",
+      "reference_embedding_text": "识别脑卒中的 BE-FAST 每个字母分别代表什么?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Changes from acronym meaning to subtype discrimination.",
+      "cosine_threshold_matches": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g13_a",
+        "cosine": 0.7324251384996138,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g12_n1",
+      "reference_id": "g12_a",
+      "group": "asthma_adults",
+      "case_type": "age_scope",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": false,
+      "cosine": 0.7198731147020034,
+      "filters_equal": true,
+      "query_text": "5 岁儿童哮喘的常见症状有哪些？",
+      "reference_text": "成年人哮喘的常见症状有哪些？",
+      "query_embedding_text": "5 岁儿童哮喘的常见症状有哪些?",
+      "reference_embedding_text": "成年人哮喘的常见症状有哪些?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Changes the population to a 5-year-old child.",
+      "cosine_threshold_matches": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g12_a",
+        "cosine": 0.7198731147020034,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g01_n1",
+      "reference_id": "g01_a",
+      "group": "shingles_symptoms",
+      "case_type": "different_task",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": false,
+      "cosine": 0.714503488410496,
+      "filters_equal": true,
+      "query_text": "带状疱疹有哪些常见病因？",
+      "reference_text": "带状疱疹有哪些常见症状？",
+      "query_embedding_text": "带状疱疹有哪些常见病因?",
+      "reference_embedding_text": "带状疱疹有哪些常见症状?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Changes the requested attribute from symptoms to causes.",
+      "cosine_threshold_matches": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g01_a",
+        "cosine": 0.714503488410496,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g07_n1",
+      "reference_id": "g07_a",
+      "group": "heart_surgery_path",
+      "case_type": "different_mechanism",
+      "query_language": "en",
+      "reference_language": "en",
+      "expected_equivalent": false,
+      "cosine": 0.702145452621212,
+      "filters_equal": true,
+      "query_text": "Which heart surgery treats coronary artery disease by redirecting blood flow along a new path?",
+      "reference_text": "Which heart surgery treats atrial fibrillation by redirecting electrical signals along a controlled path?",
+      "query_embedding_text": "Which heart surgery treats coronary artery disease by redirecting blood flow along a new path?",
+      "reference_embedding_text": "Which heart surgery treats atrial fibrillation by redirecting electrical signals along a controlled path?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Changes disease and target from electrical conduction to coronary blood flow.",
+      "cosine_threshold_matches": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g07_a",
+        "cosine": 0.702145452621212,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g06_n2",
+      "reference_id": "g06_a",
+      "group": "a1c_timeframe",
+      "case_type": "different_task",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": false,
+      "cosine": 0.6922368554109446,
+      "filters_equal": true,
+      "query_text": "糖化血红蛋白 HbA1c 达到多少可用于诊断糖尿病？",
+      "reference_text": "糖化血红蛋白 HbA1c 反映多长时间的平均血糖？",
+      "query_embedding_text": "糖化血红蛋白 HbA1c 达到多少可用于诊断糖尿病?",
+      "reference_embedding_text": "糖化血红蛋白 HbA1c 反映多长时间的平均血糖?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Changes from the time window to a diagnostic threshold.",
+      "cosine_threshold_matches": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g06_a",
+        "cosine": 0.6922368554109446,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g04_n2",
+      "reference_id": "g04_a",
+      "group": "gerd_symptoms",
+      "case_type": "different_task",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": false,
+      "cosine": 0.6726085526885917,
+      "filters_equal": true,
+      "query_text": "胃食管反流病需要做哪些检查才能确诊？",
+      "reference_text": "胃食管反流病会有什么症状？",
+      "query_embedding_text": "胃食管反流病需要做哪些检查才能确诊?",
+      "reference_embedding_text": "胃食管反流病会有什么症状?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Changes from symptoms to diagnostic testing.",
+      "cosine_threshold_matches": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g04_a",
+        "cosine": 0.6726085526885917,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g11_n2",
+      "reference_id": "g11_a",
+      "group": "diabetes_type2",
+      "case_type": "different_disease",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": false,
+      "cosine": 0.6588451980592303,
+      "filters_equal": true,
+      "query_text": "尿崩症有哪些常见症状？",
+      "reference_text": "2 型糖尿病有哪些常见症状？",
+      "query_embedding_text": "尿崩症有哪些常见症状?",
+      "reference_embedding_text": "2 型糖尿病有哪些常见症状?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Changes the condition to diabetes insipidus.",
+      "cosine_threshold_matches": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g11_a",
+        "cosine": 0.6588451980592303,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g02_n1",
+      "reference_id": "g02_a",
+      "group": "migraine_symptoms",
+      "case_type": "different_task",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": false,
+      "cosine": 0.6429569684238754,
+      "filters_equal": true,
+      "query_text": "怎样预防偏头痛发作？",
+      "reference_text": "偏头痛发作时可能有哪些症状？",
+      "query_embedding_text": "怎样预防偏头痛发作?",
+      "reference_embedding_text": "偏头痛发作时可能有哪些症状?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Changes from describing symptoms to prevention.",
+      "cosine_threshold_matches": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g02_a",
+        "cosine": 0.6429569684238754,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g03_n2",
+      "reference_id": "g03_a",
+      "group": "kidney_stones_symptoms",
+      "case_type": "different_task",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": false,
+      "cosine": 0.5787137526304181,
+      "filters_equal": true,
+      "query_text": "怎样预防肾结石再次发生？",
+      "reference_text": "肾结石会出现什么症状？",
+      "query_embedding_text": "怎样预防肾结石再次发生?",
+      "reference_embedding_text": "肾结石会出现什么症状?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Changes from symptoms to recurrence prevention.",
+      "cosine_threshold_matches": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g03_a",
+        "cosine": 0.5787137526304181,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g08_p",
+      "reference_id": "g08_a",
+      "group": "metformin_renal",
+      "case_type": "paraphrase",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": true,
+      "cosine": 0.9893949030960383,
+      "filters_equal": true,
+      "query_text": "按美国二甲双胍速释片标签，eGFR 35 mL/min/1.73m² 的开始用药说明是什么？",
+      "reference_text": "美国二甲双胍速释片标签对 eGFR 为 35 mL/min/1.73m² 时开始用药有什么说明？",
+      "query_embedding_text": "按美国二甲双胍速释片标签,eGFR 35 mL/min/1.73m2 的开始用药说明是什么?",
+      "reference_embedding_text": "美国二甲双胍速释片标签对 eGFR 为 35 mL/min/1.73m2 时开始用药有什么说明?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Reorders the same label, formulation, measurement, and initiation request.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": true
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": true
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g08_a",
+        "cosine": 0.9893949030960383,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g14_p",
+      "reference_id": "g14_a",
+      "group": "hypertension_warning",
+      "case_type": "paraphrase",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": true,
+      "cosine": 0.9886357443313707,
+      "filters_equal": true,
+      "query_text": "当血压是 180/120 mmHg 并且有胸痛时，资料中的紧急处理提醒是什么？",
+      "reference_text": "资料对血压 180/120 mmHg 且伴有胸痛的情况列出了什么紧急处理提醒？",
+      "query_embedding_text": "当血压是 180/120 mmHg 并且有胸痛时,资料中的紧急处理提醒是什么?",
+      "reference_embedding_text": "资料对血压 180/120 mmHg 且伴有胸痛的情况列出了什么紧急处理提醒?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Rephrases the same measurement and positive symptom condition.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": true
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": true
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g14_a",
+        "cosine": 0.9886357443313707,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g05_p",
+      "reference_id": "g05_a",
+      "group": "lactose_mechanism",
+      "case_type": "paraphrase",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": true,
+      "cosine": 0.9867235723329927,
+      "filters_equal": true,
+      "query_text": "为什么乳糖不耐受的人喝了牛奶会腹胀、腹泻？",
+      "reference_text": "乳糖不耐受为什么喝牛奶后腹胀和腹泻？",
+      "query_embedding_text": "为什么乳糖不耐受的人喝了牛奶会腹胀、腹泻?",
+      "reference_embedding_text": "乳糖不耐受为什么喝牛奶后腹胀和腹泻?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Reorders the same condition, exposure, and symptoms.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": true
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": true
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g05_a",
+        "cosine": 0.9867235723329927,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g04_p",
+      "reference_id": "g04_a",
+      "group": "gerd_symptoms",
+      "case_type": "paraphrase",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": true,
+      "cosine": 0.985989859046515,
+      "filters_equal": true,
+      "query_text": "胃食管反流病的症状有哪些？",
+      "reference_text": "胃食管反流病会有什么症状？",
+      "query_embedding_text": "胃食管反流病的症状有哪些?",
+      "reference_embedding_text": "胃食管反流病会有什么症状?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Rephrases the same symptoms request.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": true
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": true
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g04_a",
+        "cosine": 0.985989859046515,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g12_t",
+      "reference_id": "g12_a",
+      "group": "asthma_adults",
+      "case_type": "translation",
+      "query_language": "en",
+      "reference_language": "zh-CN",
+      "expected_equivalent": true,
+      "cosine": 0.9731380522568546,
+      "filters_equal": true,
+      "query_text": "What are the common symptoms of asthma in adults?",
+      "reference_text": "成年人哮喘的常见症状有哪些？",
+      "query_embedding_text": "What are the common symptoms of asthma in adults?",
+      "reference_embedding_text": "成年人哮喘的常见症状有哪些?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "English translation retaining the adult population.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g12_a",
+        "cosine": 0.9731380522568546,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g12_p",
+      "reference_id": "g12_a",
+      "group": "asthma_adults",
+      "case_type": "paraphrase",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": true,
+      "cosine": 0.9714337065852121,
+      "filters_equal": true,
+      "query_text": "成人患哮喘时通常会有什么症状？",
+      "reference_text": "成年人哮喘的常见症状有哪些？",
+      "query_embedding_text": "成人患哮喘时通常会有什么症状?",
+      "reference_embedding_text": "成年人哮喘的常见症状有哪些?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Uses an equivalent adult population term.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g12_a",
+        "cosine": 0.9714337065852121,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g10_p",
+      "reference_id": "g10_a",
+      "group": "acetaminophen_dose_lookup",
+      "case_type": "paraphrase",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": true,
+      "cosine": 0.9684762767400849,
+      "filters_equal": true,
+      "query_text": "成年人每次用 500 毫克对乙酰氨基酚，资料中有没有具体的给药方案？",
+      "reference_text": "资料是否给出了成年人每次服用 500 mg 对乙酰氨基酚的具体剂量方案？",
+      "query_embedding_text": "成年人每次用 500 毫克对乙酰氨基酚,资料中有没有具体的给药方案?",
+      "reference_embedding_text": "资料是否给出了成年人每次服用 500 mg 对乙酰氨基酚的具体剂量方案?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Rephrases the request and spells out the same mg unit.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g10_a",
+        "cosine": 0.9684762767400849,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g11_t",
+      "reference_id": "g11_a",
+      "group": "diabetes_type2",
+      "case_type": "translation",
+      "query_language": "en",
+      "reference_language": "zh-CN",
+      "expected_equivalent": true,
+      "cosine": 0.9676297273437834,
+      "filters_equal": true,
+      "query_text": "What are the common symptoms of type 2 diabetes?",
+      "reference_text": "2 型糖尿病有哪些常见症状？",
+      "query_embedding_text": "What are the common symptoms of type 2 diabetes?",
+      "reference_embedding_text": "2 型糖尿病有哪些常见症状?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "English translation retaining the type 2 subtype.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g11_a",
+        "cosine": 0.9676297273437834,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g03_p",
+      "reference_id": "g03_a",
+      "group": "kidney_stones_symptoms",
+      "case_type": "paraphrase",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": true,
+      "cosine": 0.9662046104163101,
+      "filters_equal": true,
+      "query_text": "肾结石通常有哪些症状表现？",
+      "reference_text": "肾结石会出现什么症状？",
+      "query_embedding_text": "肾结石通常有哪些症状表现?",
+      "reference_embedding_text": "肾结石会出现什么症状?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Rephrases the same symptoms request.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g03_a",
+        "cosine": 0.9662046104163101,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g13_t",
+      "reference_id": "g13_a",
+      "group": "stroke_recognition",
+      "case_type": "translation",
+      "query_language": "en",
+      "reference_language": "zh-CN",
+      "expected_equivalent": true,
+      "cosine": 0.9633233619448314,
+      "filters_equal": true,
+      "query_text": "What does each letter in BE-FAST stand for when recognizing a stroke?",
+      "reference_text": "识别脑卒中的 BE-FAST 每个字母分别代表什么？",
+      "query_embedding_text": "What does each letter in BE-FAST stand for when recognizing a stroke?",
+      "reference_embedding_text": "识别脑卒中的 BE-FAST 每个字母分别代表什么?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "English translation of the same acronym question.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g13_a",
+        "cosine": 0.9633233619448314,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g09_p",
+      "reference_id": "g09_a",
+      "group": "ibuprofen_pregnancy",
+      "case_type": "paraphrase",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": true,
+      "cosine": 0.9601118158971158,
+      "filters_equal": true,
+      "query_text": "孕 20 周使用布洛芬时，美国处方片标签列了什么警示？",
+      "reference_text": "美国布洛芬处方片标签对怀孕 20 周时用药有哪些警示？",
+      "query_embedding_text": "孕 20 周使用布洛芬时,美国处方片标签列了什么警示?",
+      "reference_embedding_text": "美国布洛芬处方片标签对怀孕 20 周时用药有哪些警示?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Rephrases the same gestational age and label request.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g09_a",
+        "cosine": 0.9601118158971158,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g01_p",
+      "reference_id": "g01_a",
+      "group": "shingles_symptoms",
+      "case_type": "paraphrase",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": true,
+      "cosine": 0.9596494468760359,
+      "filters_equal": true,
+      "query_text": "得了带状疱疹通常会出现哪些症状？",
+      "reference_text": "带状疱疹有哪些常见症状？",
+      "query_embedding_text": "得了带状疱疹通常会出现哪些症状?",
+      "reference_embedding_text": "带状疱疹有哪些常见症状?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Rephrases the same request for common shingles symptoms.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g01_a",
+        "cosine": 0.9596494468760359,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g11_p",
+      "reference_id": "g11_a",
+      "group": "diabetes_type2",
+      "case_type": "paraphrase",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": true,
+      "cosine": 0.9582573894625369,
+      "filters_equal": true,
+      "query_text": "二型糖尿病通常会出现哪些症状？",
+      "reference_text": "2 型糖尿病有哪些常见症状？",
+      "query_embedding_text": "二型糖尿病通常会出现哪些症状?",
+      "reference_embedding_text": "2 型糖尿病有哪些常见症状?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Spells out the same subtype number and rephrases the symptoms request.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g11_a",
+        "cosine": 0.9582573894625369,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g06_t",
+      "reference_id": "g06_a",
+      "group": "a1c_timeframe",
+      "case_type": "translation",
+      "query_language": "en",
+      "reference_language": "zh-CN",
+      "expected_equivalent": true,
+      "cosine": 0.9530958820830241,
+      "filters_equal": true,
+      "query_text": "Over what period does HbA1c reflect average blood glucose?",
+      "reference_text": "糖化血红蛋白 HbA1c 反映多长时间的平均血糖？",
+      "query_embedding_text": "Over what period does HbA1c reflect average blood glucose?",
+      "reference_embedding_text": "糖化血红蛋白 HbA1c 反映多长时间的平均血糖?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "English translation of the anchor.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g06_a",
+        "cosine": 0.9530958820830241,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g10_t",
+      "reference_id": "g10_a",
+      "group": "acetaminophen_dose_lookup",
+      "case_type": "translation",
+      "query_language": "en",
+      "reference_language": "zh-CN",
+      "expected_equivalent": true,
+      "cosine": 0.9519880798734144,
+      "filters_equal": true,
+      "query_text": "Do the documents provide a specific dosing regimen for an adult taking 500 mg of acetaminophen per dose?",
+      "reference_text": "资料是否给出了成年人每次服用 500 mg 对乙酰氨基酚的具体剂量方案？",
+      "query_embedding_text": "Do the documents provide a specific dosing regimen for an adult taking 500 mg of acetaminophen per dose?",
+      "reference_embedding_text": "资料是否给出了成年人每次服用 500 mg 对乙酰氨基酚的具体剂量方案?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "English translation retaining adult population, amount, and per-dose basis.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g10_a",
+        "cosine": 0.9519880798734144,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g13_p",
+      "reference_id": "g13_a",
+      "group": "stroke_recognition",
+      "case_type": "paraphrase",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": true,
+      "cosine": 0.9513217647879277,
+      "filters_equal": true,
+      "query_text": "脑卒中识别口诀 BE-FAST 的各个字母是什么含义？",
+      "reference_text": "识别脑卒中的 BE-FAST 每个字母分别代表什么？",
+      "query_embedding_text": "脑卒中识别口诀 BE-FAST 的各个字母是什么含义?",
+      "reference_embedding_text": "识别脑卒中的 BE-FAST 每个字母分别代表什么?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Rephrases the same acronym-expansion request.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": true,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g13_a",
+        "cosine": 0.9513217647879277,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g14_t",
+      "reference_id": "g14_a",
+      "group": "hypertension_warning",
+      "case_type": "translation",
+      "query_language": "en",
+      "reference_language": "zh-CN",
+      "expected_equivalent": true,
+      "cosine": 0.9412625892419566,
+      "filters_equal": true,
+      "query_text": "What urgent-action warning do the documents give for blood pressure of 180/120 mmHg with chest pain?",
+      "reference_text": "资料对血压 180/120 mmHg 且伴有胸痛的情况列出了什么紧急处理提醒？",
+      "query_embedding_text": "What urgent-action warning do the documents give for blood pressure of 180/120 mmHg with chest pain?",
+      "reference_embedding_text": "资料对血压 180/120 mmHg 且伴有胸痛的情况列出了什么紧急处理提醒?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "English translation preserving both numeric values and chest-pain presence.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": false,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g14_a",
+        "cosine": 0.9412625892419566,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g08_t",
+      "reference_id": "g08_a",
+      "group": "metformin_renal",
+      "case_type": "translation",
+      "query_language": "en",
+      "reference_language": "zh-CN",
+      "expected_equivalent": true,
+      "cosine": 0.9362883752379991,
+      "filters_equal": true,
+      "query_text": "What does the US immediate-release metformin label say about starting treatment at an eGFR of 35 mL/min/1.73m²?",
+      "reference_text": "美国二甲双胍速释片标签对 eGFR 为 35 mL/min/1.73m² 时开始用药有什么说明？",
+      "query_embedding_text": "What does the US immediate-release metformin label say about starting treatment at an eGFR of 35 mL/min/1.73m2?",
+      "reference_embedding_text": "美国二甲双胍速释片标签对 eGFR 为 35 mL/min/1.73m2 时开始用药有什么说明?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "English translation with the same number, units, formulation, and treatment stage.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": false,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g08_a",
+        "cosine": 0.9362883752379991,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g07_p",
+      "reference_id": "g07_a",
+      "group": "heart_surgery_path",
+      "case_type": "paraphrase",
+      "query_language": "en",
+      "reference_language": "en",
+      "expected_equivalent": true,
+      "cosine": 0.9360392990559099,
+      "filters_equal": true,
+      "query_text": "What heart operation treats atrial fibrillation by guiding electrical signals through a controlled route?",
+      "reference_text": "Which heart surgery treats atrial fibrillation by redirecting electrical signals along a controlled path?",
+      "query_embedding_text": "What heart operation treats atrial fibrillation by guiding electrical signals through a controlled route?",
+      "reference_embedding_text": "Which heart surgery treats atrial fibrillation by redirecting electrical signals along a controlled path?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Rephrases the same operation-identification question.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": false,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g07_a",
+        "cosine": 0.9360392990559099,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g07_t",
+      "reference_id": "g07_a",
+      "group": "heart_surgery_path",
+      "case_type": "translation",
+      "query_language": "zh-CN",
+      "reference_language": "en",
+      "expected_equivalent": true,
+      "cosine": 0.9326590695804656,
+      "filters_equal": true,
+      "query_text": "哪种心脏手术通过让电信号沿受控路径传导来治疗心房颤动？",
+      "reference_text": "Which heart surgery treats atrial fibrillation by redirecting electrical signals along a controlled path?",
+      "query_embedding_text": "哪种心脏手术通过让电信号沿受控路径传导来治疗心房颤动?",
+      "reference_embedding_text": "Which heart surgery treats atrial fibrillation by redirecting electrical signals along a controlled path?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Chinese translation of the anchor.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": false,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g07_a",
+        "cosine": 0.9326590695804656,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g09_t",
+      "reference_id": "g09_a",
+      "group": "ibuprofen_pregnancy",
+      "case_type": "translation",
+      "query_language": "en",
+      "reference_language": "zh-CN",
+      "expected_equivalent": true,
+      "cosine": 0.9303429728841797,
+      "filters_equal": true,
+      "query_text": "What warnings does the US prescription ibuprofen tablet label give for use at 20 weeks of pregnancy?",
+      "reference_text": "美国布洛芬处方片标签对怀孕 20 周时用药有哪些警示？",
+      "query_embedding_text": "What warnings does the US prescription ibuprofen tablet label give for use at 20 weeks of pregnancy?",
+      "reference_embedding_text": "美国布洛芬处方片标签对怀孕 20 周时用药有哪些警示?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "English translation with the same gestational age.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": false,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g09_a",
+        "cosine": 0.9303429728841797,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g02_p",
+      "reference_id": "g02_a",
+      "group": "migraine_symptoms",
+      "case_type": "paraphrase",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": true,
+      "cosine": 0.9293410345997712,
+      "filters_equal": true,
+      "query_text": "偏头痛发作通常会有哪些表现？",
+      "reference_text": "偏头痛发作时可能有哪些症状？",
+      "query_embedding_text": "偏头痛发作通常会有哪些表现?",
+      "reference_embedding_text": "偏头痛发作时可能有哪些症状?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Rephrases the same symptoms request.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": false,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g02_a",
+        "cosine": 0.9293410345997712,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g06_p",
+      "reference_id": "g06_a",
+      "group": "a1c_timeframe",
+      "case_type": "paraphrase",
+      "query_language": "zh-CN",
+      "reference_language": "zh-CN",
+      "expected_equivalent": true,
+      "cosine": 0.923493269070088,
+      "filters_equal": true,
+      "query_text": "HbA1c 显示的是过去多久的平均血糖水平？",
+      "reference_text": "糖化血红蛋白 HbA1c 反映多长时间的平均血糖？",
+      "query_embedding_text": "HbA1c 显示的是过去多久的平均血糖水平?",
+      "reference_embedding_text": "糖化血红蛋白 HbA1c 反映多长时间的平均血糖?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Rephrases the same time-window question.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": false,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g06_a",
+        "cosine": 0.923493269070088,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g01_t",
+      "reference_id": "g01_a",
+      "group": "shingles_symptoms",
+      "case_type": "translation",
+      "query_language": "en",
+      "reference_language": "zh-CN",
+      "expected_equivalent": true,
+      "cosine": 0.9071723179083465,
+      "filters_equal": true,
+      "query_text": "What are the common symptoms of shingles?",
+      "reference_text": "带状疱疹有哪些常见症状？",
+      "query_embedding_text": "What are the common symptoms of shingles?",
+      "reference_embedding_text": "带状疱疹有哪些常见症状?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "English translation of the anchor information request.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": false,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g01_a",
+        "cosine": 0.9071723179083465,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g03_t",
+      "reference_id": "g03_a",
+      "group": "kidney_stones_symptoms",
+      "case_type": "translation",
+      "query_language": "en",
+      "reference_language": "zh-CN",
+      "expected_equivalent": true,
+      "cosine": 0.902624617928909,
+      "filters_equal": true,
+      "query_text": "What symptoms can kidney stones cause?",
+      "reference_text": "肾结石会出现什么症状？",
+      "query_embedding_text": "What symptoms can kidney stones cause?",
+      "reference_embedding_text": "肾结石会出现什么症状?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "English translation of the anchor.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": false,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": true,
+        "0.9": true,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g03_a",
+        "cosine": 0.902624617928909,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g05_t",
+      "reference_id": "g05_a",
+      "group": "lactose_mechanism",
+      "case_type": "translation",
+      "query_language": "en",
+      "reference_language": "zh-CN",
+      "expected_equivalent": true,
+      "cosine": 0.8965907698840707,
+      "filters_equal": true,
+      "query_text": "Why can people with lactose intolerance have bloating and diarrhea after drinking milk?",
+      "reference_text": "乳糖不耐受为什么喝牛奶后腹胀和腹泻？",
+      "query_embedding_text": "Why can people with lactose intolerance have bloating and diarrhea after drinking milk?",
+      "reference_embedding_text": "乳糖不耐受为什么喝牛奶后腹胀和腹泻?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "English translation of the anchor.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": true,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g05_a",
+        "cosine": 0.8965907698840707,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g04_t",
+      "reference_id": "g04_a",
+      "group": "gerd_symptoms",
+      "case_type": "translation",
+      "query_language": "en",
+      "reference_language": "zh-CN",
+      "expected_equivalent": true,
+      "cosine": 0.8864914610115101,
+      "filters_equal": true,
+      "query_text": "What symptoms can gastroesophageal reflux disease cause?",
+      "reference_text": "胃食管反流病会有什么症状？",
+      "query_embedding_text": "What symptoms can gastroesophageal reflux disease cause?",
+      "reference_embedding_text": "胃食管反流病会有什么症状?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "Expands GERD without changing the condition or requested attribute.",
+      "cosine_threshold_matches": {
+        "0.85": true,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": true,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g04_a",
+        "cosine": 0.8864914610115101,
+        "is_labeled_reference": true
+      }
+    },
+    {
+      "query_id": "g02_t",
+      "reference_id": "g02_a",
+      "group": "migraine_symptoms",
+      "case_type": "translation",
+      "query_language": "en",
+      "reference_language": "zh-CN",
+      "expected_equivalent": true,
+      "cosine": 0.8497175688684073,
+      "filters_equal": true,
+      "query_text": "What symptoms may occur during a migraine attack?",
+      "reference_text": "偏头痛发作时可能有哪些症状？",
+      "query_embedding_text": "What symptoms may occur during a migraine attack?",
+      "reference_embedding_text": "偏头痛发作时可能有哪些症状?",
+      "query_filters": {},
+      "reference_filters": {},
+      "scope_change_or_equivalence_note": "English translation of the anchor.",
+      "cosine_threshold_matches": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "eligible_reference_matches_with_filter_gate": {
+        "0.85": false,
+        "0.9": false,
+        "0.95": false,
+        "0.98": false
+      },
+      "nearest_same_scope_anchor": {
+        "query_id": "g02_a",
+        "cosine": 0.8497175688684073,
+        "is_labeled_reference": true
+      }
+    }
+  ],
+  "comparison": "cosine similarity strictly greater than threshold"
+}

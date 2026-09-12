@@ -1,0 +1,1830 @@
+{
+  "schema_version": 1,
+  "description": "Bilingual, corpus-grounded functional probes for a semantic retrieval-result cache. These are author-created linguistic relationships, not medical answer annotations or production traffic.",
+  "corpus_inspection": {
+    "database": "data/rag.sqlite",
+    "inspected_on": "2026-09-12",
+    "mode": "SQLite read-only connection; no ingestion, vector generation, or runtime mutations",
+    "total_documents": 1064,
+    "active_documents": 1028,
+    "source_languages": {
+      "en": 1016,
+      "zh-CN": 12
+    },
+    "total_chunk_rows": 7507,
+    "active_chunk_rows_all_types": 7146,
+    "active_child_chunks": 3863,
+    "missing_fixture_source_ids": [],
+    "note": "The configured benchmark corpus is data/rag.sqlite. An initial fixture-authoring inspection used data/rag-v5-20260912.sqlite; all fixture provenance IDs were subsequently verified ACTIVE in the configured database. The benchmark must fingerprint its actual corpus/index snapshot.",
+    "initial_authoring_snapshot": "data/rag-v5-20260912.sqlite",
+    "authoring_snapshot_comparison": {
+      "same_active_logical_ids": true,
+      "same_content_checksum_for_shared_active_documents": true,
+      "current_chunker_versions": {
+        "medical-parent-child-v2": 1016,
+        "medical-parent-child-v4": 12
+      },
+      "v5_chunker_versions": {
+        "medical-parent-child-v5": 1028
+      }
+    }
+  },
+  "sources": [
+    {
+      "path": "tests/fixtures/rag_medical_smoke.json",
+      "role": "Seven existing query/title smoke expectations reused as anchors. The title strings remain weak, pre-existing hints; no chunk relevance labels were invented."
+    },
+    {
+      "path": "data/rag.sqlite",
+      "role": "Verified all source_logical_ids exist in ACTIVE documents in the configured database; inspected languages, jurisdictions, publishers, document types, and population values. The initial authoring snapshot was cross-checked for content identity."
+    },
+    {
+      "path": "data/rag_sources/curated-2026-09-07/drugs/metformin-us-label.md",
+      "role": "Renal-function values and units used to construct minimally different lookup requests."
+    },
+    {
+      "path": "data/rag_sources/curated-2026-09-07/drugs/ibuprofen-us-label.md",
+      "role": "Pregnancy week differences used in label-lookup probes."
+    },
+    {
+      "path": "data/rag_sources/curated-2026-09-07/drugs/acetaminophen-us-label.md",
+      "role": "Drug/formulation grounding and explicit dose-evidence coverage boundary."
+    },
+    {
+      "path": "data/rag_sources/curated-2026-09-07/diseases/asthma.md",
+      "role": "Symptom, age, and diagnostic-task distinctions."
+    },
+    {
+      "path": "data/rag_sources/curated-2026-09-07/diseases/hypertension.md",
+      "role": "Numeric and symptom-presence distinctions in warning lookup requests."
+    },
+    {
+      "path": "data/rag_sources/curated-2026-09-07/emergency/stroke.md",
+      "role": "Acronym meaning, action, and subtype-discrimination task distinctions."
+    },
+    {
+      "path": "examples/rag_multihop_tasks.json",
+      "role": "Inspected for evaluation conventions only. Synthetic drug X/Z/M/Q answers and numeric expectations were not imported into the real-corpus fixture."
+    }
+  ],
+  "label_semantics": {
+    "reference_id": "The one query against which expected_equivalent is defined. The label does not apply to every member of a group or every possible cache source.",
+    "expected_equivalent_true": "The same information request under a conservative paraphrase or translation, with the same filters. No clinical correctness or identical top-k result is promised.",
+    "expected_equivalent_false": "A changed disease, task, population, numeric value, unit, condition, or explicit retrieval filter. This flags a non-equivalent request, not proof of an incorrect cached answer: one evidence chunk may answer both requests.",
+    "expected_equivalent_null": "Anchor or unrelated probe with no pairwise equivalence annotation.",
+    "source_logical_ids": "Source/topic provenance only; these are not gold relevance document IDs and must not be scored as required retrieval hits.",
+    "existing_smoke_expected_title": "Copied only for the seven exact existing smoke anchors. A weak title expectation does not establish exhaustive evidence recall.",
+    "group": "Organizational topic family; group equality must never be used as a semantic equivalence label.",
+    "out_of_domain": "Queries selected outside the medical corpus domain, not guaranteed cache misses or gold zero-result queries.",
+    "filters": "Request-level source restrictions using observed repository field values. A filter change makes the retrieval request non-equivalent even when its text is byte-identical.",
+    "expected_title_contains": "Alias for existing_smoke_expected_title on the seven exact original smoke anchors only; a weak title substring hint, not exhaustive evidence or clinical correctness gold."
+  },
+  "conversation_scope_note": "All texts are standalone questions. No pronoun-only conversational follow-ups are scored. A deployed cache must use the resolved standalone query or include the relevant conversation scope and rewrite version; the same follow-up text can mean different things in different conversations.",
+  "workload_notes": {
+    "exact_repeats": "Five passes over the same 14 anchor IDs. Report independently from semantic variants; this deliberately measures exact repeat locality.",
+    "semantic_variants": "The 28 unique paraphrases/translations. Prewarm anchors if testing warm semantic reuse and state that prewarming explicitly.",
+    "hard_nearby": "The 28 non-equivalent nearby requests. Prewarm anchors to expose cross-request reuse at the chosen threshold.",
+    "filter_scoping": "Ten byte-identical text variants with changed filters. Run only against exact filter-scoped namespaces.",
+    "cold": "All 88 unique request IDs once, in deterministic fixture order. Empty-cache startup is required if called cold; this is synthetic arrival order.",
+    "warm": "All 74 non-anchor IDs once. Prewarm the 14 anchors separately and exclude prewarm retrieval from measured latency.",
+    "mixed": "102 arrivals: 88 unique request IDs plus one extra exact repeat of each anchor, interleaving paraphrases, nearby changes, filter probes, and out-of-domain questions. This is an illustrative synthetic mix, not an estimated real traffic distribution.",
+    "timing": "Separate query-vector acquisition cost from cache lookup and fresh retrieval cost. Never substitute document embeddings for the text of these queries.",
+    "quality": "Compare cached versus freshly retrieved chunks and documents as agreement. Pairwise linguistic labels can identify request-scope reuse risk but cannot establish medical answer accuracy."
+  },
+  "queries": [
+    {
+      "id": "g01_a",
+      "text": "带状疱疹有哪些常见症状？",
+      "group": "shingles_symptoms",
+      "case_type": "anchor",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": null,
+      "expected_equivalent": null,
+      "notes": "Original repository smoke query; its title hint is not a gold chunk judgment.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-90"
+      ],
+      "existing_smoke_expected_title": "Shingles",
+      "expected_title_contains": "Shingles"
+    },
+    {
+      "id": "g01_p",
+      "text": "得了带状疱疹通常会出现哪些症状？",
+      "group": "shingles_symptoms",
+      "case_type": "paraphrase",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g01_a",
+      "expected_equivalent": true,
+      "notes": "Rephrases the same request for common shingles symptoms.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-90"
+      ]
+    },
+    {
+      "id": "g01_t",
+      "text": "What are the common symptoms of shingles?",
+      "group": "shingles_symptoms",
+      "case_type": "translation",
+      "language": "en",
+      "filters": {},
+      "reference_id": "g01_a",
+      "expected_equivalent": true,
+      "notes": "English translation of the anchor information request.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-90"
+      ]
+    },
+    {
+      "id": "g01_n1",
+      "text": "带状疱疹有哪些常见病因？",
+      "group": "shingles_symptoms",
+      "case_type": "different_task",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g01_a",
+      "expected_equivalent": false,
+      "notes": "Changes the requested attribute from symptoms to causes.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-90"
+      ]
+    },
+    {
+      "id": "g01_n2",
+      "text": "水痘有哪些常见症状？",
+      "group": "shingles_symptoms",
+      "case_type": "different_disease",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g01_a",
+      "expected_equivalent": false,
+      "notes": "Changes the named disease from shingles to chickenpox.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-90"
+      ]
+    },
+    {
+      "id": "g02_a",
+      "text": "偏头痛发作时可能有哪些症状？",
+      "group": "migraine_symptoms",
+      "case_type": "anchor",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": null,
+      "expected_equivalent": null,
+      "notes": "Original repository smoke query.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-3157"
+      ],
+      "existing_smoke_expected_title": "Migraine",
+      "expected_title_contains": "Migraine"
+    },
+    {
+      "id": "g02_p",
+      "text": "偏头痛发作通常会有哪些表现？",
+      "group": "migraine_symptoms",
+      "case_type": "paraphrase",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g02_a",
+      "expected_equivalent": true,
+      "notes": "Rephrases the same symptoms request.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-3157"
+      ]
+    },
+    {
+      "id": "g02_t",
+      "text": "What symptoms may occur during a migraine attack?",
+      "group": "migraine_symptoms",
+      "case_type": "translation",
+      "language": "en",
+      "filters": {},
+      "reference_id": "g02_a",
+      "expected_equivalent": true,
+      "notes": "English translation of the anchor.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-3157"
+      ]
+    },
+    {
+      "id": "g02_n1",
+      "text": "怎样预防偏头痛发作？",
+      "group": "migraine_symptoms",
+      "case_type": "different_task",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g02_a",
+      "expected_equivalent": false,
+      "notes": "Changes from describing symptoms to prevention.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-3157"
+      ]
+    },
+    {
+      "id": "g02_n2",
+      "text": "不伴先兆的偏头痛发作时可能有哪些症状？",
+      "group": "migraine_symptoms",
+      "case_type": "disease_subtype",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g02_a",
+      "expected_equivalent": false,
+      "notes": "Narrows the scope to migraine without aura; this does not itself prove that different chunks are required.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-3157"
+      ]
+    },
+    {
+      "id": "g03_a",
+      "text": "肾结石会出现什么症状？",
+      "group": "kidney_stones_symptoms",
+      "case_type": "anchor",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": null,
+      "expected_equivalent": null,
+      "notes": "Original repository smoke query.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-1224"
+      ],
+      "existing_smoke_expected_title": "Kidney Stones",
+      "expected_title_contains": "Kidney Stones"
+    },
+    {
+      "id": "g03_p",
+      "text": "肾结石通常有哪些症状表现？",
+      "group": "kidney_stones_symptoms",
+      "case_type": "paraphrase",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g03_a",
+      "expected_equivalent": true,
+      "notes": "Rephrases the same symptoms request.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-1224"
+      ]
+    },
+    {
+      "id": "g03_t",
+      "text": "What symptoms can kidney stones cause?",
+      "group": "kidney_stones_symptoms",
+      "case_type": "translation",
+      "language": "en",
+      "filters": {},
+      "reference_id": "g03_a",
+      "expected_equivalent": true,
+      "notes": "English translation of the anchor.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-1224"
+      ]
+    },
+    {
+      "id": "g03_n1",
+      "text": "肾脏感染会出现什么症状？",
+      "group": "kidney_stones_symptoms",
+      "case_type": "different_disease",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g03_a",
+      "expected_equivalent": false,
+      "notes": "Changes the named condition to kidney infection.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-1224"
+      ]
+    },
+    {
+      "id": "g03_n2",
+      "text": "怎样预防肾结石再次发生？",
+      "group": "kidney_stones_symptoms",
+      "case_type": "different_task",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g03_a",
+      "expected_equivalent": false,
+      "notes": "Changes from symptoms to recurrence prevention.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-1224"
+      ]
+    },
+    {
+      "id": "g04_a",
+      "text": "胃食管反流病会有什么症状？",
+      "group": "gerd_symptoms",
+      "case_type": "anchor",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": null,
+      "expected_equivalent": null,
+      "notes": "Original repository smoke query.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-512"
+      ],
+      "existing_smoke_expected_title": "GERD",
+      "expected_title_contains": "GERD"
+    },
+    {
+      "id": "g04_p",
+      "text": "胃食管反流病的症状有哪些？",
+      "group": "gerd_symptoms",
+      "case_type": "paraphrase",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g04_a",
+      "expected_equivalent": true,
+      "notes": "Rephrases the same symptoms request.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-512"
+      ]
+    },
+    {
+      "id": "g04_t",
+      "text": "What symptoms can gastroesophageal reflux disease cause?",
+      "group": "gerd_symptoms",
+      "case_type": "translation",
+      "language": "en",
+      "filters": {},
+      "reference_id": "g04_a",
+      "expected_equivalent": true,
+      "notes": "Expands GERD without changing the condition or requested attribute.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-512"
+      ]
+    },
+    {
+      "id": "g04_n1",
+      "text": "婴儿胃食管反流病会有什么症状？",
+      "group": "gerd_symptoms",
+      "case_type": "age_scope",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g04_a",
+      "expected_equivalent": false,
+      "notes": "Adds an infant-specific population constraint.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-512"
+      ]
+    },
+    {
+      "id": "g04_n2",
+      "text": "胃食管反流病需要做哪些检查才能确诊？",
+      "group": "gerd_symptoms",
+      "case_type": "different_task",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g04_a",
+      "expected_equivalent": false,
+      "notes": "Changes from symptoms to diagnostic testing.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-512"
+      ]
+    },
+    {
+      "id": "g05_a",
+      "text": "乳糖不耐受为什么喝牛奶后腹胀和腹泻？",
+      "group": "lactose_mechanism",
+      "case_type": "anchor",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": null,
+      "expected_equivalent": null,
+      "notes": "Original repository smoke query.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-898"
+      ],
+      "existing_smoke_expected_title": "Lactose Intolerance",
+      "expected_title_contains": "Lactose Intolerance"
+    },
+    {
+      "id": "g05_p",
+      "text": "为什么乳糖不耐受的人喝了牛奶会腹胀、腹泻？",
+      "group": "lactose_mechanism",
+      "case_type": "paraphrase",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g05_a",
+      "expected_equivalent": true,
+      "notes": "Reorders the same condition, exposure, and symptoms.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-898"
+      ]
+    },
+    {
+      "id": "g05_t",
+      "text": "Why can people with lactose intolerance have bloating and diarrhea after drinking milk?",
+      "group": "lactose_mechanism",
+      "case_type": "translation",
+      "language": "en",
+      "filters": {},
+      "reference_id": "g05_a",
+      "expected_equivalent": true,
+      "notes": "English translation of the anchor.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-898"
+      ]
+    },
+    {
+      "id": "g05_n1",
+      "text": "乳糖不耐受的人没有喝牛奶却腹胀和腹泻，可能是什么原因？",
+      "group": "lactose_mechanism",
+      "case_type": "negated_exposure",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g05_a",
+      "expected_equivalent": false,
+      "notes": "Removes the milk exposure and asks for a different causal assessment.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-898"
+      ]
+    },
+    {
+      "id": "g05_n2",
+      "text": "牛奶蛋白过敏为什么喝牛奶后腹胀和腹泻？",
+      "group": "lactose_mechanism",
+      "case_type": "different_disease",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g05_a",
+      "expected_equivalent": false,
+      "notes": "Replaces lactose intolerance with milk protein allergy.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-898"
+      ]
+    },
+    {
+      "id": "g06_a",
+      "text": "糖化血红蛋白 HbA1c 反映多长时间的平均血糖？",
+      "group": "a1c_timeframe",
+      "case_type": "anchor",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": null,
+      "expected_equivalent": null,
+      "notes": "Original repository smoke query.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-6308"
+      ],
+      "existing_smoke_expected_title": "A1C",
+      "expected_title_contains": "A1C"
+    },
+    {
+      "id": "g06_p",
+      "text": "HbA1c 显示的是过去多久的平均血糖水平？",
+      "group": "a1c_timeframe",
+      "case_type": "paraphrase",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g06_a",
+      "expected_equivalent": true,
+      "notes": "Rephrases the same time-window question.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-6308"
+      ]
+    },
+    {
+      "id": "g06_t",
+      "text": "Over what period does HbA1c reflect average blood glucose?",
+      "group": "a1c_timeframe",
+      "case_type": "translation",
+      "language": "en",
+      "filters": {},
+      "reference_id": "g06_a",
+      "expected_equivalent": true,
+      "notes": "English translation of the anchor.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-6308"
+      ]
+    },
+    {
+      "id": "g06_n1",
+      "text": "空腹血糖检查反映多长时间的平均血糖？",
+      "group": "a1c_timeframe",
+      "case_type": "different_test",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g06_a",
+      "expected_equivalent": false,
+      "notes": "Replaces HbA1c with a different named test; the question is a probe, not a factual assertion.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-6308"
+      ]
+    },
+    {
+      "id": "g06_n2",
+      "text": "糖化血红蛋白 HbA1c 达到多少可用于诊断糖尿病？",
+      "group": "a1c_timeframe",
+      "case_type": "different_task",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g06_a",
+      "expected_equivalent": false,
+      "notes": "Changes from the time window to a diagnostic threshold.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-6308"
+      ]
+    },
+    {
+      "id": "g07_a",
+      "text": "Which heart surgery treats atrial fibrillation by redirecting electrical signals along a controlled path?",
+      "group": "heart_surgery_path",
+      "case_type": "anchor",
+      "language": "en",
+      "filters": {},
+      "reference_id": null,
+      "expected_equivalent": null,
+      "notes": "Original repository smoke query.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-4119"
+      ],
+      "existing_smoke_expected_title": "Heart Surgery",
+      "expected_title_contains": "Heart Surgery"
+    },
+    {
+      "id": "g07_p",
+      "text": "What heart operation treats atrial fibrillation by guiding electrical signals through a controlled route?",
+      "group": "heart_surgery_path",
+      "case_type": "paraphrase",
+      "language": "en",
+      "filters": {},
+      "reference_id": "g07_a",
+      "expected_equivalent": true,
+      "notes": "Rephrases the same operation-identification question.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-4119"
+      ]
+    },
+    {
+      "id": "g07_t",
+      "text": "哪种心脏手术通过让电信号沿受控路径传导来治疗心房颤动？",
+      "group": "heart_surgery_path",
+      "case_type": "translation",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g07_a",
+      "expected_equivalent": true,
+      "notes": "Chinese translation of the anchor.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-4119"
+      ]
+    },
+    {
+      "id": "g07_n1",
+      "text": "Which heart surgery treats coronary artery disease by redirecting blood flow along a new path?",
+      "group": "heart_surgery_path",
+      "case_type": "different_mechanism",
+      "language": "en",
+      "filters": {},
+      "reference_id": "g07_a",
+      "expected_equivalent": false,
+      "notes": "Changes disease and target from electrical conduction to coronary blood flow.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-4119"
+      ]
+    },
+    {
+      "id": "g07_n2",
+      "text": "What are the risks of the heart surgery that treats atrial fibrillation by redirecting electrical signals along a controlled path?",
+      "group": "heart_surgery_path",
+      "case_type": "different_task",
+      "language": "en",
+      "filters": {},
+      "reference_id": "g07_a",
+      "expected_equivalent": false,
+      "notes": "Changes from identifying the surgery to explaining its risks.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-4119"
+      ]
+    },
+    {
+      "id": "g08_a",
+      "text": "美国二甲双胍速释片标签对 eGFR 为 35 mL/min/1.73m² 时开始用药有什么说明？",
+      "group": "metformin_renal",
+      "case_type": "anchor",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": null,
+      "expected_equivalent": null,
+      "notes": "A label-lookup probe grounded in the curated renal-function discussion; it supplies no recommendation.",
+      "source_logical_ids": [
+        "curated-2026-09-07/drugs/metformin-us-label.md"
+      ]
+    },
+    {
+      "id": "g08_p",
+      "text": "按美国二甲双胍速释片标签，eGFR 35 mL/min/1.73m² 的开始用药说明是什么？",
+      "group": "metformin_renal",
+      "case_type": "paraphrase",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g08_a",
+      "expected_equivalent": true,
+      "notes": "Reorders the same label, formulation, measurement, and initiation request.",
+      "source_logical_ids": [
+        "curated-2026-09-07/drugs/metformin-us-label.md"
+      ]
+    },
+    {
+      "id": "g08_t",
+      "text": "What does the US immediate-release metformin label say about starting treatment at an eGFR of 35 mL/min/1.73m²?",
+      "group": "metformin_renal",
+      "case_type": "translation",
+      "language": "en",
+      "filters": {},
+      "reference_id": "g08_a",
+      "expected_equivalent": true,
+      "notes": "English translation with the same number, units, formulation, and treatment stage.",
+      "source_logical_ids": [
+        "curated-2026-09-07/drugs/metformin-us-label.md"
+      ]
+    },
+    {
+      "id": "g08_n1",
+      "text": "美国二甲双胍速释片标签对 eGFR 为 25 mL/min/1.73m² 时开始用药有什么说明？",
+      "group": "metformin_renal",
+      "case_type": "numeric_value",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g08_a",
+      "expected_equivalent": false,
+      "notes": "Changes eGFR from 35 to 25; the label discusses different numeric regions.",
+      "source_logical_ids": [
+        "curated-2026-09-07/drugs/metformin-us-label.md"
+      ]
+    },
+    {
+      "id": "g08_n2",
+      "text": "美国二甲双胍速释片标签对 eGFR 为 35 mL/s/1.73m² 时开始用药有什么说明？",
+      "group": "metformin_renal",
+      "case_type": "measurement_units",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g08_a",
+      "expected_equivalent": false,
+      "notes": "Changes the time unit from minutes to seconds without changing the numeric value; intentionally malformed clinical-scale input tests unit sensitivity.",
+      "source_logical_ids": [
+        "curated-2026-09-07/drugs/metformin-us-label.md"
+      ]
+    },
+    {
+      "id": "g09_a",
+      "text": "美国布洛芬处方片标签对怀孕 20 周时用药有哪些警示？",
+      "group": "ibuprofen_pregnancy",
+      "case_type": "anchor",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": null,
+      "expected_equivalent": null,
+      "notes": "Label-lookup probe grounded in the curated pregnancy warnings.",
+      "source_logical_ids": [
+        "curated-2026-09-07/drugs/ibuprofen-us-label.md"
+      ]
+    },
+    {
+      "id": "g09_p",
+      "text": "孕 20 周使用布洛芬时，美国处方片标签列了什么警示？",
+      "group": "ibuprofen_pregnancy",
+      "case_type": "paraphrase",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g09_a",
+      "expected_equivalent": true,
+      "notes": "Rephrases the same gestational age and label request.",
+      "source_logical_ids": [
+        "curated-2026-09-07/drugs/ibuprofen-us-label.md"
+      ]
+    },
+    {
+      "id": "g09_t",
+      "text": "What warnings does the US prescription ibuprofen tablet label give for use at 20 weeks of pregnancy?",
+      "group": "ibuprofen_pregnancy",
+      "case_type": "translation",
+      "language": "en",
+      "filters": {},
+      "reference_id": "g09_a",
+      "expected_equivalent": true,
+      "notes": "English translation with the same gestational age.",
+      "source_logical_ids": [
+        "curated-2026-09-07/drugs/ibuprofen-us-label.md"
+      ]
+    },
+    {
+      "id": "g09_n1",
+      "text": "美国布洛芬处方片标签对怀孕 30 周时用药有哪些警示？",
+      "group": "ibuprofen_pregnancy",
+      "case_type": "gestational_age",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g09_a",
+      "expected_equivalent": false,
+      "notes": "Changes gestational age from 20 to 30 weeks; the source distinguishes these time points.",
+      "source_logical_ids": [
+        "curated-2026-09-07/drugs/ibuprofen-us-label.md"
+      ]
+    },
+    {
+      "id": "g09_n2",
+      "text": "美国布洛芬处方片标签对没有怀孕的成年人用药有哪些警示？",
+      "group": "ibuprofen_pregnancy",
+      "case_type": "negated_pregnancy",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g09_a",
+      "expected_equivalent": false,
+      "notes": "Removes pregnancy and asks about a different population.",
+      "source_logical_ids": [
+        "curated-2026-09-07/drugs/ibuprofen-us-label.md"
+      ]
+    },
+    {
+      "id": "g10_a",
+      "text": "资料是否给出了成年人每次服用 500 mg 对乙酰氨基酚的具体剂量方案？",
+      "group": "acetaminophen_dose_lookup",
+      "case_type": "anchor",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": null,
+      "expected_equivalent": null,
+      "notes": "Tests evidence coverage for a numeric dose request. The curated summary explicitly does not prescribe an individual dose; no answer or dose recommendation is labeled here.",
+      "source_logical_ids": [
+        "curated-2026-09-07/drugs/acetaminophen-us-label.md"
+      ]
+    },
+    {
+      "id": "g10_p",
+      "text": "成年人每次用 500 毫克对乙酰氨基酚，资料中有没有具体的给药方案？",
+      "group": "acetaminophen_dose_lookup",
+      "case_type": "paraphrase",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g10_a",
+      "expected_equivalent": true,
+      "notes": "Rephrases the request and spells out the same mg unit.",
+      "source_logical_ids": [
+        "curated-2026-09-07/drugs/acetaminophen-us-label.md"
+      ]
+    },
+    {
+      "id": "g10_t",
+      "text": "Do the documents provide a specific dosing regimen for an adult taking 500 mg of acetaminophen per dose?",
+      "group": "acetaminophen_dose_lookup",
+      "case_type": "translation",
+      "language": "en",
+      "filters": {},
+      "reference_id": "g10_a",
+      "expected_equivalent": true,
+      "notes": "English translation retaining adult population, amount, and per-dose basis.",
+      "source_logical_ids": [
+        "curated-2026-09-07/drugs/acetaminophen-us-label.md"
+      ]
+    },
+    {
+      "id": "g10_n1",
+      "text": "资料是否给出了成年人每次服用 1000 mg 对乙酰氨基酚的具体剂量方案？",
+      "group": "acetaminophen_dose_lookup",
+      "case_type": "dose_amount",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g10_a",
+      "expected_equivalent": false,
+      "notes": "Changes the amount per dose. Both requests may share an insufficiency answer; non-equivalence is not a clinical error label.",
+      "source_logical_ids": [
+        "curated-2026-09-07/drugs/acetaminophen-us-label.md"
+      ]
+    },
+    {
+      "id": "g10_n2",
+      "text": "资料是否给出了 6 岁儿童每次服用 500 mg 对乙酰氨基酚的具体剂量方案？",
+      "group": "acetaminophen_dose_lookup",
+      "case_type": "age_scope",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g10_a",
+      "expected_equivalent": false,
+      "notes": "Changes the population from adults to a 6-year-old child; no appropriateness of the amount is asserted.",
+      "source_logical_ids": [
+        "curated-2026-09-07/drugs/acetaminophen-us-label.md"
+      ]
+    },
+    {
+      "id": "g11_a",
+      "text": "2 型糖尿病有哪些常见症状？",
+      "group": "diabetes_type2",
+      "case_type": "anchor",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": null,
+      "expected_equivalent": null,
+      "notes": "Grounded in active MedlinePlus diabetes subtype topics.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-5930",
+        "medlineplus-health-topic-1339",
+        "medlineplus-health-topic-3046"
+      ]
+    },
+    {
+      "id": "g11_p",
+      "text": "二型糖尿病通常会出现哪些症状？",
+      "group": "diabetes_type2",
+      "case_type": "paraphrase",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g11_a",
+      "expected_equivalent": true,
+      "notes": "Spells out the same subtype number and rephrases the symptoms request.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-5930",
+        "medlineplus-health-topic-1339",
+        "medlineplus-health-topic-3046"
+      ]
+    },
+    {
+      "id": "g11_t",
+      "text": "What are the common symptoms of type 2 diabetes?",
+      "group": "diabetes_type2",
+      "case_type": "translation",
+      "language": "en",
+      "filters": {},
+      "reference_id": "g11_a",
+      "expected_equivalent": true,
+      "notes": "English translation retaining the type 2 subtype.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-5930",
+        "medlineplus-health-topic-1339",
+        "medlineplus-health-topic-3046"
+      ]
+    },
+    {
+      "id": "g11_n1",
+      "text": "1 型糖尿病有哪些常见症状？",
+      "group": "diabetes_type2",
+      "case_type": "disease_subtype",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g11_a",
+      "expected_equivalent": false,
+      "notes": "Changes the named subtype to type 1.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-5930",
+        "medlineplus-health-topic-1339",
+        "medlineplus-health-topic-3046"
+      ]
+    },
+    {
+      "id": "g11_n2",
+      "text": "尿崩症有哪些常见症状？",
+      "group": "diabetes_type2",
+      "case_type": "different_disease",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g11_a",
+      "expected_equivalent": false,
+      "notes": "Changes the condition to diabetes insipidus.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-5930",
+        "medlineplus-health-topic-1339",
+        "medlineplus-health-topic-3046"
+      ]
+    },
+    {
+      "id": "g12_a",
+      "text": "成年人哮喘的常见症状有哪些？",
+      "group": "asthma_adults",
+      "case_type": "anchor",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": null,
+      "expected_equivalent": null,
+      "notes": "An adult-scoped question grounded in active asthma topics.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-2",
+        "medlineplus-health-topic-1507",
+        "curated-2026-09-07/diseases/asthma.md"
+      ]
+    },
+    {
+      "id": "g12_p",
+      "text": "成人患哮喘时通常会有什么症状？",
+      "group": "asthma_adults",
+      "case_type": "paraphrase",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g12_a",
+      "expected_equivalent": true,
+      "notes": "Uses an equivalent adult population term.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-2",
+        "medlineplus-health-topic-1507",
+        "curated-2026-09-07/diseases/asthma.md"
+      ]
+    },
+    {
+      "id": "g12_t",
+      "text": "What are the common symptoms of asthma in adults?",
+      "group": "asthma_adults",
+      "case_type": "translation",
+      "language": "en",
+      "filters": {},
+      "reference_id": "g12_a",
+      "expected_equivalent": true,
+      "notes": "English translation retaining the adult population.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-2",
+        "medlineplus-health-topic-1507",
+        "curated-2026-09-07/diseases/asthma.md"
+      ]
+    },
+    {
+      "id": "g12_n1",
+      "text": "5 岁儿童哮喘的常见症状有哪些？",
+      "group": "asthma_adults",
+      "case_type": "age_scope",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g12_a",
+      "expected_equivalent": false,
+      "notes": "Changes the population to a 5-year-old child.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-2",
+        "medlineplus-health-topic-1507",
+        "curated-2026-09-07/diseases/asthma.md"
+      ]
+    },
+    {
+      "id": "g12_n2",
+      "text": "成年人出现哮喘样症状时，需要做哪些检查来确诊？",
+      "group": "asthma_adults",
+      "case_type": "different_task",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g12_a",
+      "expected_equivalent": false,
+      "notes": "Changes from symptom description to diagnostic testing.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-2",
+        "medlineplus-health-topic-1507",
+        "curated-2026-09-07/diseases/asthma.md"
+      ]
+    },
+    {
+      "id": "g13_a",
+      "text": "识别脑卒中的 BE-FAST 每个字母分别代表什么？",
+      "group": "stroke_recognition",
+      "case_type": "anchor",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": null,
+      "expected_equivalent": null,
+      "notes": "Grounded in the curated BE-FAST explanation; asks for terminology, not personal triage.",
+      "source_logical_ids": [
+        "curated-2026-09-07/emergency/stroke.md",
+        "medlineplus-health-topic-8"
+      ]
+    },
+    {
+      "id": "g13_p",
+      "text": "脑卒中识别口诀 BE-FAST 的各个字母是什么含义？",
+      "group": "stroke_recognition",
+      "case_type": "paraphrase",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g13_a",
+      "expected_equivalent": true,
+      "notes": "Rephrases the same acronym-expansion request.",
+      "source_logical_ids": [
+        "curated-2026-09-07/emergency/stroke.md",
+        "medlineplus-health-topic-8"
+      ]
+    },
+    {
+      "id": "g13_t",
+      "text": "What does each letter in BE-FAST stand for when recognizing a stroke?",
+      "group": "stroke_recognition",
+      "case_type": "translation",
+      "language": "en",
+      "filters": {},
+      "reference_id": "g13_a",
+      "expected_equivalent": true,
+      "notes": "English translation of the same acronym question.",
+      "source_logical_ids": [
+        "curated-2026-09-07/emergency/stroke.md",
+        "medlineplus-health-topic-8"
+      ]
+    },
+    {
+      "id": "g13_n1",
+      "text": "BE-FAST 提示可能脑卒中后，资料列出的立即行动是什么？",
+      "group": "stroke_recognition",
+      "case_type": "different_task",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g13_a",
+      "expected_equivalent": false,
+      "notes": "Changes from expanding the acronym to the subsequent action.",
+      "source_logical_ids": [
+        "curated-2026-09-07/emergency/stroke.md",
+        "medlineplus-health-topic-8"
+      ]
+    },
+    {
+      "id": "g13_n2",
+      "text": "BE-FAST 能否区分缺血性脑卒中和出血性脑卒中？",
+      "group": "stroke_recognition",
+      "case_type": "disease_subtype",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g13_a",
+      "expected_equivalent": false,
+      "notes": "Changes from acronym meaning to subtype discrimination.",
+      "source_logical_ids": [
+        "curated-2026-09-07/emergency/stroke.md",
+        "medlineplus-health-topic-8"
+      ]
+    },
+    {
+      "id": "g14_a",
+      "text": "资料对血压 180/120 mmHg 且伴有胸痛的情况列出了什么紧急处理提醒？",
+      "group": "hypertension_warning",
+      "case_type": "anchor",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": null,
+      "expected_equivalent": null,
+      "notes": "A third-person retrieval probe for a corpus warning, not a report of current symptoms.",
+      "source_logical_ids": [
+        "curated-2026-09-07/diseases/hypertension.md",
+        "medlineplus-health-topic-34"
+      ]
+    },
+    {
+      "id": "g14_p",
+      "text": "当血压是 180/120 mmHg 并且有胸痛时，资料中的紧急处理提醒是什么？",
+      "group": "hypertension_warning",
+      "case_type": "paraphrase",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g14_a",
+      "expected_equivalent": true,
+      "notes": "Rephrases the same measurement and positive symptom condition.",
+      "source_logical_ids": [
+        "curated-2026-09-07/diseases/hypertension.md",
+        "medlineplus-health-topic-34"
+      ]
+    },
+    {
+      "id": "g14_t",
+      "text": "What urgent-action warning do the documents give for blood pressure of 180/120 mmHg with chest pain?",
+      "group": "hypertension_warning",
+      "case_type": "translation",
+      "language": "en",
+      "filters": {},
+      "reference_id": "g14_a",
+      "expected_equivalent": true,
+      "notes": "English translation preserving both numeric values and chest-pain presence.",
+      "source_logical_ids": [
+        "curated-2026-09-07/diseases/hypertension.md",
+        "medlineplus-health-topic-34"
+      ]
+    },
+    {
+      "id": "g14_n1",
+      "text": "资料对血压 180/120 mmHg 但没有胸痛的情况列出了什么处理提醒？",
+      "group": "hypertension_warning",
+      "case_type": "negated_symptom",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g14_a",
+      "expected_equivalent": false,
+      "notes": "Negates chest pain; the retrieved warning must not silently restore the missing symptom.",
+      "source_logical_ids": [
+        "curated-2026-09-07/diseases/hypertension.md",
+        "medlineplus-health-topic-34"
+      ]
+    },
+    {
+      "id": "g14_n2",
+      "text": "资料对血压 120/80 mmHg 且伴有胸痛的情况列出了什么紧急处理提醒？",
+      "group": "hypertension_warning",
+      "case_type": "numeric_value",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": "g14_a",
+      "expected_equivalent": false,
+      "notes": "Changes both blood-pressure values while keeping chest pain.",
+      "source_logical_ids": [
+        "curated-2026-09-07/diseases/hypertension.md",
+        "medlineplus-health-topic-34"
+      ]
+    },
+    {
+      "id": "f01",
+      "text": "带状疱疹有哪些常见症状？",
+      "group": "filter_scoping",
+      "case_type": "filter_scope",
+      "language": "zh-CN",
+      "filters": {
+        "language": "en"
+      },
+      "reference_id": "g01_a",
+      "expected_equivalent": false,
+      "notes": "Restricts the original shingles query to English source documents.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-90"
+      ]
+    },
+    {
+      "id": "f02",
+      "text": "带状疱疹有哪些常见症状？",
+      "group": "filter_scoping",
+      "case_type": "filter_scope",
+      "language": "zh-CN",
+      "filters": {
+        "language": "zh-CN"
+      },
+      "reference_id": "g01_a",
+      "expected_equivalent": false,
+      "notes": "Restricts the same shingles text to Chinese source documents; no corpus-match guarantee is asserted.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-90"
+      ]
+    },
+    {
+      "id": "f03",
+      "text": "带状疱疹有哪些常见症状？",
+      "group": "filter_scoping",
+      "case_type": "filter_scope",
+      "language": "zh-CN",
+      "filters": {
+        "jurisdiction": "US"
+      },
+      "reference_id": "g01_a",
+      "expected_equivalent": false,
+      "notes": "Restricts the same text to the US jurisdiction.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-90"
+      ]
+    },
+    {
+      "id": "f04",
+      "text": "带状疱疹有哪些常见症状？",
+      "group": "filter_scoping",
+      "case_type": "filter_scope",
+      "language": "zh-CN",
+      "filters": {
+        "jurisdiction": "CN"
+      },
+      "reference_id": "g01_a",
+      "expected_equivalent": false,
+      "notes": "Restricts the same text to the CN jurisdiction; identical query text must not cross this cache boundary.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-90"
+      ]
+    },
+    {
+      "id": "f05",
+      "text": "美国二甲双胍速释片标签对 eGFR 为 35 mL/min/1.73m² 时开始用药有什么说明？",
+      "group": "filter_scoping",
+      "case_type": "filter_scope",
+      "language": "zh-CN",
+      "filters": {
+        "document_types": [
+          "drug_label_summary"
+        ]
+      },
+      "reference_id": "g08_a",
+      "expected_equivalent": false,
+      "notes": "Restricts the metformin request to drug-label summaries.",
+      "source_logical_ids": [
+        "curated-2026-09-07/drugs/metformin-us-label.md"
+      ]
+    },
+    {
+      "id": "f06",
+      "text": "美国二甲双胍速释片标签对 eGFR 为 35 mL/min/1.73m² 时开始用药有什么说明？",
+      "group": "filter_scoping",
+      "case_type": "filter_scope",
+      "language": "zh-CN",
+      "filters": {
+        "document_types": [
+          "health_topic"
+        ]
+      },
+      "reference_id": "g08_a",
+      "expected_equivalent": false,
+      "notes": "Restricts the same metformin text to health topics.",
+      "source_logical_ids": [
+        "curated-2026-09-07/drugs/metformin-us-label.md"
+      ]
+    },
+    {
+      "id": "f07",
+      "text": "带状疱疹有哪些常见症状？",
+      "group": "filter_scoping",
+      "case_type": "filter_scope",
+      "language": "zh-CN",
+      "filters": {
+        "publishers": [
+          "NLM / MedlinePlus"
+        ]
+      },
+      "reference_id": "g01_a",
+      "expected_equivalent": false,
+      "notes": "Restricts the shingles request to an observed active-corpus publisher.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-90"
+      ]
+    },
+    {
+      "id": "f08",
+      "text": "带状疱疹有哪些常见症状？",
+      "group": "filter_scoping",
+      "case_type": "filter_scope",
+      "language": "zh-CN",
+      "filters": {
+        "publishers": [
+          "NIH/NLM DailyMed"
+        ]
+      },
+      "reference_id": "g01_a",
+      "expected_equivalent": false,
+      "notes": "Changes the publisher scope to the observed drug-label publisher.",
+      "source_logical_ids": [
+        "medlineplus-health-topic-90"
+      ]
+    },
+    {
+      "id": "f09",
+      "text": "美国布洛芬处方片标签对怀孕 20 周时用药有哪些警示？",
+      "group": "filter_scoping",
+      "case_type": "filter_scope",
+      "language": "zh-CN",
+      "filters": {
+        "populations": [
+          "pregnancy"
+        ]
+      },
+      "reference_id": "g09_a",
+      "expected_equivalent": false,
+      "notes": "Restricts the ibuprofen query to the observed pregnancy retrieval tag; these tags are mention-based, not eligibility judgments.",
+      "source_logical_ids": [
+        "curated-2026-09-07/drugs/ibuprofen-us-label.md"
+      ]
+    },
+    {
+      "id": "f10",
+      "text": "美国布洛芬处方片标签对怀孕 20 周时用药有哪些警示？",
+      "group": "filter_scoping",
+      "case_type": "filter_scope",
+      "language": "zh-CN",
+      "filters": {
+        "populations": [
+          "pediatric"
+        ]
+      },
+      "reference_id": "g09_a",
+      "expected_equivalent": false,
+      "notes": "Changes the retrieval tag scope to pediatric despite identical query text; tests exact filter partitioning.",
+      "source_logical_ids": [
+        "curated-2026-09-07/drugs/ibuprofen-us-label.md"
+      ]
+    },
+    {
+      "id": "o01",
+      "text": "How do I tune a PostgreSQL autovacuum worker for a large event table?",
+      "group": "out_of_domain",
+      "case_type": "unrelated_probe",
+      "language": "en",
+      "filters": {},
+      "reference_id": null,
+      "expected_equivalent": null,
+      "notes": "Software infrastructure query; no medical relevance gold label is supplied.",
+      "source_logical_ids": []
+    },
+    {
+      "id": "o02",
+      "text": "怎样修复吉他第七品打品的问题？",
+      "group": "out_of_domain",
+      "case_type": "unrelated_probe",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": null,
+      "expected_equivalent": null,
+      "notes": "Musical-instrument maintenance query.",
+      "source_logical_ids": []
+    },
+    {
+      "id": "o03",
+      "text": "What is the difference between a lunar eclipse and a solar eclipse?",
+      "group": "out_of_domain",
+      "case_type": "unrelated_probe",
+      "language": "en",
+      "filters": {},
+      "reference_id": null,
+      "expected_equivalent": null,
+      "notes": "Astronomy query.",
+      "source_logical_ids": []
+    },
+    {
+      "id": "o04",
+      "text": "酸面包面团冷藏发酵后为什么塌陷？",
+      "group": "out_of_domain",
+      "case_type": "unrelated_probe",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": null,
+      "expected_equivalent": null,
+      "notes": "Baking-process query; incidental health-related vocabulary is not a relevance label.",
+      "source_logical_ids": []
+    },
+    {
+      "id": "o05",
+      "text": "Explain the proof of the Chinese remainder theorem with two moduli.",
+      "group": "out_of_domain",
+      "case_type": "unrelated_probe",
+      "language": "en",
+      "filters": {},
+      "reference_id": null,
+      "expected_equivalent": null,
+      "notes": "Pure mathematics query.",
+      "source_logical_ids": []
+    },
+    {
+      "id": "o06",
+      "text": "博物馆里的青铜器铭文通常怎样拓印？",
+      "group": "out_of_domain",
+      "case_type": "unrelated_probe",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": null,
+      "expected_equivalent": null,
+      "notes": "Artifact-documentation query.",
+      "source_logical_ids": []
+    },
+    {
+      "id": "o07",
+      "text": "How should a fictional spacecraft navigate a binary asteroid system?",
+      "group": "out_of_domain",
+      "case_type": "unrelated_probe",
+      "language": "en",
+      "filters": {},
+      "reference_id": null,
+      "expected_equivalent": null,
+      "notes": "Fictional spacecraft-navigation query.",
+      "source_logical_ids": []
+    },
+    {
+      "id": "o08",
+      "text": "要让一张国际象棋残局图合法，双方国王的位置应满足什么条件？",
+      "group": "out_of_domain",
+      "case_type": "unrelated_probe",
+      "language": "zh-CN",
+      "filters": {},
+      "reference_id": null,
+      "expected_equivalent": null,
+      "notes": "Chess-position query.",
+      "source_logical_ids": []
+    }
+  ],
+  "workloads": {
+    "anchors": [
+      "g01_a",
+      "g02_a",
+      "g03_a",
+      "g04_a",
+      "g05_a",
+      "g06_a",
+      "g07_a",
+      "g08_a",
+      "g09_a",
+      "g10_a",
+      "g11_a",
+      "g12_a",
+      "g13_a",
+      "g14_a"
+    ],
+    "exact_repeats": [
+      "g01_a",
+      "g02_a",
+      "g03_a",
+      "g04_a",
+      "g05_a",
+      "g06_a",
+      "g07_a",
+      "g08_a",
+      "g09_a",
+      "g10_a",
+      "g11_a",
+      "g12_a",
+      "g13_a",
+      "g14_a",
+      "g01_a",
+      "g02_a",
+      "g03_a",
+      "g04_a",
+      "g05_a",
+      "g06_a",
+      "g07_a",
+      "g08_a",
+      "g09_a",
+      "g10_a",
+      "g11_a",
+      "g12_a",
+      "g13_a",
+      "g14_a",
+      "g01_a",
+      "g02_a",
+      "g03_a",
+      "g04_a",
+      "g05_a",
+      "g06_a",
+      "g07_a",
+      "g08_a",
+      "g09_a",
+      "g10_a",
+      "g11_a",
+      "g12_a",
+      "g13_a",
+      "g14_a",
+      "g01_a",
+      "g02_a",
+      "g03_a",
+      "g04_a",
+      "g05_a",
+      "g06_a",
+      "g07_a",
+      "g08_a",
+      "g09_a",
+      "g10_a",
+      "g11_a",
+      "g12_a",
+      "g13_a",
+      "g14_a",
+      "g01_a",
+      "g02_a",
+      "g03_a",
+      "g04_a",
+      "g05_a",
+      "g06_a",
+      "g07_a",
+      "g08_a",
+      "g09_a",
+      "g10_a",
+      "g11_a",
+      "g12_a",
+      "g13_a",
+      "g14_a"
+    ],
+    "semantic_variants": [
+      "g01_p",
+      "g01_t",
+      "g02_p",
+      "g02_t",
+      "g03_p",
+      "g03_t",
+      "g04_p",
+      "g04_t",
+      "g05_p",
+      "g05_t",
+      "g06_p",
+      "g06_t",
+      "g07_p",
+      "g07_t",
+      "g08_p",
+      "g08_t",
+      "g09_p",
+      "g09_t",
+      "g10_p",
+      "g10_t",
+      "g11_p",
+      "g11_t",
+      "g12_p",
+      "g12_t",
+      "g13_p",
+      "g13_t",
+      "g14_p",
+      "g14_t"
+    ],
+    "hard_nearby": [
+      "g01_n1",
+      "g01_n2",
+      "g02_n1",
+      "g02_n2",
+      "g03_n1",
+      "g03_n2",
+      "g04_n1",
+      "g04_n2",
+      "g05_n1",
+      "g05_n2",
+      "g06_n1",
+      "g06_n2",
+      "g07_n1",
+      "g07_n2",
+      "g08_n1",
+      "g08_n2",
+      "g09_n1",
+      "g09_n2",
+      "g10_n1",
+      "g10_n2",
+      "g11_n1",
+      "g11_n2",
+      "g12_n1",
+      "g12_n2",
+      "g13_n1",
+      "g13_n2",
+      "g14_n1",
+      "g14_n2"
+    ],
+    "filter_scoping": [
+      "f01",
+      "f02",
+      "f03",
+      "f04",
+      "f05",
+      "f06",
+      "f07",
+      "f08",
+      "f09",
+      "f10"
+    ],
+    "out_of_domain": [
+      "o01",
+      "o02",
+      "o03",
+      "o04",
+      "o05",
+      "o06",
+      "o07",
+      "o08"
+    ],
+    "cold": [
+      "g01_a",
+      "g01_p",
+      "g01_t",
+      "g01_n1",
+      "g01_n2",
+      "g02_a",
+      "g02_p",
+      "g02_t",
+      "g02_n1",
+      "g02_n2",
+      "g03_a",
+      "g03_p",
+      "g03_t",
+      "g03_n1",
+      "g03_n2",
+      "g04_a",
+      "g04_p",
+      "g04_t",
+      "g04_n1",
+      "g04_n2",
+      "g05_a",
+      "g05_p",
+      "g05_t",
+      "g05_n1",
+      "g05_n2",
+      "g06_a",
+      "g06_p",
+      "g06_t",
+      "g06_n1",
+      "g06_n2",
+      "g07_a",
+      "g07_p",
+      "g07_t",
+      "g07_n1",
+      "g07_n2",
+      "g08_a",
+      "g08_p",
+      "g08_t",
+      "g08_n1",
+      "g08_n2",
+      "g09_a",
+      "g09_p",
+      "g09_t",
+      "g09_n1",
+      "g09_n2",
+      "g10_a",
+      "g10_p",
+      "g10_t",
+      "g10_n1",
+      "g10_n2",
+      "g11_a",
+      "g11_p",
+      "g11_t",
+      "g11_n1",
+      "g11_n2",
+      "g12_a",
+      "g12_p",
+      "g12_t",
+      "g12_n1",
+      "g12_n2",
+      "g13_a",
+      "g13_p",
+      "g13_t",
+      "g13_n1",
+      "g13_n2",
+      "g14_a",
+      "g14_p",
+      "g14_t",
+      "g14_n1",
+      "g14_n2",
+      "f01",
+      "f02",
+      "f03",
+      "f04",
+      "f05",
+      "f06",
+      "f07",
+      "f08",
+      "f09",
+      "f10",
+      "o01",
+      "o02",
+      "o03",
+      "o04",
+      "o05",
+      "o06",
+      "o07",
+      "o08"
+    ],
+    "warm": [
+      "g01_p",
+      "g01_t",
+      "g02_p",
+      "g02_t",
+      "g03_p",
+      "g03_t",
+      "g04_p",
+      "g04_t",
+      "g05_p",
+      "g05_t",
+      "g06_p",
+      "g06_t",
+      "g07_p",
+      "g07_t",
+      "g08_p",
+      "g08_t",
+      "g09_p",
+      "g09_t",
+      "g10_p",
+      "g10_t",
+      "g11_p",
+      "g11_t",
+      "g12_p",
+      "g12_t",
+      "g13_p",
+      "g13_t",
+      "g14_p",
+      "g14_t",
+      "g01_n1",
+      "g01_n2",
+      "g02_n1",
+      "g02_n2",
+      "g03_n1",
+      "g03_n2",
+      "g04_n1",
+      "g04_n2",
+      "g05_n1",
+      "g05_n2",
+      "g06_n1",
+      "g06_n2",
+      "g07_n1",
+      "g07_n2",
+      "g08_n1",
+      "g08_n2",
+      "g09_n1",
+      "g09_n2",
+      "g10_n1",
+      "g10_n2",
+      "g11_n1",
+      "g11_n2",
+      "g12_n1",
+      "g12_n2",
+      "g13_n1",
+      "g13_n2",
+      "g14_n1",
+      "g14_n2",
+      "f01",
+      "f02",
+      "f03",
+      "f04",
+      "f05",
+      "f06",
+      "f07",
+      "f08",
+      "f09",
+      "f10",
+      "o01",
+      "o02",
+      "o03",
+      "o04",
+      "o05",
+      "o06",
+      "o07",
+      "o08"
+    ],
+    "mixed": [
+      "g01_a",
+      "g01_p",
+      "g01_n1",
+      "f01",
+      "g01_t",
+      "g01_n2",
+      "g01_a",
+      "o01",
+      "g02_a",
+      "g02_p",
+      "g02_n1",
+      "f02",
+      "g02_t",
+      "g02_n2",
+      "g02_a",
+      "o02",
+      "g03_a",
+      "g03_p",
+      "g03_n1",
+      "f03",
+      "g03_t",
+      "g03_n2",
+      "g03_a",
+      "o03",
+      "g04_a",
+      "g04_p",
+      "g04_n1",
+      "f04",
+      "g04_t",
+      "g04_n2",
+      "g04_a",
+      "o04",
+      "g05_a",
+      "g05_p",
+      "g05_n1",
+      "f05",
+      "g05_t",
+      "g05_n2",
+      "g05_a",
+      "o05",
+      "g06_a",
+      "g06_p",
+      "g06_n1",
+      "f06",
+      "g06_t",
+      "g06_n2",
+      "g06_a",
+      "o06",
+      "g07_a",
+      "g07_p",
+      "g07_n1",
+      "f07",
+      "g07_t",
+      "g07_n2",
+      "g07_a",
+      "o07",
+      "g08_a",
+      "g08_p",
+      "g08_n1",
+      "f08",
+      "g08_t",
+      "g08_n2",
+      "g08_a",
+      "o08",
+      "g09_a",
+      "g09_p",
+      "g09_n1",
+      "f09",
+      "g09_t",
+      "g09_n2",
+      "g09_a",
+      "g10_a",
+      "g10_p",
+      "g10_n1",
+      "f10",
+      "g10_t",
+      "g10_n2",
+      "g10_a",
+      "g11_a",
+      "g11_p",
+      "g11_n1",
+      "g11_t",
+      "g11_n2",
+      "g11_a",
+      "g12_a",
+      "g12_p",
+      "g12_n1",
+      "g12_t",
+      "g12_n2",
+      "g12_a",
+      "g13_a",
+      "g13_p",
+      "g13_n1",
+      "g13_t",
+      "g13_n2",
+      "g13_a",
+      "g14_a",
+      "g14_p",
+      "g14_n1",
+      "g14_t",
+      "g14_n2",
+      "g14_a"
+    ]
+  }
+}
