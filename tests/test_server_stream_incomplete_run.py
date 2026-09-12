@@ -14,6 +14,7 @@ that ``POST /api/run`` returns.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 
 from app import server
 from agent import LLMResponse, MockLLM, ToolCall, Usage
@@ -58,6 +59,10 @@ async def _collect(task: str) -> str:
 
 def test_max_steps_exhaustion_emits_a_visible_error_event(monkeypatch):
     monkeypatch.setattr(server, "_build_llm", _NeverFinishesLLM)
+    # Exercise the budget boundary without starting one hundred tool processes.
+    monkeypatch.setattr(server, "CONFIG", replace(
+        server.CONFIG, leader=replace(server.CONFIG.leader, max_steps=3),
+    ))
 
     rendered = asyncio.run(_collect("keep going forever"))
 

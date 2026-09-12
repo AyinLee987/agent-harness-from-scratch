@@ -41,6 +41,8 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Dict, List, Optional, Protocol, Sequence, TYPE_CHECKING
 
+from ..errors import ControlSignal
+from ..execution_control import check_execution_control
 from ..llm import BaseLLM
 from ..observability import get_logger, log_event
 
@@ -109,6 +111,7 @@ class StaticRouter:
         self._route = route
 
     def route(self, task: str) -> RunPlan:
+        check_execution_control()
         return RunPlan(
             route=self._route,
             task=task,
@@ -172,6 +175,7 @@ class LLMQueryRouter:
             self._skill_catalog.append(item)
 
     def route(self, task: str) -> RunPlan:
+        check_execution_control()
         system = _SYSTEM_PROMPT
         if self._domain_hint:
             system = f"{system}\n\nKnowledge-base coverage: {self._domain_hint}"
@@ -190,7 +194,11 @@ class LLMQueryRouter:
                 ],
                 tools=[],
             )
+            check_execution_control()
+        except ControlSignal:
+            raise
         except Exception:
+            check_execution_control()
             # Fail open: a router outage must not take the agent down with
             # it, and must not quietly narrow what the run is allowed to do.
             log_event(logger, logging.WARNING, "router.route.failed", exc_info=True)

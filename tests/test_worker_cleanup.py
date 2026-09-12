@@ -11,6 +11,46 @@ import pytest
 from app.worker_cleanup import WorkerCleanupSupervisor, close_worker_runtime
 
 
+def test_leader_cleanup_holds_admission_through_failed_os_reaping() -> None:
+    ready = threading.Event()
+    attempted = threading.Event()
+    capacity = threading.BoundedSemaphore(1)
+
+    class Runtime:
+        def close(self):
+            return []
+
+    class Policy:
+        stopped = False
+
+        def has_pending_cleanup(self):
+            return not self.stopped
+
+        def cleanup_pending(self, reap_timeout_seconds=0.1):
+            attempted.set()
+            if not ready.is_set():
+                raise OSError("Temporary OS cleanup failure.")
+            self.stopped = True
+            return True
+
+    def execute():
+        with capacity:
+            close_worker_runtime(Runtime(), execution_policy=Policy())
+
+    worker = threading.Thread(target=execute)
+    worker.start()
+    try:
+        assert attempted.wait(2)
+        assert worker.is_alive()
+        assert not capacity.acquire(blocking=False)
+    finally:
+        ready.set()
+        worker.join(2)
+    assert not worker.is_alive()
+    assert capacity.acquire(blocking=False)
+    capacity.release()
+
+
 class _Runtime:
     def __init__(self, ready: threading.Event, capacity: threading.BoundedSemaphore) -> None:
         self.ready = ready

@@ -10,6 +10,8 @@ from typing import Any, AsyncIterator, Callable, Optional
 from starlette.responses import StreamingResponse
 from starlette.types import Receive, Scope, Send
 
+from agent.async_utils import run_in_thread
+
 
 class StreamLifetime:
     """Own admission and cleanup across route setup and deferred ASGI iteration."""
@@ -33,7 +35,7 @@ class StreamLifetime:
 
     async def acquire(self, factory: Callable[[], Any]) -> None:
         try:
-            await asyncio.to_thread(self._acquire, factory)
+            await run_in_thread(self._acquire, factory)
         except BaseException:
             # No runtime has been constructed yet; only semaphore cleanup.
             self.close()

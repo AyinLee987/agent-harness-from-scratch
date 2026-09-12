@@ -7,6 +7,8 @@ from typing import Any, Callable
 
 from anyio import CancelScope
 
+from .execution_control import get_execution_control
+
 
 async def run_in_thread(function: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     """Offload work without detaching it from the caller's resource lifetime.
@@ -20,6 +22,9 @@ async def run_in_thread(function: Callable[..., Any], *args: Any, **kwargs: Any)
     try:
         return await asyncio.shield(worker)
     except asyncio.CancelledError:
+        control = get_execution_control()
+        if control is not None:
+            control.cancel_event.set()
         # Starlette disconnects cancel an AnyIO scope, which otherwise
         # cancels each new await immediately. Shield that scope while also
         # tolerating repeated explicit asyncio.Task.cancel() requests.

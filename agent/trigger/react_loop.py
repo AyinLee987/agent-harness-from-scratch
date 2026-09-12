@@ -881,7 +881,8 @@ class ReActLoop:
         ctx.state.pop(TOOL_DEADLINE_KEY, None)
         ctx.state["__execution_control__"] = control
         if control is not None:
-            ctx.state[TOOL_DEADLINE_KEY] = control.deadline
+            if control.deadline is not None:
+                ctx.state[TOOL_DEADLINE_KEY] = control.deadline
             ctx.state[TOOL_CANCELLATION_EVENT_KEY] = control.cancel_event
 
     @staticmethod

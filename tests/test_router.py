@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 
 import pytest
 
 from agent import MockLLM, Route, StaticRouter
 from agent.llm import LLMResponse, Usage
+from agent.execution_control import ExecutionCancelled, ExecutionControl, use_execution_control
 from agent.trigger.router import (
     ESCALATION_SENTINEL,
     LLMQueryRouter,
@@ -30,6 +32,37 @@ class _VerdictLLM(MockLLM):
             self.payload if isinstance(self.payload, str) else json.dumps(self.payload)
         )
         return LLMResponse(content=content, usage=Usage(5, 5))
+
+
+def test_router_cancellation_is_not_a_fail_open_provider_error():
+    signal = ExecutionCancelled("request disconnected")
+
+    class CancelledLLM(MockLLM):
+        def chat(self, messages, tools=None):
+            raise signal
+
+    with pytest.raises(ExecutionCancelled) as caught:
+        LLMQueryRouter(CancelledLLM()).route("do a thing")
+    assert caught.value is signal
+
+
+def test_router_checks_cancellation_before_dispatch_and_after_response():
+    control = ExecutionControl(None, threading.Event())
+    control.cancel_event.set()
+    llm = _VerdictLLM({"route": "direct", "normalized": "hello"})
+    with use_execution_control(control), pytest.raises(ExecutionCancelled):
+        LLMQueryRouter(llm).route("hello")
+    assert llm.prompts == []
+    control.cancel_event.clear()
+
+    class LateVerdict(_VerdictLLM):
+        def chat(self, messages, tools=None):
+            response = super().chat(messages, tools)
+            control.cancel_event.set()
+            return response
+
+    with use_execution_control(control), pytest.raises(ExecutionCancelled):
+        LLMQueryRouter(LateVerdict({"route": "react", "normalized": "hello"})).route("hello")
 
 
 # -- classification ---------------------------------------------------------

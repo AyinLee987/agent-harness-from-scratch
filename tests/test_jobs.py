@@ -23,6 +23,7 @@ from agent import (
 )
 from agent.jobs.models import Job
 from agent.jobs.runner import fingerprint
+from agent.execution_control import ExecutionCancelled, ExecutionControl, use_execution_control
 from agent.llm import LLMResponse, ToolCall, Usage
 from agent.state.context import ExecutionContext
 from agent.trigger.react_loop import SUSPENDED_STOP_REASON
@@ -53,6 +54,26 @@ def _wait_for(predicate, timeout=5.0):
             return True
         time.sleep(0.02)
     return False
+
+
+def test_cancelled_job_wait_stops_waiting_without_cancelling_durable_job():
+    store = InMemoryJobStore()
+    job = Job("detached-job", "slow_report", "detached-fingerprint")
+    store.put(job)
+    control = ExecutionControl(None, threading.Event())
+    with JobRunner(store=store) as runner:
+        timer = threading.Timer(0.05, control.cancel_event.set)
+        started = time.monotonic()
+        timer.start()
+        try:
+            with use_execution_control(control), pytest.raises(ExecutionCancelled):
+                runner.await_jobs([job.job_id], 30)
+        finally:
+            timer.join()
+        assert time.monotonic() - started < 1
+        remaining = runner.get(job.job_id)
+        assert remaining.status is JobStatus.PENDING
+        assert remaining.cancel_requested_at is None
 
 
 # -- the core contract ------------------------------------------------------

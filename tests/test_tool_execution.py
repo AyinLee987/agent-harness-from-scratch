@@ -17,6 +17,7 @@ from agent import FatalToolError, RecoverableToolError, ToolRegistry, tool
 from agent.jobs.models import SuspendRun
 from agent.jobs.process import IsolatedToolExecution
 from agent.jobs.runner import JobCancelled
+from agent.execution_control import ExecutionControl
 from agent.state.context import ExecutionContext
 from agent.tool_execution import (
     InProcessToolExecution, ProcessToolExecution, TOOL_CANCELLATION_EVENT_KEY,
@@ -242,6 +243,37 @@ def test_parent_cancellation_interrupts_noncooperative_tool(tmp_path: Path) -> N
         for timer in timers:
             timer.join()
     assert time.monotonic() - started < 3
+    assert ctx.state[TOOL_EXECUTION_EVENTS_KEY][-1]["outcome"] == "cancelled"
+    _assert_reaped(ctx)
+
+
+def test_parent_control_cancellation_reaps_tool_and_descendant(tmp_path: Path) -> None:
+    parent = ExecutionControl(None, threading.Event())
+    child = ExecutionControl(time.monotonic() + 10, threading.Event(), parent=parent)
+    ctx = ExecutionContext(state={"__execution_control__": child,
+                                  TOOL_CANCELLATION_EVENT_KEY: child.cancel_event})
+    path = tmp_path / "descendant-pid"
+
+    def cancel_after_child_starts():
+        until = time.monotonic() + 6
+        while not path.exists() and time.monotonic() < until:
+            time.sleep(0.01)
+        parent.cancel_event.set()
+
+    owner = threading.Thread(target=cancel_after_child_starts)
+    owner.start()
+    try:
+        with pytest.raises(JobCancelled):
+            _dispatcher(_spawn_blocked_child, timeout=8).dispatch(
+                ctx, _spawn_blocked_child.name, {"pid_path": str(path)},
+            )
+    finally:
+        parent.cancel_event.set()
+        owner.join(timeout=2)
+    assert not owner.is_alive()
+    assert path.exists(), "The test must enter the descendant process before cancellation."
+    assert not child.cancel_event.is_set()
+    assert not _alive(int(path.read_text(encoding="utf-8")))
     assert ctx.state[TOOL_EXECUTION_EVENTS_KEY][-1]["outcome"] == "cancelled"
     _assert_reaped(ctx)
 

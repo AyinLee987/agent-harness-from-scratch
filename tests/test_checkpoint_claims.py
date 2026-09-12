@@ -250,8 +250,8 @@ def test_cancelling_resume_does_not_release_a_running_executor(stores, monkeypat
         try:
             assert await asyncio.to_thread(orchestrator.started.wait, 3)
             first.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await first
+            await asyncio.sleep(0.02)
+            assert not first.done()
             assert second_store.load("run").claim_owner is not None
             monkeypatch.setattr(server, "CHECKPOINT_STORE", second_store)
             with pytest.raises(HTTPException) as excinfo:
@@ -259,6 +259,8 @@ def test_cancelling_resume_does_not_release_a_running_executor(stores, monkeypat
             assert excinfo.value.status_code == 409
         finally:
             orchestrator.finish.set()
+        with pytest.raises(asyncio.CancelledError):
+            await first
 
     asyncio.run(scenario())  # Joins the real worker, including finalization.
     assert orchestrator.calls == 1

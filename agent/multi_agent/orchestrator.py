@@ -76,7 +76,7 @@ class _TaskRecord:
     control: Optional[ExecutionControl] = None
     contract: Optional[DelegationContract] = None
     selection_reason: str = ""
-    parent_deadline: Optional[float] = None
+    parent_control: Optional[ExecutionControl] = None
     capacity_acquired: bool = False
     execution_finished: bool = False
     execution_policy: Optional[ToolExecution] = None
@@ -263,7 +263,7 @@ class MultiAgentOrchestrator:
                 created_at=time.time(),
                 contract=parsed_contract,
                 selection_reason=selection.reason,
-                parent_deadline=parent_control.deadline if parent_control is not None else None,
+                parent_control=parent_control,
                 capacity_acquired=capacity_acquired,
             )
             self._tasks[task_id] = record
@@ -313,6 +313,9 @@ class MultiAgentOrchestrator:
         task_ids: Sequence[str],
         timeout_seconds: float = 60.0,
     ) -> List[Dict[str, object]]:
+        control = get_execution_control()
+        if control is not None:
+            control.check()
         root_run_id = self._active_root_id()
         if not isinstance(task_ids, (list, tuple)) or not task_ids:
             raise RecoverableToolError("task_ids must be a non-empty array.")
@@ -326,6 +329,8 @@ class MultiAgentOrchestrator:
             for task_id in ids:
                 self._owned_task(root_run_id, task_id)
             while True:
+                if control is not None:
+                    control.check()
                 records = [self._owned_task(root_run_id, item) for item in ids]
                 if all(item.status in TERMINAL_TASK_STATUSES for item in records):
                     log_event(
@@ -354,7 +359,8 @@ class MultiAgentOrchestrator:
                     raise RecoverableToolError(
                         f"Timed out waiting for subagents: {', '.join(pending)}."
                     )
-                self._condition.wait(timeout=remaining)
+                self._condition.wait(timeout=min(remaining, 0.05, control.remaining())
+                                     if control is not None else remaining)
 
     def cancel_subagent(self, task_id: str) -> Dict[str, object]:
         root_run_id = self._active_root_id()
@@ -508,9 +514,9 @@ class MultiAgentOrchestrator:
             if record.contract is not None and record.contract.timeout_seconds is not None:
                 timeout = min(timeout, record.contract.timeout_seconds)
             deadline = time.monotonic() + timeout
-            if record.parent_deadline is not None:
-                deadline = min(deadline, record.parent_deadline)
-            record.control = ExecutionControl(deadline, record.cancel_event)
+            if record.parent_control is not None and record.parent_control.deadline is not None:
+                deadline = min(deadline, record.parent_control.deadline)
+            record.control = ExecutionControl(deadline, record.cancel_event, parent=record.parent_control)
             self._condition.notify_all()
 
         with bind_log_context(
@@ -647,6 +653,7 @@ class MultiAgentOrchestrator:
             record.execution_finished = True
             record.future = None
             record.control = None
+            record.parent_control = None
             if self._has_pending_cleanup(record):
                 record.execution_state = ExecutionState.STOPPING
                 record.cancel_requested_at = record.cancel_requested_at or time.time()

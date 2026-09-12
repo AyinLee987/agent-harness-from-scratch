@@ -157,6 +157,7 @@ from agent.trigger.events import (
 )
 from agent.trigger.react_loop import SUSPENDED_STOP_REASON
 from app.config import load_agent_config, retry_policy
+from app.request_lifetime import RequestCancellationMiddleware
 from app.streaming import OwnedStreamingResponse, StreamLifetime
 from app.worker_cleanup import close_worker_runtime
 
@@ -1075,10 +1076,20 @@ def _build_leader_runtime(
             RAG_PIPELINE, citation_counter=leader_citation_counter,
         ))
     context_providers.extend(extra_context_providers or [])
+    leader_execution = BoundedToolExecution(
+        CONFIG.leader.tool_timeout_seconds,
+        process_safe_tools=[
+            name for name in leader_registry.names()
+            if any(leader_registry.get(name) is item for item in _WORKER_PROCESS_SAFE_TOOLS)
+        ],
+        # Shared adapters own state and must observe ExecutionControl themselves.
+        # Injected third-party tools retain their existing in-process semantics.
+        strict=False,
+    )
     leader = ReActAgent(
         llm=_build_llm(),
         tools=leader_registry,
-        tool_execution=SkillToolExecution() if skill_provider is not None else None,
+        tool_execution=SkillToolExecution(leader_execution) if skill_provider is not None else leader_execution,
         system_prompt=LEADER_SYSTEM_PROMPT,
         output_guard=OUTPUT_GUARD,
         max_steps=leader_max_steps,
@@ -1424,6 +1435,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(RequestCancellationMiddleware)
 app.add_middleware(RequestLoggingMiddleware)
 install_auth(app, CONFIG.auth)
 install_sandbox(app, lambda: SANDBOX_MANAGER)
@@ -1872,12 +1884,12 @@ async def run(req: RunRequest):
             try:
                 result = orchestrator.run_leader(leader, plan.task)
             finally:
-                close_worker_runtime(orchestrator)
+                close_worker_runtime(orchestrator, execution_policy=getattr(leader, "tool_execution", None))
             result, subagents = _worker_result_snapshot(orchestrator, result)
             return result, subagents, routing
 
     try:
-        result, subagents, routing = await asyncio.to_thread(execute)
+        result, subagents, routing = await run_in_thread(execute)
     except GatewayError as exc:
         raise _gateway_http_error(exc) from exc
 
@@ -1885,7 +1897,7 @@ async def run(req: RunRequest):
         # Nothing is recorded on the conversation yet: the run has not
         # produced an answer, and persisting a half-finished one would
         # show up as the assistant's reply on the next reload.
-        run_id = await asyncio.to_thread(
+        run_id = await run_in_thread(
             _save_checkpoint, req.task, result, req.conversation_id
         )
         return RunResponse.from_result(
@@ -1894,7 +1906,7 @@ async def run(req: RunRequest):
         )
 
     if session_provider is not None:
-        await asyncio.to_thread(session_provider.record_turn, req.task, result.answer)
+        await run_in_thread(session_provider.record_turn, req.task, result.answer)
     return RunResponse.from_result(
         result, conversation_id=req.conversation_id, subagents=subagents, routing=routing,
     )
@@ -2011,7 +2023,7 @@ async def resume_run(run_id: str):
                         leader, stored.task, resume_from=stored.checkpoint
                     )
                 finally:
-                    close_worker_runtime(orchestrator)
+                    close_worker_runtime(orchestrator, execution_policy=getattr(leader, "tool_execution", None))
                 result, subagents = _worker_result_snapshot(orchestrator, result)
 
             if result.stop_reason == "context_integrity" and getattr(result, "preparation_failed", False):
@@ -2062,9 +2074,8 @@ async def resume_run(run_id: str):
             raise
 
     try:
-        # Cancellation stops waiting, not the synchronous executor. Claiming,
-        # execution and finalization therefore belong to this same thread.
-        return await asyncio.to_thread(execute)
+        # Keep checkpoint finalization and admission owned until execution stops.
+        return await run_in_thread(execute)
     except GatewayError as exc:
         raise _gateway_http_error(exc) from exc
 
@@ -2162,7 +2173,7 @@ async def stream(
             attach_rag=plan.needs_retrieval,
             skill_names=plan.skill_names,
         )
-        lifetime.add_cleanup(lambda: close_worker_runtime(orchestrator))
+        lifetime.add_cleanup(lambda: close_worker_runtime(orchestrator, execution_policy=getattr(agent, "tool_execution", None)))
         leader_registry = agent.tools
     except GatewayError as exc:
         await lifetime.aclose()

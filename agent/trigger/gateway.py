@@ -27,6 +27,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterator, Optional
 
+from ..execution_control import get_execution_control
+
 
 # ---------------------------------------------------------------------------
 # Data structures
@@ -297,15 +299,35 @@ class AgentGateway:
         """
 
         trace_id = trace_id or self._trace_id_factory()
+        control = get_execution_control()
+        if control is not None:
+            control.check()
 
         if not self._rate_limiter.acquire():
             raise RateLimitExceeded(retry_after=self._rate_limiter.window_seconds)
 
         queued = self._queue.enqueue(trace_id)
         try:
-            if not self._concurrency_guard.acquire(
-                blocking=True, timeout=self._queue.queue_timeout
-            ):
+            if control is None:
+                acquired = self._concurrency_guard.acquire(
+                    blocking=True, timeout=self._queue.queue_timeout
+                )
+            else:
+                until = time.monotonic() + self._queue.queue_timeout
+                while True:
+                    control.check()
+                    acquired = self._concurrency_guard.acquire(blocking=False)
+                    if acquired:
+                        break
+                    remaining = until - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    acquired = self._concurrency_guard.acquire(
+                        blocking=True, timeout=min(0.05, remaining, control.remaining()),
+                    )
+                    if acquired:
+                        break
+            if not acquired:
                 raise QueueTimeout(f"Request {trace_id} timed out in queue")
         finally:
             # Paired with enqueue() on every exit path, including the
@@ -314,6 +336,8 @@ class AgentGateway:
             self._queue.release(queued)
 
         try:
+            if control is not None:
+                control.check()
             yield Admission(
                 trace_id=trace_id,
                 queued_ms=(time.monotonic() - queued.enqueued_at) * 1000,

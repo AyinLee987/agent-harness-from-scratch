@@ -52,8 +52,7 @@ class SandboxManager:
         parent = control or get_execution_control()
         deadline = time.monotonic() + self.execution_seconds
         if parent:
-            deadline = min(deadline, parent.deadline)
-            parent.check()
+            deadline = min(deadline, time.monotonic() + parent.remaining())
         done = threading.Event()
         stopped = threading.Event()
         outcome: Dict[str, Any] = {}

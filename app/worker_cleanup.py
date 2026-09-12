@@ -24,6 +24,12 @@ class WorkerRuntime(Protocol):
     def retry_cleanup(self, timeout_seconds: float = 0.05) -> List[str]: ...
 
 
+class ToolCleanup(Protocol):
+    def has_pending_cleanup(self) -> bool: ...
+
+    def cleanup_pending(self, reap_timeout_seconds: float = 0.1) -> bool: ...
+
+
 class WorkerCleanupSupervisor:
     """Retain runtimes, not just occupied semaphore counts, until they stop."""
 
@@ -116,15 +122,29 @@ _CLEANUP_SUPERVISOR = WorkerCleanupSupervisor()
 
 def close_worker_runtime(
     runtime: WorkerRuntime, *, supervisor: Optional[WorkerCleanupSupervisor] = None,
+    execution_policy: Optional[ToolCleanup] = None,
 ) -> List[str]:
     """Close now, retaining the runtime when a request cannot wait any longer."""
 
     owner = supervisor if supervisor is not None else _CLEANUP_SUPERVISOR
     try:
-        remaining = runtime.close() or []
-    except Exception:
-        owner.defer(runtime)
-        raise
-    if remaining:
-        owner.defer(runtime)
-    return remaining
+        try:
+            remaining = runtime.close() or []
+        except Exception:
+            owner.defer(runtime)
+            raise
+        if remaining:
+            owner.defer(runtime)
+        return remaining
+    finally:
+        pending = getattr(execution_policy, "has_pending_cleanup", None)
+        # Unlike Workers, Leader tools have no separate capacity semaphore.
+        # Keep this request's admission until the OS confirms their termination.
+        # A persistent OS cleanup failure therefore keeps the slot occupied.
+        while callable(pending) and pending():
+            try:
+                execution_policy.cleanup_pending(0.05)
+            except Exception:
+                pass
+            if pending():
+                time.sleep(0.05)

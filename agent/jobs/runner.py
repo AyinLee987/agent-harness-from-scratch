@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional, Sequence
 import cloudpickle
 
 from ..errors import ControlSignal, RecoverableToolError
+from ..execution_control import get_execution_control
 from ..observability import get_logger, log_event
 from ..tools import BaseTool
 from .models import Job, JobStatus
@@ -246,7 +247,10 @@ class JobRunner:
             raise ValueError("timeout_seconds must be positive.")
         deadline = time.monotonic() + timeout_seconds
         ids = [str(item) for item in job_ids]
+        control = get_execution_control()
         while True:
+            if control is not None:
+                control.check()
             jobs = [self.store.get(item) for item in ids]
             found = [job for job in jobs if job is not None]
             if all(job.terminal for job in found) and len(found) == len(ids):
@@ -255,7 +259,8 @@ class JobRunner:
             if remaining <= 0:
                 return found
             with self._condition:
-                self._condition.wait(timeout=min(remaining, 0.1))
+                self._condition.wait(timeout=min(remaining, 0.05, control.remaining())
+                                     if control is not None else min(remaining, 0.1))
 
     def cancel(self, job_id: str) -> Optional[Job]:
         """Cancel queued work, or stop and reap an owned isolated invocation.

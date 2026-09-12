@@ -17,6 +17,76 @@ from agent import (
     ToolRegistry,
 )
 from agent.trigger.gateway import RequestQueue
+from agent.execution_control import ExecutionCancelled, ExecutionControl, use_execution_control
+
+
+def test_pre_cancelled_admission_does_not_consume_rate_or_capacity():
+    gateway = AgentGateway(rate_limit=1, max_concurrency=1)
+    control = ExecutionControl(None, threading.Event())
+    control.cancel_event.set()
+    with use_execution_control(control), pytest.raises(ExecutionCancelled):
+        with gateway.admit():
+            raise AssertionError("A cancelled request was admitted.")
+    assert gateway.rate_limiter.current_rate == 0
+    assert gateway.concurrency_guard.available == 1
+    assert gateway.queue.size == 0
+
+
+def test_cancellation_removes_waiting_request_without_releasing_another_slot(monkeypatch):
+    gateway = AgentGateway(max_concurrency=1, queue_timeout=30)
+    control = ExecutionControl(None, threading.Event())
+    queued = threading.Event()
+    stopped = threading.Event()
+    original = gateway.queue.enqueue
+
+    def enqueue(trace_id):
+        item = original(trace_id)
+        queued.set()
+        return item
+
+    def wait_for_admission():
+        with use_execution_control(control):
+            try:
+                with gateway.admit():
+                    raise AssertionError("The disconnected request was admitted.")
+            except ExecutionCancelled:
+                stopped.set()
+
+    with gateway.admit():
+        monkeypatch.setattr(gateway.queue, "enqueue", enqueue)
+        worker = threading.Thread(target=wait_for_admission)
+        worker.start()
+        try:
+            assert queued.wait(2)
+            control.cancel_event.set()
+            assert stopped.wait(1)
+            worker.join(timeout=1)
+            assert not worker.is_alive()
+            assert gateway.queue.size == 0
+            assert gateway.concurrency_guard.available == 0
+        finally:
+            control.cancel_event.set()
+            worker.join(timeout=2)
+    assert gateway.concurrency_guard.available == 1
+
+
+def test_cancellation_racing_with_acquisition_releases_the_acquired_slot(monkeypatch):
+    gateway = AgentGateway(max_concurrency=1)
+    control = ExecutionControl(None, threading.Event())
+    original = gateway.concurrency_guard.acquire
+
+    def acquire(*args, **kwargs):
+        accepted = original(*args, **kwargs)
+        if accepted:
+            control.cancel_event.set()
+        return accepted
+
+    monkeypatch.setattr(gateway.concurrency_guard, "acquire", acquire)
+    with use_execution_control(control), pytest.raises(ExecutionCancelled):
+        with gateway.admit():
+            raise AssertionError("Cancelled admission reached its body.")
+    assert gateway.concurrency_guard.available == 1
+    assert gateway.queue.size == 0
 
 
 # -- RequestQueue bookkeeping ----------------------------------------------

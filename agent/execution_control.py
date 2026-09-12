@@ -28,22 +28,29 @@ class ExecutionCancelled(ControlSignal):
 
 @dataclass(frozen=True)
 class ExecutionControl:
-    deadline: float
+    deadline: Optional[float]
     cancel_event: threading.Event
+    parent: Optional[ExecutionControl] = None
 
     def __post_init__(self) -> None:
-        if not math.isfinite(self.deadline):
+        if self.deadline is not None and not math.isfinite(self.deadline):
             raise ValueError("Execution deadline must be finite.")
 
     def check(self) -> None:
-        if time.monotonic() >= self.deadline:
+        if self.parent is not None:
+            self.parent.check()
+        if self.deadline is not None and time.monotonic() >= self.deadline:
             raise DeadlineExceeded("Worker execution deadline exceeded.")
         if self.cancel_event.is_set():
             raise ExecutionCancelled("Worker execution was cancelled.")
 
     def remaining(self) -> float:
         self.check()
-        remaining = self.deadline - time.monotonic()
+        # A request may carry cancellation without imposing a new time limit.
+        # Local adapters still clamp this to their own finite I/O timeout.
+        remaining = self.deadline - time.monotonic() if self.deadline is not None else math.inf
+        if self.parent is not None:
+            remaining = min(remaining, self.parent.remaining())
         if remaining <= 0:
             raise DeadlineExceeded("Worker execution deadline exceeded.")
         return remaining
@@ -52,6 +59,21 @@ class ExecutionControl:
         if not math.isfinite(local_limit) or local_limit <= 0:
             raise ValueError("Local timeout must be finite and positive.")
         return min(local_limit, self.remaining())
+
+    def wait(self, seconds: float) -> None:
+        """Wait through a backoff while observing cancellation from any owner."""
+        if not math.isfinite(seconds) or seconds < 0:
+            raise ValueError("Wait duration must be finite and non-negative.")
+        until = time.monotonic() + seconds
+        while True:
+            self.check()
+            remaining = until - time.monotonic()
+            if remaining <= 0:
+                return
+            interval = min(remaining, self.remaining())
+            if self.parent is not None:
+                interval = min(0.05, interval)
+            self.cancel_event.wait(interval)
 
 
 _execution_control: ContextVar[Optional[ExecutionControl]] = ContextVar(

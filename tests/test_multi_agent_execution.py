@@ -16,7 +16,7 @@ from agent import (
     MultiAgentOrchestrator, ReActAgent, RecoverableToolError, RunBudget,
     ToolCall, ToolRegistry, Usage, tool,
 )
-from agent.execution_control import ExecutionControl, get_execution_control
+from agent.execution_control import ExecutionCancelled, ExecutionControl, get_execution_control, use_execution_control
 from agent.jobs.process import IsolatedToolExecution
 from agent.multi_agent.models import ExecutionState, TaskStatus
 from agent.retry import TransientLLMError
@@ -49,6 +49,79 @@ def _registry(llm: MockLLM) -> AgentRegistry:
     registry.register(AgentSpec("worker", "Run a unit of work."),
                       lambda: ReActAgent(llm=llm, tools=ToolRegistry()))
     return registry
+
+
+def test_worker_parent_cancellation_propagates_without_child_cancelling_siblings():
+    class ControlledLLM(_FastLLM):
+        def __init__(self):
+            super().__init__()
+            self.entered = threading.Event()
+            self.release = threading.Event()
+            self.control = None
+
+        def chat(self, messages, tools=None):
+            self.control = get_execution_control()
+            self.entered.set()
+            while not self.release.wait(0.01):
+                self.control.check()
+            return super().chat(messages, tools)
+
+    parent = ExecutionControl(None, threading.Event())
+    first, second = ControlledLLM(), ControlledLLM()
+    registry = AgentRegistry()
+    registry.register(AgentSpec("first", "First child."),
+                      lambda: ReActAgent(llm=first, tools=ToolRegistry()))
+    registry.register(AgentSpec("second", "Second child."),
+                      lambda: ReActAgent(llm=second, tools=ToolRegistry()))
+    orchestrator = MultiAgentOrchestrator(registry, RunBudget(subagent_timeout_seconds=10))
+    try:
+        with use_execution_control(parent), orchestrator.leader_scope() as root:
+            first_id = orchestrator.spawn_subagent("first", "wait first")["task_id"]
+            second_id = orchestrator.spawn_subagent("second", "wait second")["task_id"]
+            assert first.entered.wait(2) and second.entered.wait(2)
+            assert first.control.parent is parent and second.control.parent is parent
+            assert first.control.deadline is not None and second.control.deadline is not None
+            orchestrator.cancel_subagent(first_id)
+            assert not parent.cancel_event.is_set()
+            second.control.check()
+            assert orchestrator.get_subagent_status(second_id)["status"] == "running"
+            parent.cancel_event.set()
+            with pytest.raises(ExecutionCancelled):
+                orchestrator.wait_subagents([second_id], 30)
+            assert orchestrator.wait_for_stopped(root, 2) == []
+            assert orchestrator.get_subagent_status(first_id)["status"] == "cancelled"
+            assert orchestrator.get_subagent_status(second_id)["status"] == "cancelled"
+    finally:
+        first.release.set()
+        second.release.set()
+        orchestrator.close()
+
+
+def test_parent_cancelled_queued_worker_never_prepares_an_agent():
+    parent = ExecutionControl(None, threading.Event())
+    held = _HeldLLM()
+    prepared = []
+
+    def factory():
+        prepared.append("prepared")
+        return ReActAgent(llm=held, tools=ToolRegistry())
+
+    registry = AgentRegistry()
+    registry.register(AgentSpec("worker", "Queued work."), factory)
+    orchestrator = MultiAgentOrchestrator(registry, RunBudget(max_parallel_tasks=1))
+    try:
+        with use_execution_control(parent), orchestrator.leader_scope() as root:
+            orchestrator.spawn_subagent("worker", "first")
+            assert held.entered.wait(2)
+            queued = orchestrator.spawn_subagent("worker", "second")["task_id"]
+            parent.cancel_event.set()
+            held.release.set()
+            assert orchestrator.wait_for_stopped(root, 2) == []
+            assert prepared == ["prepared"]
+            assert orchestrator.get_subagent_status(queued)["status"] == "cancelled"
+    finally:
+        held.release.set()
+        orchestrator.close()
 
 
 def test_cancelled_worker_keeps_capacity_until_it_exits_and_charges_late_usage() -> None:

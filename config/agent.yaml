@@ -45,6 +45,9 @@ leader:
   # Hard cap on cumulative LLM tokens for one Leader run (guardrail against
   # a runaway loop, not a cost/quota control).
   max_tokens: 100000
+  # Hard ceiling for process-safe local tools, including process startup.
+  # HTTP disconnects request cancellation immediately, without waiting for this limit.
+  tool_timeout_seconds: 120.0
 
 worker:
   # Same idea as leader.max_steps, but for a Worker a Leader spawns via

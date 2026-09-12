@@ -138,9 +138,11 @@ def test_cancelled_admission_releases_a_late_acquisition():
         task = asyncio.create_task(lifetime.acquire(delayed_admission))
         assert await asyncio.to_thread(started.wait, 2)
         task.cancel()
+        await asyncio.sleep(0.02)
+        assert not task.done()
+        allowed.set()
         with pytest.raises(asyncio.CancelledError):
             await task
-        allowed.set()
         assert await asyncio.to_thread(released.wait, 2)
 
     try:

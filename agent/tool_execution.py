@@ -17,7 +17,7 @@ from typing import Any, Callable, Dict, Optional, Protocol, Sequence
 import cloudpickle
 
 from .errors import ControlSignal, FatalToolError
-from .execution_control import get_execution_control, use_execution_control
+from .execution_control import DeadlineExceeded, ExecutionCancelled, get_execution_control, use_execution_control
 from .jobs.process import IsolatedToolExecution
 from .jobs.runner import JobCancelled
 from .observability import get_logger, log_event
@@ -189,6 +189,9 @@ class ProcessToolExecution:
     ) -> str:
         started = time.monotonic()
         deadline = started + self.timeout_seconds
+        control = ctx.state.get("__execution_control__") or get_execution_control()
+        if control is not None:
+            deadline = min(deadline, started + control.remaining())
         run_deadline = ctx.state.get(TOOL_DEADLINE_KEY)
         if run_deadline is not None:
             if isinstance(run_deadline, bool) or not isinstance(run_deadline, (int, float)) or not math.isfinite(run_deadline):
@@ -197,6 +200,11 @@ class ProcessToolExecution:
         cancellation = ctx.state.get(TOOL_CANCELLATION_EVENT_KEY)
 
         def cancelled() -> bool:
+            if control is not None:
+                try:
+                    control.check()
+                except ExecutionCancelled:
+                    return True
             return cancellation is not None and cancellation.is_set()
 
         if cancelled():
@@ -291,6 +299,10 @@ class ProcessToolExecution:
                     raise error
                 else:
                     raise FatalToolError(f"Tool '{name}' process failed: {value}")
+        except DeadlineExceeded:
+            outcome = "timed_out"
+            ctx.state["__tool_timed_out__"] = True
+            raise
         finally:
             if invocation is not None:
                 try:

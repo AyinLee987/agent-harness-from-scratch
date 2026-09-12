@@ -241,10 +241,9 @@ def call_with_retry(
             if control is None:
                 sleep(wait)
             else:
-                # Event.wait wakes immediately on cancellation. Never reset the
-                # Worker deadline when entering a new attempt or backoff.
-                control.cancel_event.wait(min(wait, control.remaining()))
-                control.check()
+                # Preserve the Worker's deadline and observe parent cancellation
+                # even when the child's own cancellation event is still clear.
+                control.wait(wait)
 
         attempt_timeout = policy.timeout_seconds
         remaining = _remaining(policy, started)

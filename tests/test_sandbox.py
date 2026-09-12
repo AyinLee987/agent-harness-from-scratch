@@ -136,7 +136,7 @@ def test_deadline_or_parent_cancellation_kills_remote_before_releasing_capacity(
 
     provider = BlockUntilKilled()
     manager = _manager(provider, max_active=1, execution_seconds=1 if cancel else 0.08)
-    control = ExecutionControl(time.monotonic() + 2, threading.Event())
+    control = ExecutionControl(None if cancel else time.monotonic() + 2, threading.Event())
     try:
         with ThreadPoolExecutor(max_workers=1) as executor:
             future = executor.submit(manager.execute, "alice", "python", {"code": "loop"}, control)

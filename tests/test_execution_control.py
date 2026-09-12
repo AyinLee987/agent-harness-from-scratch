@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
+import math
 
 import pytest
 
@@ -15,6 +16,49 @@ from agent.execution_control import (
 from agent.llm import LLMResponse, Usage
 from agent.retry import RetryPolicy, call_with_retry
 from agent.token_budget import TokenBudget, budget_scope, budgeted_chat
+
+
+def test_cancellation_only_control_keeps_local_timeouts_and_child_isolation():
+    parent = ExecutionControl(None, threading.Event())
+    first = ExecutionControl(time.monotonic() + 20, threading.Event(), parent=parent)
+    second = ExecutionControl(time.monotonic() + 20, threading.Event(), parent=parent)
+    assert math.isinf(parent.remaining())
+    assert parent.timeout(3) == 3
+    first.cancel_event.set()
+    with pytest.raises(ExecutionCancelled):
+        first.check()
+    second.check()
+    assert not parent.cancel_event.is_set()
+    parent.cancel_event.set()
+    with pytest.raises(ExecutionCancelled):
+        second.check()
+    assert not second.cancel_event.is_set()
+
+
+def test_child_remaining_observes_ancestor_deadline_without_copying_it(monkeypatch):
+    monkeypatch.setattr(time, "monotonic", lambda: 100.0)
+    ancestor = ExecutionControl(102.0, threading.Event())
+    parent = ExecutionControl(None, threading.Event(), parent=ancestor)
+    child = ExecutionControl(120.0, threading.Event(), parent=parent)
+    assert child.remaining() == 2.0
+    assert child.timeout(10.0) == 2.0
+
+
+def test_child_backoff_observes_parent_event_without_cancelling_its_own_event():
+    parent = ExecutionControl(None, threading.Event())
+    waits = []
+
+    class CancelParentOnWait(threading.Event):
+        def wait(self, timeout=None):
+            waits.append(timeout)
+            parent.cancel_event.set()
+            return False
+
+    child = ExecutionControl(time.monotonic() + 30, CancelParentOnWait(), parent=parent)
+    with pytest.raises(ExecutionCancelled):
+        child.wait(20)
+    assert waits == [0.05]
+    assert not child.cancel_event.is_set()
 
 
 def test_scope_restores_reference_and_expired_control_does_not_dispatch(monkeypatch):

@@ -37,6 +37,12 @@ T = TypeVar("T")
 class LeaderConfig:
     max_steps: int = 100
     max_tokens: int = 100_000
+    tool_timeout_seconds: float = 120.0
+
+    def __post_init__(self) -> None:
+        value = self.tool_timeout_seconds
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+            raise ValueError("leader.tool_timeout_seconds must be a positive finite number.")
 
 
 @dataclass(frozen=True)
