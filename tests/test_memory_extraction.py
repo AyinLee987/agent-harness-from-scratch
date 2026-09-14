@@ -97,7 +97,8 @@ def test_optional_inference_is_labeled_and_never_takes_assistant_verification():
     assert result[0].evidence_kind == MemoryEvidenceKind.INFERRED
     assert result[0].source_type == "model_inference"
     assert not result[0].explicit_user_request
-    assert result[0].confidence < 1
+    assert result[0].verification_status == MemoryEvidenceKind.INFERRED.value
+    assert DefaultMemoryPolicy().decide(result[0]) == MemoryDecision.SKIP
 
 
 def test_explicit_only_does_not_expand_the_user_requested_evidence_span():

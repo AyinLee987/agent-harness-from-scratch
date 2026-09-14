@@ -480,6 +480,104 @@ The API does not automatically wake the original request when a Job finishes; th
 
 ## 8. Output, Conversations, Long-Term Memory, Traces, and Disconnects
 
+### Memory evidence and consolidation
+
+Memory diagrams below were checked against the implementation on 2026-09-14.
+Session history and per-run short-term context are separate from this optional
+long-term pipeline. Its default extractor only accepts explicit remember
+requests from the current user task; assistant answers are not user evidence.
+
+The consolidated memory pipeline retrieves a semantic fact-key dictionary
+before extraction, reuses equivalent attribute definitions, and commits new
+learned definitions atomically with approved memories. New keys follow the
+two-level `domain.attribute` convention; six generic starter definitions help
+distinguish attributes such as birthplace, current residence, and office city.
+Existing scoped keys remain usable without automatic renaming. Its read-only
+`memory_dictionary_search` tool filters cosine similarity below 0.8 and returns
+at most 20 matches. Authoritative definitions live in `MEMORY_DB_PATH`;
+`MEMORY_DICTIONARY_DB_PATH` (default `data/memory_dictionary.sqlite`) is their
+derived vector cache. Both are isolated by user and namespace.
+See [the semantic dictionary flow](memory-consolidation.md#semantic-fact-key-dictionary)
+for extraction, publication, and recovery behavior.
+
+Memory writes separate extracted evidence from the current facts available for
+retrieval. Fact keys and cosine similarity find possible matches; evidence,
+scope, and time determine whether to add, reinforce, update, or request review.
+The diagram below adapts Codex's evidence-based consolidation approach to this
+project's structured storage. See [Memory consolidation](memory-consolidation.md)
+for the source prompt, decision rules, and API details.
+
+```mermaid
+flowchart TD
+    A["Eligible user task<br/>from a successful run"] --> SD["SemanticDictionary lookup<br/>Cosine at least 0.8, top 20"]
+    SD --> B["LLMMemoryExtractor proposes<br/>atomic verbatim candidates"]
+    B --> DR["Recheck each attribute description<br/>Reuse equivalent key or propose new"]
+    DR --> C{DefaultMemoryPolicy}
+    C -->|Skip| X[No persistence]
+    C -->|Permission required| P[Process-local permission request]
+    P -->|User permits storage| D["Journal ALL approved candidates<br/>as EXTRACTED before consolidation"]
+    C -->|Approved| D
+    D --> E["Same user, scope and kind<br/>Exact content, key and vector matches"]
+    E --> F["Rules, then semantic comparison if needed<br/>MemoryManager validates the decision"]
+    F --> G["Persist decision and expected versions<br/>PENDING proposal"]
+    G -->|DUPLICATE| H[Plan supporting-evidence merge]
+    G -->|ADD| I[Plan a new ACTIVE record]
+    G -->|UPDATE| J["Plan new ACTIVE version<br/>Old version becomes SUPERSEDED"]
+    G -->|CONFLICT| K["Keep current facts<br/>Durable pending review"]
+    G -->|IGNORE| R["Reject proposal<br/>Preserve current records"]
+    K -->|Replace selected complete records| L["Review exact record versions<br/>and replacement targets"]
+    K -->|Keep existing| R
+    H --> T["ONE transaction<br/>Validate versions and key meaning<br/>Commit records, definitions and APPLIED"]
+    I --> T
+    J --> T
+    L --> T
+    T -->|Committed| N["Authoritative current records<br/>and fact definitions in memory.sqlite"]
+    T -->|Stale versions or incompatible definition| K
+    N --> V["Publish or repair derived vectors<br/>Memory index and dictionary cache"]
+```
+
+The extractor is the proposer, not the writer. Dictionary/extraction failures
+fall back to explicit-request text without learning a new definition. Storage
+permission does not authorize replacing an old fact. Conflicts and unapproved
+candidates do not publish learned definitions; cache failures do not undo an
+authoritative commit. Approved evidence is journaled before consolidation, not
+as one batch-wide transaction. `EPHEMERAL` approval additionally supplies a TTL.
+
+The dictionary's 0.8/top-20 rule is separate from related-memory candidate
+retrieval (exact/key matches plus vector matches at least 0.65, default limit
+12). Neither similarity score alone authorizes replacement. `confidence` and
+`importance` have been removed; policy and consolidation use evidence, scope,
+time, and pin protection instead of fixed numeric scores.
+
+### Long-term recall and prompt boundaries
+
+```mermaid
+flowchart TD
+    A[Answering model] -->|memory_search query| Q["Embed query<br/>Bound user and namespace"]
+    Q --> V["Derived memory vector index<br/>Default top 5"]
+    V --> C["Recheck authoritative ACTIVE status<br/>and retention eligibility"]
+    R[Memory repository] --> C
+    C --> O["Compact tool result<br/>ID, up to 350 content characters<br/>Context and conflict warnings"]
+    O --> A
+    A -->|memory_details record_id| D["Check user and availability<br/>Full content, evidence quotes<br/>and unresolved conflicts"]
+    R --> D
+    D --> A
+    R --> U["GET /api/memory<br/>Records and derived summary"]
+    U --> UI["Playground overview<br/>No automatic prompt injection"]
+```
+
+Only formatted tool results enter the answering model's context, not the entire
+stored record. Both memory tools omit `fact_key` and `fact_value`; consolidation
+still uses them together with `content`. `memory_dictionary_search` separately
+returns attribute definitions, not personal facts. The long-term UI summary is
+not the session-history summary and is not automatically injected into prompts.
+That UI summary sorts pinned records first, then by newest observation time.
+Historical/uncertain content keeps its temporal labels; an ACTIVE status does
+not prove that a fact is current or verified. Memory content is evidence, not
+instructions. See [memory details](memory-consolidation.md) for boundaries.
+
+### Completion and delivery lifecycle
+
 ```mermaid
 sequenceDiagram
     autonumber
@@ -503,18 +601,31 @@ sequenceDiagram
         end
     end
     L->>L: Assemble AgentResult
-    opt Not suspended and long-term memory enabled
+    opt Memory enabled and not suspended, cancelled or timed out
         L->>M: on_run_completed(result)
         alt Run unsuccessful
             M->>M: Skip memory writes
         else Run successful
-            M->>M: Extract candidates and apply policy
-            alt SKIP
-                M->>M: Discard candidate
-            else REQUIRE_CONFIRMATION
-                M->>S: Save pending-confirmation record
-            else EPHEMERAL / PERSIST
-                M->>S: Save expiring / Persistent memory
+            M->>M: Dictionary lookup, atomic extraction and per-attribute key alignment
+            loop Stage each candidate before any consolidation
+                M->>M: Apply storage policy, no confidence or importance score
+                alt SKIP
+                    M->>M: Discard candidate
+                else REQUIRE_CONFIRMATION
+                    M->>M: Queue process-local storage permission request
+                else EPHEMERAL / PERSIST
+                    M->>S: Journal approved EXTRACTED evidence, including TTL if needed
+                end
+            end
+            loop Each staged candidate
+                M->>M: Consolidate same-scope facts and validate decision
+                M->>S: Persist PENDING decision and expected versions
+                alt Supported decision
+                    M->>S: Atomically commit records, learned definitions and proposal outcome
+                    M->>M: Publish derived vectors, defer cache repair on failure
+                else Uncertain conflict
+                    M->>S: Retain PENDING proposal for review, current facts unchanged
+                end
             end
         end
         alt Memory processing succeeds

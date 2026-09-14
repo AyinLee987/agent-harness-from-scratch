@@ -13,6 +13,7 @@ is what's under test.
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import timedelta
 
 from app import server
@@ -26,6 +27,7 @@ from agent import (
     Usage,
 )
 from agent.memory import LLMEmbeddingProvider
+from agent.memory.dictionary import SemanticDictionary
 from agent.memory.models import MemoryCandidate, MemoryKind, utc_now
 
 
@@ -45,6 +47,7 @@ def test_memory_search_tool_is_absent_when_memory_is_disabled():
     orchestrator, leader = server._build_leader_runtime()
     try:
         assert "memory_search" not in leader.tools.names()
+        assert "memory_dictionary_search" not in leader.tools.names()
         assert leader.memory_manager is None
     finally:
         orchestrator.close()
@@ -57,6 +60,7 @@ def test_memory_search_tool_and_hook_are_wired_when_manager_is_set():
         try:
             assert "memory_search" in leader.tools.names()
             assert "memory_details" in leader.tools.names()
+            assert "memory_dictionary_search" not in leader.tools.names()
             assert leader.memory_manager is server.MEMORY_MANAGER
             assert leader.memory_namespace == server.MEMORY_NAMESPACE
             assert leader.memory_subject_id == server.MEMORY_SUBJECT_ID
@@ -64,6 +68,42 @@ def test_memory_search_tool_and_hook_are_wired_when_manager_is_set():
             orchestrator.close()
     finally:
         server.MEMORY_MANAGER = None
+
+
+def test_dictionary_tool_is_scoped_and_available_to_leader_and_generalist(monkeypatch):
+    embeddings = LLMEmbeddingProvider(MockLLM(), model_id="test:hash")
+    dictionary = SemanticDictionary(embeddings)
+    description = "The user's current city of residence."
+    for namespace, subject_id, fact_key in (
+        (server.MEMORY_NAMESPACE, "account-a", "home.city"),
+        (server.MEMORY_NAMESPACE, "account-b", "private.city"),
+        ("other-namespace", "account-a", "other.city"),
+    ):
+        dictionary.register(
+            fact_key=fact_key, description=description, namespace=namespace,
+            subject_id=subject_id, kind=MemoryKind.USER_FACT,
+        )
+    manager = MemoryManager(embeddings, semantic_dictionary=dictionary)
+    monkeypatch.setattr(server, "MEMORY_MANAGER", manager)
+    monkeypatch.setattr(server, "memory_subject", lambda _: "account-a")
+    monkeypatch.setattr(server, "JOB_RUNNER", None)
+    runtime, leader = server._build_leader_runtime(attach_rag=False)
+    try:
+        # The Worker factory must retain the account that created this runtime.
+        monkeypatch.setattr(server, "memory_subject", lambda _: "account-b")
+        worker = runtime.registry.create("generalist")
+        spec = runtime.registry.get("generalist")
+        assert "memory_dictionary_search" in spec.tool_names
+        assert "memory_dictionary_search" in spec.capability_tools["memory_recall"]
+        control_tools = {item.name for item in runtime.leader_tools()}
+        assert set(worker.tools.names()) == set(leader.tools.names()) - control_tools
+        worker.tool_execution.validate_registry(worker.tools)
+        for agent in (leader, worker):
+            result = json.loads(agent.tools.get("memory_dictionary_search").run(query=description))
+            assert [entry["fact_key"] for entry in result["entries"]] == ["home.city"]
+    finally:
+        runtime.close()
+        dictionary.close()
 
 
 def test_legacy_explicit_requests_persist_and_conflicting_facts_coexist(monkeypatch):

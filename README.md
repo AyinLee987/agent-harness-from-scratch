@@ -650,6 +650,24 @@ The API does not automatically wake the original request when a Job finishes; th
 
 ### Memory evidence and consolidation
 
+Memory diagrams below were checked against the implementation on 2026-09-14.
+Session history and per-run short-term context are separate from this optional
+long-term pipeline. Its default extractor only accepts explicit remember
+requests from the current user task; assistant answers are not user evidence.
+
+The consolidated memory pipeline retrieves a semantic fact-key dictionary
+before extraction, reuses equivalent attribute definitions, and commits new
+learned definitions atomically with approved memories. New keys follow the
+two-level `domain.attribute` convention; six generic starter definitions help
+distinguish attributes such as birthplace, current residence, and office city.
+Existing scoped keys remain usable without automatic renaming. Its read-only
+`memory_dictionary_search` tool filters cosine similarity below 0.8 and returns
+at most 20 matches. Authoritative definitions live in `MEMORY_DB_PATH`;
+`MEMORY_DICTIONARY_DB_PATH` (default `data/memory_dictionary.sqlite`) is their
+derived vector cache. Both are isolated by user and namespace.
+See [the semantic dictionary flow](docs/memory-consolidation.md#semantic-fact-key-dictionary)
+for extraction, publication, and recovery behavior.
+
 Memory writes separate extracted evidence from the current facts available for
 retrieval. Fact keys and cosine similarity find possible matches; evidence,
 scope, and time determine whether to add, reinforce, update, or request review.
@@ -659,30 +677,72 @@ for the source prompt, decision rules, and API details.
 
 ```mermaid
 flowchart TD
-    A[Completed user task] --> B[Phase 1: bounded atomic extraction]
-    B --> C{Storage policy}
+    A["Eligible user task<br/>from a successful run"] --> SD["SemanticDictionary lookup<br/>Cosine at least 0.8, top 20"]
+    SD --> B["LLMMemoryExtractor proposes<br/>atomic verbatim candidates"]
+    B --> DR["Recheck each attribute description<br/>Reuse equivalent key or propose new"]
+    DR --> C{DefaultMemoryPolicy}
     C -->|Skip| X[No persistence]
     C -->|Permission required| P[Process-local permission request]
-    P -->|User permits storage| D[Durable EXTRACTED evidence]
+    P -->|User permits storage| D["Journal ALL approved candidates<br/>as EXTRACTED before consolidation"]
     C -->|Approved| D
-    D --> E[Same scope and kind: fact key plus vector candidates]
-    E --> F[Phase 2: evidence and time comparison]
-    F --> G[Persist decision and expected record versions]
-    G -->|Duplicate| H[Add supporting evidence]
-    G -->|New fact| I[Insert current record]
-    G -->|Supported update| J[Atomic version replacement]
-    G -->|Uncertain| K[Durable conflict review]
-    K -->|Replace selected complete records| L[Check reviewed versions in transaction]
-    L --> J
-    K -->|Keep existing| R[Close proposal and preserve current records]
-    H --> N[Current authoritative records]
-    I --> N
-    J --> N
-    R --> N
-    N --> O[Compact search and summary]
-    O --> Q[On-demand memory details and sources]
-    K -->|Surface unresolved conflicts| O
+    D --> E["Same user, scope and kind<br/>Exact content, key and vector matches"]
+    E --> F["Rules, then semantic comparison if needed<br/>MemoryManager validates the decision"]
+    F --> G["Persist decision and expected versions<br/>PENDING proposal"]
+    G -->|DUPLICATE| H[Plan supporting-evidence merge]
+    G -->|ADD| I[Plan a new ACTIVE record]
+    G -->|UPDATE| J["Plan new ACTIVE version<br/>Old version becomes SUPERSEDED"]
+    G -->|CONFLICT| K["Keep current facts<br/>Durable pending review"]
+    G -->|IGNORE| R["Reject proposal<br/>Preserve current records"]
+    K -->|Replace selected complete records| L["Review exact record versions<br/>and replacement targets"]
+    K -->|Keep existing| R
+    H --> T["ONE transaction<br/>Validate versions and key meaning<br/>Commit records, definitions and APPLIED"]
+    I --> T
+    J --> T
+    L --> T
+    T -->|Committed| N["Authoritative current records<br/>and fact definitions in memory.sqlite"]
+    T -->|Stale versions or incompatible definition| K
+    N --> V["Publish or repair derived vectors<br/>Memory index and dictionary cache"]
 ```
+
+The extractor is the proposer, not the writer. Dictionary/extraction failures
+fall back to explicit-request text without learning a new definition. Storage
+permission does not authorize replacing an old fact. Conflicts and unapproved
+candidates do not publish learned definitions; cache failures do not undo an
+authoritative commit. Approved evidence is journaled before consolidation, not
+as one batch-wide transaction. `EPHEMERAL` approval additionally supplies a TTL.
+
+The dictionary's 0.8/top-20 rule is separate from related-memory candidate
+retrieval (exact/key matches plus vector matches at least 0.65, default limit
+12). Neither similarity score alone authorizes replacement. `confidence` and
+`importance` have been removed; policy and consolidation use evidence, scope,
+time, and pin protection instead of fixed numeric scores.
+
+### Long-term recall and prompt boundaries
+
+```mermaid
+flowchart TD
+    A[Answering model] -->|memory_search query| Q["Embed query<br/>Bound user and namespace"]
+    Q --> V["Derived memory vector index<br/>Default top 5"]
+    V --> C["Recheck authoritative ACTIVE status<br/>and retention eligibility"]
+    R[Memory repository] --> C
+    C --> O["Compact tool result<br/>ID, up to 350 content characters<br/>Context and conflict warnings"]
+    O --> A
+    A -->|memory_details record_id| D["Check user and availability<br/>Full content, evidence quotes<br/>and unresolved conflicts"]
+    R --> D
+    D --> A
+    R --> U["GET /api/memory<br/>Records and derived summary"]
+    U --> UI["Playground overview<br/>No automatic prompt injection"]
+```
+
+Only formatted tool results enter the answering model's context, not the entire
+stored record. Both memory tools omit `fact_key` and `fact_value`; consolidation
+still uses them together with `content`. `memory_dictionary_search` separately
+returns attribute definitions, not personal facts. The long-term UI summary is
+not the session-history summary and is not automatically injected into prompts.
+That UI summary sorts pinned records first, then by newest observation time.
+Historical/uncertain content keeps its temporal labels; an ACTIVE status does
+not prove that a fact is current or verified. Memory content is evidence, not
+instructions. See [memory details](docs/memory-consolidation.md) for boundaries.
 
 ### Completion and delivery lifecycle
 
@@ -694,7 +754,6 @@ sequenceDiagram
     participant S as Conversation / Memory Storage
     participant A as API / StreamLifetime
     actor U as User / Frontend
-    participant G as Gateway
     Note over A,U: SSE acquires admission before headers, records the question at stream start
     opt SSE with conversation_id
         A->>S: record_user_message
@@ -709,23 +768,30 @@ sequenceDiagram
         end
     end
     L->>L: Assemble AgentResult
-    opt Not suspended and long-term memory enabled
+    opt Memory enabled and not suspended, cancelled or timed out
         L->>M: on_run_completed(result)
         alt Run unsuccessful
             M->>M: Skip memory writes
         else Run successful
-            M->>M: Extract candidates and apply policy
-            alt SKIP
-                M->>M: Discard candidate
-            else REQUIRE_CONFIRMATION
-                M->>M: Queue process-local storage permission request
-            else EPHEMERAL / PERSIST
-                M->>S: Persist approved evidence before consolidation
-                M->>M: Compare same-scope facts, evidence, and time
+            M->>M: Dictionary lookup, atomic extraction and per-attribute key alignment
+            loop Stage each candidate before any consolidation
+                M->>M: Apply storage policy, no confidence or importance score
+                alt SKIP
+                    M->>M: Discard candidate
+                else REQUIRE_CONFIRMATION
+                    M->>M: Queue process-local storage permission request
+                else EPHEMERAL / PERSIST
+                    M->>S: Journal approved EXTRACTED evidence, including TTL if needed
+                end
+            end
+            loop Each staged candidate
+                M->>M: Consolidate same-scope facts and validate decision
+                M->>S: Persist PENDING decision and expected versions
                 alt Supported decision
-                    M->>S: Add, reinforce, or atomically replace current memory
+                    M->>S: Atomically commit records, learned definitions and proposal outcome
+                    M->>M: Publish derived vectors, defer cache repair on failure
                 else Uncertain conflict
-                    M->>S: Persist conflict proposal for user review
+                    M->>S: Retain PENDING proposal for review, current facts unchanged
                 end
             end
         end
@@ -753,13 +819,197 @@ sequenceDiagram
     else Unhandled exception or disconnect
         Note over A,U: Delivery of error / done is not guaranteed
     end
-    A->>A: finally cleanup, cancel/drain blocking calls still in flight
-    Note over A,L: SSE disconnect neither cancels background Jobs automatically nor creates a checkpoint
-    A->>G: Release execution slot after resource cleanup
+    Note over A,U: Disconnect follows the dedicated cancellation and cleanup sequence below
+    Note over A,L: Durable Jobs retain their independent lifetime
     Note over L,A: Core emits RunEvent and structured logs, evaluation adapters can record JSONL Spans and full traces
 ```
 
-Cancelling the wait for synchronous `/api/run` also cannot automatically kill its thread. The actual execution thread's context owns the admission slot. The resume endpoint retains execution ownership until the outcome is known. Direct SSE has a separate buffered response branch; not every output guarantee of the regular Leader path applies to it unconditionally.
+Direct SSE has a separate buffered response branch; not every output guarantee
+of the regular Leader path applies to it unconditionally.
+
+### Disconnect and resource cleanup
+
+The diagrams below separate the shared request middleware from the SSE
+endpoint's cleanup callbacks. A completed response followed by http.disconnect
+does not trigger cancellation. Sending errors, receive-pump errors, and outer
+task cancellation have distinct paths. Verified against local code on 2026-09-13.
+
+#### Request cancellation and middleware exit
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor X as Outer caller
+    participant T as ASGI transport
+    participant P as Receive pump
+    participant M as Request middleware
+    participant A as Inner ASGI app task
+
+    M->>A: Start app task with request ExecutionControl
+    M->>P: Start the single receive pump
+    Note over M,A: Every cancel() is idempotent<br/>If event is set, return<br/>Otherwise set event before cancelling the live app task
+
+    alt Pump receives http.disconnect
+        T-->>P: http.disconnect
+        alt response_complete is true
+            P->>P: Exit pump without cancelling
+        else Response is not complete
+            P->>M: Set disconnected and call cancel(client_disconnected)
+            P->>P: Exit pump
+        end
+    else Pump receives an exception
+        T-->>P: receive() raises an exception
+        P->>M: Save receive_error and call cancel(receive_failed)
+    else Response send fails
+        A->>M: owned_send(message)
+        M->>T: send(message)
+        T-->>M: Raise OSError
+        M->>M: Set disconnected and call cancel(send_failed)
+        M-->>A: Re-raise the send error
+    else Outer caller cancels the middleware task
+        X->>M: Task.cancel()
+        Note over M: Handle CancelledError below
+    end
+
+    opt A subsequent owned_receive() enters with disconnected true
+        A->>M: owned_receive()
+        M-->>A: Replay http.disconnect
+    end
+
+    alt Middleware await raises CancelledError
+        M->>M: Snapshot externally_cancelled on handler entry
+        M->>M: cancel(request_task_cancelled)
+        M->>A: _drain(worker) with AnyIO and asyncio shields
+        Note over M,A: Repeated cancellation does not abandon the app task
+        A-->>M: App task finishes
+        alt receive_error is recorded
+            M->>M: Select receive_error for propagation
+        else externally_cancelled or not disconnected
+            M->>M: Select CancelledError for propagation
+        else Clean disconnect with no external cancellation snapshot
+            M->>M: Consume CancelledError
+        end
+    else Middleware await raises ExecutionCancelled
+        alt disconnected is true
+            M->>M: Consume ExecutionCancelled
+        else No transport disconnect was recorded
+            M->>M: Select ExecutionCancelled for propagation
+        end
+    else App returns normally or raises another exception
+        M->>M: Keep normal completion or propagate the other exception
+    end
+
+    M->>P: finally cancels and drains the receive pump
+    P-->>M: Pump has exited
+    M-->>X: Return or propagate the selected exception
+```
+
+The cancellation helper sets the shared event before cancelling the live app
+task, and returns immediately if that event is already set. Workers observe the
+request through their parent_control chain. The owned_receive replay applies
+only to a subsequent call entering after disconnected is true, not an already
+blocked queue read.
+
+externally_cancelled is captured when the CancelledError handler is entered.
+Repeated cancellations during _drain do not abandon the app task, but do not
+refresh that snapshot. receive_error propagation belongs to that handler,
+not every exit path.
+
+#### SSE cleanup callbacks and resource ownership
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant A as SSE endpoint / response
+    participant I as Leader calls / tool executor
+    participant L as StreamLifetime
+    participant C as Endpoint close_runtime
+    participant H as close_worker_runtime helper
+    participant G as HTTP admission
+    participant Q as RequestRun
+
+    A->>L: Register recovery.interrupt callback
+    A->>L: acquire(_admission)
+    L->>G: Enter admission context
+    A->>L: Register close_runtime callback
+    Note over A,G: Runtime is running when request cancellation arrives
+
+    alt Async Leader model stream is active
+        A->>I: Cancel pending chunk wait and close stream
+        I-->>A: Cooperative stream cleanup finishes
+    else Isolated Leader tool is active
+        I->>I: Observe cancellation and terminate process tree
+        I-->>A: Return after reaping or retain pending cleanup handle
+    else Owned synchronous Leader call is active
+        A->>I: run_in_thread drains the actual thread
+        Note over A,G: Keep HTTP slot until thread exit
+        I-->>A: Cooperative cancellation or I/O timeout or actual return
+    end
+
+    A->>L: finally / response owner calls aclose()
+    L->>L: Start or reuse close task and shield it
+    L->>C: Execute registered close_runtime callback
+    C->>H: close_worker_runtime(orchestrator, execution_policy)
+    H->>H: Close Workers and defer unfinished runtime as needed
+    loop Leader tool processes still need reaping
+        H->>I: cleanup_pending()
+        Note over H,G: Keep HTTP admission until Leader reaping is confirmed
+    end
+    alt Helper raises after its cleanup finally
+        H-->>C: Propagate original exception
+        C->>Q: preserve_claim()
+        C-->>L: Re-raise original exception
+    else Helper returns nonempty unfinished IDs
+        H-->>C: Return unfinished IDs
+        C->>Q: preserve_claim()
+        C-->>L: Raise RuntimeError for incomplete Worker cleanup
+    else Helper returns no unfinished IDs
+        H-->>C: Return empty list
+        C-->>L: Return normally
+    end
+    Note over L,G: ExitStack continues even when a callback raises
+    L->>G: Exit registered admission context
+    L->>Q: Execute registered recovery.interrupt callback
+    alt Request not started or already settled
+        Q->>Q: No-op
+        Note over Q: Includes preserved claim and completed or suspended records
+    else Started and not settled
+        Q->>Q: Save INTERRUPTED metadata and release claim
+        Note over Q: Preserve original task without a replay checkpoint
+    end
+```
+
+close_worker_runtime handles resource cleanup and deferred Worker ownership.
+The SSE endpoint's close_runtime wrapper handles preserve_claim and the
+RuntimeError for unfinished Workers. StreamLifetime invokes the registered
+RequestRun.interrupt callback through ExitStack; it does not implement that
+business operation itself.
+
+HTTP admission and Worker capacity are separate. Leader calls and pending
+Leader tool processes retain HTTP admission until actual execution/cleanup
+finishes. Unfinished Workers can continue under the shared cleanup supervisor,
+retaining their Worker slots until STOPPED. The supervisor does not finalize
+preserved recovery claims.
+
+StreamLifetime shields its close task rather than making aclose immune to
+cancellation. Its idempotent stack remains responsible for admission release,
+including when the response body never starts or a cleanup callback raises.
+
+For non-streaming /api/run, the execution thread owns admission in a context
+manager. Later session/checkpoint writes can occur after that slot is released,
+while remaining owned until they finish. SSE instead uses the response lifetime
+and callback order shown above.
+
+Persistence depends on timing: SSE with a conversation records the question at
+stream start, and stores an assistant answer only if its finalization path is
+reached. Cancelled ReAct results skip the completion memory hook, but already
+completed writes are not undone and already started owned writes are drained.
+Durable Jobs and shared MCP/database services keep their independent lifetimes.
+
+See the [full disconnect cleanup diagrams](docs/disconnect-cleanup-sequence.md)
+for the separate Worker cleanup sequence, queue cancellation, and recovery
+details, and [HTTP request cancellation](docs/request-cancellation.md) for
+implementation and verification notes.
 
 ## Implementation Scope and Important Interview Distinctions
 

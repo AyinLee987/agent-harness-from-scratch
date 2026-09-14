@@ -5,13 +5,14 @@ Components:
     - ShortTermMemory: sliding window + summarization fallback
     - LongTermMemory: persistent-capable vector recall
     - VectorStore: pluggable backends (NumPy / SQLite / Chroma / future FAISS, Qdrant)
-    - CheckpointStore: durable snapshots of runs suspended on long-running jobs
+    - CheckpointStore: durable discovery and exclusive ownership of unfinished runs
 """
 
 from .checkpoints import (
     CheckpointStore,
     InMemoryCheckpointStore,
     RunCheckpoint,
+    RunStatus,
     SQLiteCheckpointStore,
 )
 from .chroma_store import ChromaVectorStore, VectorStoreConfigurationError
@@ -25,6 +26,7 @@ __all__ = [
     "CheckpointStore",
     "InMemoryCheckpointStore",
     "RunCheckpoint",
+    "RunStatus",
     "SQLiteCheckpointStore",
     "ChromaVectorStore",
     "ExecutionContext",

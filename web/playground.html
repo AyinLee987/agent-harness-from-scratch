@@ -288,6 +288,10 @@
     .memory-panel[hidden]{display:none}.memory-panel-head{display:flex; align-items:center; justify-content:space-between; gap:12px}.memory-panel h2{font-size:18px; margin:0}.memory-panel h3{font-size:14px; margin:22px 0 10px}.memory-note{font-size:12px; line-height:1.6; color:var(--muted); overflow-wrap:anywhere}.memory-status{min-height:22px; font-size:12px; line-height:1.6}
     .memory-card{border:1px solid var(--border); border-radius:10px; margin:10px 0; padding:13px; overflow-wrap:anywhere}.memory-content{font-size:13px; line-height:1.7; white-space:pre-wrap; margin:7px 0}.memory-label{font-size:11px; font-weight:600}.memory-actions{display:flex; flex-wrap:wrap; gap:8px; margin-top:12px}.memory-action{padding:7px 11px; border:1px solid var(--border); border-radius:8px; background:var(--surface-soft); color:var(--text); cursor:pointer;font-size:12px}.memory-action:disabled{opacity:.5;cursor:wait}.memory-summary{white-space:pre-wrap; font-size:12px; line-height:1.7}.memory-panel-head .memory-actions{margin:0}
     .memory-replace{display:flex;align-items:flex-start;gap:8px;font-size:12px;margin:8px 0 15px;cursor:pointer}.memory-replace input{margin-top:4px;accent-color:var(--accent)}
+    .workspace-actions{display:grid;gap:8px}.workspace-actions .memory-entry{margin:0}
+    .unfinished-task{max-height:12em;overflow:auto}.unfinished-state{display:flex;justify-content:space-between;gap:12px;align-items:center}.unfinished-state .state-pill{flex-shrink:0}
+    .disconnect-btn{width:auto;padding:0 10px;gap:6px;font-size:11px;background:var(--surface-soft);color:var(--text);border:1px solid var(--border)}
+    .unfinished-more{width:100%;margin-top:10px}
     @media(max-width:540px){.memory-panel{top:72px;right:16px;bottom:16px;padding:16px}}
   </style>
 </head>
@@ -328,7 +332,10 @@
         <div class="section-caption"><span>Recent conversations</span><span class="count" id="conv-count">0</span></div>
         <nav class="conv-list" id="conv-list" aria-label="Conversation list"></nav>
       </section>
-      <button class="memory-entry" id="memory-toggle" type="button" onclick="toggleMemory()" aria-controls="memory-panel" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg>Memory</button>
+      <div class="workspace-actions">
+        <button class="memory-entry" id="unfinished-toggle" type="button" onclick="toggleUnfinished()" aria-controls="unfinished-panel" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>Fetch unfinished tasks</button>
+        <button class="memory-entry" id="memory-toggle" type="button" onclick="toggleMemory()" aria-controls="memory-panel" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg>Memory</button>
+      </div>
       <div class="connection-card">
         <div class="connection-head"><span id="status" role="status">Connecting to the service…</span><button class="icon-btn" onclick="checkHealth()" aria-label="Check connection again" title="Check connection again"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button></div>
         <div class="connection-model"><svg class="icon" aria-hidden="true"><use href="#i-cube"/></svg><span id="model-badge">Waiting for model information</span></div>
@@ -374,7 +381,7 @@
                 <span class="composer-mode"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg>Agent mode</span>
                 <button class="details-btn" id="btn-image" type="button" onclick="$('image-upload').click()" title="Extract text from an image">Read image</button>
                 <input id="image-upload" type="file" accept="image/png,image/jpeg,image/webp" onchange="uploadImage(this)" hidden>
-                <div class="composer-right"><span class="keyboard-hint"><kbd>Enter</kbd> Send · <kbd>Shift ↵</kbd> New line</span><button class="send-btn" id="btn-run" onclick="run()" aria-label="Send task" title="Send task"><svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button><button class="send-btn" id="btn-stop" onclick="stop()" aria-label="Stop receiving" title="Stop receiving" hidden><svg class="icon" aria-hidden="true"><use href="#i-stop"/></svg></button></div>
+                <div class="composer-right"><span class="keyboard-hint"><kbd>Enter</kbd> Send · <kbd>Shift ↵</kbd> New line</span><button class="send-btn" id="btn-run" onclick="run()" aria-label="Send task" title="Send task"><svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button><button class="send-btn disconnect-btn" id="btn-stop" onclick="stop()" aria-label="Disconnect current turn" title="Disconnect current turn" hidden><svg class="icon" aria-hidden="true"><use href="#i-stop"/></svg><span>Disconnect</span></button></div>
               </div>
             </div>
             <div class="composer" id="ocr-preview" hidden>
@@ -403,6 +410,13 @@
       </div>
     </main>
   </div>
+  <section class="memory-panel" id="unfinished-panel" role="region" aria-label="Unfinished tasks" hidden>
+    <div class="memory-panel-head"><h2 id="unfinished-heading" tabindex="-1">Unfinished tasks</h2><div class="memory-actions"><button class="memory-action" id="unfinished-refresh" type="button" onclick="refreshUnfinished()">Refresh</button><button class="icon-btn" type="button" onclick="toggleUnfinished(false)" aria-label="Close unfinished tasks"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div></div>
+    <p class="memory-note">Fetch saved tasks from your account, including after a reload. Nothing resumes automatically. Refresh to check whether background work has finished.</p>
+    <p class="memory-status" id="unfinished-status" role="status" aria-live="polite"></p>
+    <div id="unfinished-body"></div>
+    <button class="memory-action unfinished-more" id="unfinished-more" type="button" onclick="refreshUnfinished(true)" hidden>Load more</button>
+  </section>
   <section class="memory-panel" id="memory-panel" role="region" aria-label="Long-term memory" hidden>
     <div class="memory-panel-head"><h2>Memory</h2><div class="memory-actions"><button class="memory-action" id="memory-refresh" type="button" onclick="refreshMemory()">Refresh</button><button class="icon-btn" type="button" onclick="toggleMemory(false)" aria-label="Close memory"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div></div>
     <p class="memory-note">Shared across conversations for this local user. Review conflicting facts before choosing which one to keep.</p>
@@ -428,6 +442,7 @@ const API = /^https?:$/.test(window.location.protocol) ? window.location.origin 
 let CONV_STORAGE_KEY = 'playground.conversations';
 const THEME_STORAGE_KEY = 'playground.theme';
 let conversations = [];
+let conversationDrafts = new Map();
 let currentConversationId = null;
 let activeRun = null;
 let historyEpoch = 0;
@@ -443,6 +458,12 @@ let memoryOpen = false;
 let memoryBusy = false;
 let memoryEpoch = 0;
 let memoryController = null;
+let unfinishedOpen = false;
+let unfinishedBusy = false;
+let unfinishedEpoch = 0;
+let unfinishedController = null;
+let unfinishedItems = [];
+let unfinishedCursor = null;
 let authUser = null;
 let authEnabled = false;
 let accountEpoch = 0;
@@ -479,7 +500,9 @@ function showLogin(message = '') {
   memoryOpen = false;
   $('memory-panel').hidden = true;
   $('memory-body').replaceChildren();
+  clearUnfinished();
   conversations = [];
+  conversationDrafts.clear();
   currentConversationId = null;
   $('task').value = '';
   $('ocr-text').value = '';
@@ -495,6 +518,10 @@ function showLogin(message = '') {
 }
 
 function activateUser(user) {
+  stop();
+  clearUnfinished();
+  conversationDrafts.clear();
+  $('task').value = '';
   accountEpoch++;
   authUser = user;
   CONV_STORAGE_KEY = user ? `playground.conversations.${user.user_id}` : 'playground.conversations';
@@ -503,6 +530,9 @@ function activateUser(user) {
   $('account-controls').hidden = !user;
   $('account-name').textContent = user?.username || '';
   conversations = loadConversations();
+  invalidateHistory();
+  currentConversationId = null;
+  resetView();
   if (!conversations.length) newConversation();
   else {
     const recent = [...conversations].sort((a, b) => b.updatedAt - a.updatedAt)[0];
@@ -562,11 +592,272 @@ async function signOut() {
   } catch (error) { showToast(error.message); }
 }
 
+function clearUnfinished() {
+  unfinishedEpoch++;
+  unfinishedController?.abort();
+  unfinishedController = null;
+  unfinishedOpen = unfinishedBusy = false;
+  unfinishedItems = [];
+  unfinishedCursor = null;
+  $('unfinished-panel').hidden = true;
+  $('unfinished-toggle').setAttribute('aria-expanded', 'false');
+  $('unfinished-body').replaceChildren();
+  $('unfinished-status').textContent = '';
+  $('unfinished-more').hidden = true;
+  $('unfinished-refresh').disabled = false;
+}
+function toggleUnfinished(force, restoreFocus = true) {
+  unfinishedOpen = force === undefined ? !unfinishedOpen : Boolean(force);
+  $('unfinished-panel').hidden = !unfinishedOpen;
+  $('unfinished-toggle').setAttribute('aria-expanded', String(unfinishedOpen));
+  if (unfinishedOpen) {
+    if (memoryOpen) toggleMemory(false);
+    closeSidebarOnMobile();
+    $('unfinished-heading').focus();
+    void refreshUnfinished();
+  } else {
+    unfinishedEpoch++;
+    unfinishedController?.abort();
+    unfinishedBusy = false;
+    if (restoreFocus) $(window.innerWidth <= 820 ? 'sidebar-toggle' : 'unfinished-toggle').focus();
+  }
+}
+function setUnfinishedControls() {
+  $('unfinished-refresh').disabled = unfinishedBusy;
+  $('unfinished-more').disabled = unfinishedBusy;
+  for (const button of $('unfinished-body').querySelectorAll('button')) {
+    button.disabled = unfinishedBusy || Boolean(activeRun) || button.dataset.unavailable === 'true';
+  }
+}
+async function refreshUnfinished(more = false) {
+  if (!unfinishedOpen || (more && (unfinishedBusy || !unfinishedCursor))) return;
+  const epoch = ++unfinishedEpoch;
+  const cursor = more ? unfinishedCursor : null;
+  unfinishedController?.abort();
+  const controller = new AbortController();
+  unfinishedController = controller;
+  unfinishedBusy = true;
+  setUnfinishedControls();
+  setText('unfinished-status', 'Fetching saved tasks…');
+  try {
+    const response = await apiFetch(`${API}/api/runs?limit=20${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, { signal: controller.signal });
+    if (!response.ok) throw await responseError(response);
+    const data = await response.json();
+    if (epoch !== unfinishedEpoch || !unfinishedOpen) return;
+    if (!Array.isArray(data.runs)) throw new Error('The task list could not be read. Refresh to try again.');
+    const items = new Map((more ? unfinishedItems : []).map(item => [item.run_id, item]));
+    for (const item of data.runs.slice(0, 20)) {
+      if (item && typeof item.run_id === 'string' && item.run_id && item.run_id.length <= 128) items.set(item.run_id, item);
+    }
+    unfinishedItems = [...items.values()];
+    unfinishedCursor = typeof data.next_cursor === 'string' && data.next_cursor.length <= 4096 && data.next_cursor !== cursor ? data.next_cursor : null;
+    renderUnfinished();
+    setText('unfinished-status', unfinishedItems.length ? `${unfinishedItems.length} saved task${unfinishedItems.length === 1 ? '' : 's'} shown. Choose an action when you are ready.` : 'No unfinished tasks were found for this account.');
+  } catch (error) {
+    if (epoch !== unfinishedEpoch || !unfinishedOpen || error.name === 'AbortError') return;
+    setText('unfinished-status', error.message || 'Unable to fetch unfinished tasks. Try again.');
+  } finally {
+    if (epoch === unfinishedEpoch) {
+      unfinishedBusy = false;
+      unfinishedController = null;
+      setUnfinishedControls();
+    }
+  }
+}
+function unfinishedState(item) {
+  if (item.status === 'interrupted') return 'Interrupted';
+  if (item.status === 'claimed') return 'Resume already started';
+  if (item.status === 'running') return 'Running or stopping';
+  if (item.status === 'suspended') return item.ready ? 'Ready to resume' : 'Waiting for background tasks';
+  return 'Refresh to check status';
+}
+function renderUnfinished() {
+  const body = $('unfinished-body');
+  body.replaceChildren();
+  for (const item of unfinishedItems) {
+    const card = node('article', 'memory-card');
+    const state = node('div', 'unfinished-state');
+    const conversation = conversations.find(conv => conv.id === item.conversation_id);
+    state.append(node('span', 'memory-label', conversation?.title || (item.conversation_id ? 'Saved conversation' : 'Saved task')), node('span', 'state-pill', unfinishedState(item)));
+    const stamp = item.updated_at || item.created_at;
+    const date = new Date(typeof stamp === 'number' ? stamp * 1000 : stamp);
+    card.append(state, node('p', 'memory-content unfinished-task', text(item.task) || 'Task details are unavailable.'));
+    if (stamp && !Number.isNaN(date.getTime())) card.appendChild(node('p', 'memory-note', `Updated ${date.toLocaleString()}`));
+    const jobs = Array.isArray(item.pending_jobs) ? item.pending_jobs : [];
+    if (jobs.length) {
+      const counts = new Map();
+      for (const job of jobs) { const status = text(job.status) || 'unknown'; counts.set(status, (counts.get(status) || 0) + 1); }
+      card.appendChild(node('p', 'memory-note', `Background tasks: ${[...counts].map(([status, count]) => `${count} ${status}`).join(' · ')}`));
+    }
+    const resumable = item.status === 'suspended' && item.ready === true && item.resume_available === true;
+    const restartable = item.status === 'interrupted' && item.restart_available === true;
+    const message = item.message || (item.status === 'interrupted'
+      ? 'This turn stopped before completion. Review the task and any earlier effects before sending it again.'
+      : item.status === 'claimed' ? 'A resume is already in progress or requires reconciliation. Refresh before taking another action.'
+      : item.status === 'running' ? 'Execution or cleanup may still be in progress. Refresh to check again.'
+      : resumable ? 'The saved run can continue from its checkpoint.' : 'Resume becomes available when background work finishes.');
+    card.appendChild(node('p', 'memory-note', text(message)));
+    const actions = node('div', 'memory-actions');
+    const button = node('button', 'memory-action', item.status === 'interrupted' ? 'Review and restart' : 'Resume');
+    button.type = 'button';
+    button.dataset.unavailable = String(!resumable && !restartable);
+    button.addEventListener('click', () => { if (!button.disabled) void recoverUnfinished(item.run_id, restartable ? 'restart' : 'resume'); });
+    actions.appendChild(button);
+    if (item.status === 'interrupted') {
+      const dismiss = node('button', 'memory-action', 'Dismiss saved task');
+      dismiss.type = 'button';
+      dismiss.dataset.unavailable = String(!restartable);
+      dismiss.addEventListener('click', () => { if (!dismiss.disabled) void dismissUnfinished(item.run_id); });
+      actions.appendChild(dismiss);
+      card.appendChild(node('p', 'memory-note', 'Dismiss removes this saved task from the list. It does not cancel background jobs.'));
+    }
+    card.appendChild(actions);
+    body.appendChild(card);
+  }
+  $('unfinished-more').hidden = !unfinishedCursor;
+  setUnfinishedControls();
+}
+async function dismissUnfinished(runId) {
+  const item = unfinishedItems.find(value => value.run_id === runId);
+  if (activeRun || unfinishedBusy || !item || item.status !== 'interrupted' || item.restart_available !== true) return;
+  const epoch = ++unfinishedEpoch;
+  const controller = new AbortController();
+  unfinishedController?.abort();
+  unfinishedController = controller;
+  unfinishedBusy = true;
+  setUnfinishedControls();
+  setText('unfinished-status', 'Dismissing saved task…');
+  try {
+    const response = await apiFetch(`${API}/api/runs/${encodeURIComponent(runId)}`, { method: 'DELETE', signal: controller.signal });
+    if (!response.ok) throw await responseError(response);
+    const result = await response.json();
+    if (epoch !== unfinishedEpoch || !unfinishedOpen) return;
+    if (result.dismissed !== true) throw new Error('The service did not confirm dismissal. Refresh to check its status.');
+    unfinishedItems = unfinishedItems.filter(value => value.run_id !== runId);
+    renderUnfinished();
+    setText('unfinished-status', 'Saved task dismissed. Background jobs were not cancelled.');
+  } catch (error) {
+    if (epoch !== unfinishedEpoch || !unfinishedOpen || error.name === 'AbortError') return;
+    setText('unfinished-status', error.message || 'The saved task could not be dismissed. Refresh to try again.');
+  } finally {
+    if (epoch === unfinishedEpoch) {
+      unfinishedBusy = false;
+      unfinishedController = null;
+      setUnfinishedControls();
+    }
+  }
+}
+async function recoverUnfinished(runId, action = 'resume') {
+  if (activeRun) { showToast('Disconnect the current turn before opening another task.'); return; }
+  const item = unfinishedItems.find(value => value.run_id === runId);
+  const allowed = item && (action === 'restart'
+    ? item.status === 'interrupted' && item.restart_available === true
+    : item.status === 'suspended' && item.ready === true && item.resume_available === true);
+  if (!allowed || unfinishedBusy) return;
+  const conversationId = typeof item.conversation_id === 'string' && item.conversation_id ? item.conversation_id : genConversationId();
+  rememberDraft();
+  invalidateHistory();
+  let conversation = conversations.find(value => value.id === conversationId);
+  if (!conversation) {
+    conversation = { id: conversationId, title: titleForTask(text(item.task)), updatedAt: Date.now() };
+    conversations.push(conversation);
+  }
+  currentConversationId = conversationId;
+  restoreDraft();
+  conversation.updatedAt = Date.now();
+  saveConversations();
+  resetView();
+  renderSidebar();
+  toggleUnfinished(false, false);
+  const runContext = beginRunContext('Loading saved conversation', false);
+  try {
+    if (item.conversation_id) {
+      try {
+        const response = await apiFetch(`${API}/api/conversations/${encodeURIComponent(conversationId)}`, { signal: runContext.controller.signal });
+        if (!response.ok) throw await responseError(response);
+        const history = await response.json();
+        if (!ownsRun(runContext)) return;
+        for (const message of Array.isArray(history.messages) ? history.messages : []) {
+          if (message && ['user', 'assistant'].includes(message.role)) addMessage(message.role, text(message.content));
+        }
+      } catch (error) {
+        if (!ownsRun(runContext) || error.name === 'AbortError') return;
+        addNotice('notice', 'History unavailable', 'Earlier messages could not be loaded. The saved task is still available.');
+      }
+    }
+    if (!ownsRun(runContext)) return;
+    if (action === 'restart') {
+      const notice = addNotice('notice', 'Review before restarting', 'Some earlier actions may already have completed. Check the task and edit it if needed, then select Send to start a new turn.');
+      const savedTask = text(item.task);
+      if ($('task').value.trim() && $('task').value !== savedTask) {
+        notice.appendChild(node('p', 'memory-note', 'Your draft was kept. Replace it only if you want to review this saved task instead.'));
+        const replaceDraft = node('button', 'memory-action', 'Replace draft with saved task');
+        replaceDraft.type = 'button';
+        replaceDraft.addEventListener('click', () => {
+          if (!activeRun && accountEpoch === runContext.accountEpoch && currentConversationId === conversationId) {
+            fillTask(savedTask);
+            replaceDraft.disabled = true;
+          }
+        });
+        notice.appendChild(replaceDraft);
+      } else fillTask(savedTask);
+      runContext.status = 'Ready to restart';
+      setMetrics(null);
+      return;
+    }
+    if (!visibleMessages.some(message => message.role === 'user' && message.content === item.task)) addMessage('user', text(item.task));
+    $('trace').appendChild(runContext.process);
+    runContext.status = 'Resuming';
+    updateProcess(runContext);
+    activity(runContext, 'Resuming the saved task');
+    const response = await apiFetch(`${API}/api/runs/${encodeURIComponent(runId)}/resume`, { method: 'POST', signal: runContext.controller.signal });
+    if (!response.ok) throw await responseError(response);
+    const result = await response.json();
+    if (!ownsRun(runContext)) return;
+    if (result.conversation_id && result.conversation_id !== item.conversation_id) throw new Error('The saved conversation changed. Fetch the task list again.');
+    if (typeof result.success !== 'boolean' || typeof result.stop_reason !== 'string') throw new Error('The service did not confirm the resumed result. Fetch the task list before retrying.');
+    if (result.routing) showRouting(runContext, result.routing);
+    for (const retrieval of traceRows(result.rag_results)) showRetrieval(runContext, retrieval);
+    if (result.answer) { addMessage('assistant', text(result.answer)); runContext.receivedAnswer = true; }
+    if (result.resume_message) addNotice('notice', 'Resume notice', text(result.resume_message), runContext.events);
+    handleStreamEvent(runContext, 'done', result);
+    const status = describeStop(result);
+    if (!result.success && !runContext.suspended) addNotice('error', status, result.stop_reason, runContext.events);
+    finishRun(runContext, status);
+    activity(runContext, status);
+    settleUnfinishedRecovery(runId, result.success);
+    if (!item.conversation_id) addNotice('notice', 'Recovered result', 'This saved task was not linked to a conversation. Export the displayed result if you want to keep a copy.');
+  } catch (error) {
+    if (!ownsRun(runContext)) return;
+    if (error.name === 'AbortError') finishRun(runContext, 'Disconnected');
+    else {
+      addNotice('error', 'Could not resume task', error.message, runContext.events?.parentNode ? runContext.events : undefined);
+      finishRun(runContext, 'Run interrupted');
+      settleUnfinishedRecovery(runId, false);
+    }
+  } finally {
+    clearInterval(runContext.timer);
+    if (activeRun === runContext) { activeRun = null; setRunning(false); }
+  }
+}
+function settleUnfinishedRecovery(runId, completed) {
+  unfinishedEpoch++;
+  unfinishedController?.abort();
+  unfinishedController = null;
+  unfinishedBusy = false;
+  unfinishedItems = unfinishedItems.flatMap(value => value.run_id !== runId ? [value] : completed ? [] : [{
+    ...value, resume_available: false,
+    message: 'Fetch the latest task status before retrying. A previous resume may already have started.',
+  }]);
+  renderUnfinished();
+  if (unfinishedOpen) setText('unfinished-status', completed ? 'The task completed. Refresh to check other saved tasks.' : 'The task changed. Refresh its status before taking another action.');
+}
+
 function toggleMemory(force) {
   memoryOpen = force === undefined ? !memoryOpen : Boolean(force);
   $('memory-panel').hidden = !memoryOpen;
   $('memory-toggle').setAttribute('aria-expanded', String(memoryOpen));
-  if (memoryOpen) { closeSidebarOnMobile(); void refreshMemory(); }
+  if (memoryOpen) { if (unfinishedOpen) toggleUnfinished(false, false); closeSidebarOnMobile(); void refreshMemory(); }
   else { memoryEpoch++; memoryController?.abort(); $('memory-toggle').focus(); }
 }
 async function refreshMemory() {
@@ -938,6 +1229,13 @@ function genConversationId() {
   return Array.from({ length: 12 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
 }
 function currentConversation() { return conversations.find(item => item.id === currentConversationId); }
+function rememberDraft() {
+  if (currentConversationId) conversationDrafts.set(currentConversationId, $('task')?.value || '');
+}
+function restoreDraft() {
+  if ($('task')) $('task').value = conversationDrafts.get(currentConversationId) || '';
+  resizeInput();
+}
 function titleForTask(task) { return task.replace(/\s+/g, ' ').trim().slice(0, 44) || 'New conversation'; }
 function refreshConversationHeading() {
   setText('conversation-title', currentConversation()?.title || 'New conversation');
@@ -980,11 +1278,13 @@ function resetView() {
   refreshScrollButton();
 }
 function newConversation() {
+  rememberDraft();
   stop();
   invalidateHistory();
   const conv = { id: genConversationId(), title: 'New conversation', updatedAt: Date.now() };
   conversations.push(conv);
   currentConversationId = conv.id;
+  restoreDraft();
   saveConversations();
   resetView();
   renderSidebar();
@@ -1003,9 +1303,11 @@ async function responseError(response) {
 }
 async function selectConversation(id) {
   if (id === currentConversationId) { closeSidebarOnMobile(); return; }
+  rememberDraft();
   stop();
   invalidateHistory();
   currentConversationId = id;
+  restoreDraft();
   const epoch = historyEpoch;
   const controller = new AbortController();
   historyController = controller;
@@ -1114,7 +1416,7 @@ function addMessage(role, content) {
 function statusState(status) {
   if (!status || status === 'Waiting for a task') return 'idle';
   if (status === 'Completed') return 'success';
-  if (status === 'Stopped receiving' || status === 'Cancelled') return 'stopped';
+  if (status === 'Stopped receiving' || status === 'Disconnected' || status === 'Cancelled') return 'stopped';
   if (status === 'Waiting for background tasks' || status === 'Run limit reached') return 'waiting';
   if (status === 'Run interrupted' || status === 'Run incomplete') return 'error';
   return 'running';
@@ -1132,6 +1434,7 @@ function setRunning(running) {
   if ($('btn-stop')) $('btn-stop').hidden = !running;
   $('task')?.setAttribute('aria-busy', String(running));
   document.querySelectorAll('[data-quick-task]').forEach(button => { button.disabled = running; });
+  setUnfinishedControls();
 }
 function activity(runContext, label) {
   if (!ownsRun(runContext)) return;
@@ -1142,7 +1445,7 @@ function activity(runContext, label) {
   list.prepend(item);
   while (list.children.length > 12) list.lastElementChild.remove();
 }
-function ownsRun(runContext) { return activeRun === runContext && currentConversationId === runContext.conversationId; }
+function ownsRun(runContext) { return activeRun === runContext && currentConversationId === runContext.conversationId && accountEpoch === runContext.accountEpoch; }
 function updateProcess(runContext) {
   if (runContext.processLabel) runContext.processLabel.textContent = `${runContext.status} · ${number(runContext.summary?.steps ?? runContext.steps)} steps`;
   runContext.process?.setAttribute('data-state', statusState(runContext.status));
@@ -1179,9 +1482,11 @@ function stop() {
   const runContext = activeRun;
   if (!runContext) return;
   runContext.controller.abort();
-  activity(runContext, 'Stopped receiving');
-  finishRun(runContext, 'Stopped receiving');
-  addNotice('stopped', 'Stopped receiving', 'Output has stopped. A tool already running may still need to finish.', runContext.events);
+  if (runContext.process && !runContext.process.parentNode) $('trace')?.appendChild(runContext.process);
+  if ($('welcome')) $('welcome').hidden = true;
+  activity(runContext, 'Disconnected');
+  finishRun(runContext, 'Disconnected');
+  addNotice('stopped', 'Disconnected', 'This turn was disconnected and cancellation was requested. Cleanup may take time. Fetch unfinished tasks later to check its saved status; background jobs keep their own lifetime.', runContext.events?.parentNode ? runContext.events : undefined);
   activeRun = null;
   setRunning(false);
 }
@@ -1198,7 +1503,7 @@ function resizeInput() {
   input.style.height = `${Math.min(input.scrollHeight || 48, 180)}px`;
 }
 async function run(task) {
-  if (activeRun) { showToast('A task is running. Stop receiving its output first'); return; }
+  if (activeRun) { showToast('A task is running. Disconnect the current turn first.'); return; }
   const prompt = (typeof task === 'string' ? task : $('task')?.value || '').trim();
   if (!prompt) { $('task')?.focus(); return; }
   if (!currentConversationId) newConversation();
@@ -1210,22 +1515,29 @@ async function run(task) {
   saveConversations();
   renderSidebar();
   if ($('task')) $('task').value = '';
+  conversationDrafts.delete(currentConversationId);
   resizeInput();
   followOutput = true;
   addMessage('user', prompt);
+  const runContext = beginRunContext();
+  activity(runContext, 'Task submitted');
+  await startStream(prompt, runContext);
+  if (needsTitle && runContext.summary?.success && !runContext.controller.signal.aborted) void fetchConversationTitle(runContext.conversationId, fallback);
+}
+function beginRunContext(status = 'Connecting', attach = true) {
   $('stats')?.replaceChildren();
   $('activity-list')?.replaceChildren();
   const process = node('details', 'run-process');
   process.open = true;
   const summary = node('summary', 'process-summary');
-  const processLabel = node('span', 'process-label', 'Connecting…');
+  const processLabel = node('span', 'process-label', status);
   summary.append(node('span', 'process-indicator'), processLabel, node('span', 'process-hint', 'Execution trace'));
   const events = node('div', 'run-events');
   process.append(summary, events);
-  $('trace')?.appendChild(process);
+  if (attach) $('trace')?.appendChild(process);
   const runContext = {
-    turn: ++turnSeq, conversationId: currentConversationId, controller: new AbortController(),
-    steps: 0, summary: null, startedAt: Date.now(), endedAt: null, status: 'Connecting',
+    turn: ++turnSeq, accountEpoch, conversationId: currentConversationId, controller: new AbortController(),
+    steps: 0, summary: null, startedAt: Date.now(), endedAt: null, status,
     process, processLabel, events, streamingEl: null, pendingSpawnArgs: [], workers: new Map(),
     routingCards: new Map(), ragResults: new Map(),
     receivedAnswer: false, reportedError: false, suspended: false, timer: null,
@@ -1233,11 +1545,9 @@ async function run(task) {
   activeRun = runContext;
   setRunning(true);
   updateProcess(runContext);
-  activity(runContext, 'Task submitted');
   maybeScroll();
   runContext.timer = setInterval(() => { if (ownsRun(runContext)) setMetrics(runContext); }, 500);
-  await startStream(prompt, runContext);
-  if (needsTitle && runContext.summary?.success && !runContext.controller.signal.aborted) void fetchConversationTitle(runContext.conversationId, fallback);
+  return runContext;
 }
 
 // SSE frames are complete only at a blank line. An unfinished tail must not
@@ -1314,7 +1624,7 @@ async function startStream(task, runContext) {
     activity(runContext, status);
   } catch (error) {
     if (!ownsRun(runContext)) return;
-    if (error.name === 'AbortError') finishRun(runContext, 'Stopped receiving');
+    if (error.name === 'AbortError') finishRun(runContext, 'Disconnected');
     else {
       runContext.reportedError = true;
       addNotice('error', 'Run interrupted', error.message, runContext.events);
@@ -1398,13 +1708,13 @@ function handleStreamEvent(runContext, eventName, data) {
       clearStreaming(runContext, 'Waiting');
       runContext.suspended = true;
       runContext.status = 'Waiting for background tasks';
-      addNotice('suspended', 'Waiting for background tasks', `Task paused. Run ID: ${text(data.run_id)}. Use the service resume endpoint after background tasks finish.`, runContext.events);
+      showSuspendedTask(runContext, data.run_id);
       activity(runContext, 'Waiting for background tasks');
       break;
     case 'done':
       if (['suspended', 'suspended_on_jobs'].includes(data.stop_reason) && !runContext.suspended) {
         runContext.suspended = true;
-        addNotice('suspended', 'Waiting for background tasks', `Task paused${data.run_id ? `. Run ID: ${text(data.run_id)}` : ''}. Background tasks are still running.`, runContext.events);
+        showSuspendedTask(runContext, data.run_id);
       }
       runContext.summary = data;
       for (const worker of traceRows(data.subagents)) {
@@ -1418,6 +1728,15 @@ function handleStreamEvent(runContext, eventName, data) {
       break;
   }
   updateProcess(runContext);
+}
+function showSuspendedTask(runContext, runId) {
+  const notice = addNotice('suspended', 'Waiting for background tasks', 'This task is saved. Fetch unfinished tasks to check its status and choose when to resume.', runContext.events);
+  const button = node('button', 'memory-action', 'Fetch unfinished tasks');
+  button.type = 'button';
+  const epoch = accountEpoch;
+  button.addEventListener('click', () => { if (epoch === accountEpoch) toggleUnfinished(true); });
+  notice.appendChild(button);
+  if (runId) notice.appendChild(node('p', 'memory-note', `Task reference: ${text(runId)}`));
 }
 function traceField(fields, label, value, className) {
   fields.append(node('dt', '', label), node('dd', className, value || 'Not provided'));
@@ -1694,7 +2013,7 @@ function bindEvents() {
   $('trace')?.addEventListener('scroll', () => { followOutput = nearBottom(); refreshScrollButton(); }, { passive: true });
   $('scroll-latest')?.addEventListener('click', scrollToLatest);
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape') { if (memoryOpen) toggleMemory(false); toggleSidebar(false); if ($('inspector') && !$('inspector').hidden) toggleInspector(false); }
+    if (event.key === 'Escape') { if (memoryOpen) toggleMemory(false); if (unfinishedOpen) toggleUnfinished(false); toggleSidebar(false); if ($('inspector') && !$('inspector').hidden) toggleInspector(false); }
     if (event.key === 'Tab' && window.innerWidth <= 820 && $('sidebar')?.classList.contains('open')) {
       const controls = [...$('sidebar').querySelectorAll('button:not([disabled]), input, a[href]')];
       const first = controls[0]; const last = controls[controls.length - 1];

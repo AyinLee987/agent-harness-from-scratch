@@ -5,6 +5,9 @@ applies to `POST /api/run`, `GET /api/stream`, and
 `POST /api/runs/{run_id}/resume`. Restart the backend after updating the code.
 The playground already aborts its request when the user stops a turn.
 
+See the [disconnect cleanup sequence diagrams](disconnect-cleanup-sequence.md)
+for signal ordering, separate HTTP and Worker capacity, and deferred cleanup.
+
 ## Ownership and propagation
 
 `RequestCancellationMiddleware` creates one `ExecutionControl` for each request
@@ -14,8 +17,9 @@ backpressure. It observes disconnects during quiet model/tool calls, including
 ASGI 2.4, without waiting for another SSE token to expose a broken connection.
 Successful response completion does not cancel the run.
 
-On disconnect, send failure, or cancellation of the request task, the middleware
-sets the thread-safe cancellation event **before** cancelling the async waiter.
+On a disconnect before response completion, send failure, receive-pump failure,
+or cancellation of the request task, the middleware sets the thread-safe
+cancellation event **before** cancelling the async waiter.
 Owned thread calls drain before runtime cleanup and admission release. Cancelling
 an awaiter alone cannot terminate a Python thread.
 
@@ -62,8 +66,11 @@ the client has gone away.
   endpoint. Cancelling a foreground wait does not cancel an already submitted
   durable Job. Normal suspension and checkpoint/resume continue to work.
 - A resumed execution with an unknown outcome retains its checkpoint claim;
-  it is not automatically replayed. A clean cancelled result can finalize its
-  claim using the existing store transition.
+  it is not automatically replayed. Once a cancelled execution's cleanup is
+  confirmed, its original task is discoverable for explicit review and restart.
+  Suspended checkpoints and interrupted tasks are available through
+  `GET /api/runs` and the playground's **Fetch unfinished tasks** action. See
+  [task recovery](run-recovery.md) for the distinction between Resume and restart.
 - Upload/OCR, corpus publication, and account routes are outside this foreground
   middleware. Their existing timeout and capacity policies are unchanged.
 - Detection starts when the ASGI server reports connection loss. Network failure

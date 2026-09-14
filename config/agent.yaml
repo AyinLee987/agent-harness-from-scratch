@@ -16,7 +16,7 @@
 auth:
   enabled: true
   # Accounts are provisioned locally with: python -m app.users USERNAME
-  allow_registration: false
+  allow_registration: true
   # Absolute session lifetime; each user may hold at most five sessions.
   session_seconds: 43200
   # Each scrypt operation uses approximately 128 MiB. Admission rejects excess work.

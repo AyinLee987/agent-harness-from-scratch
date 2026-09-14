@@ -85,8 +85,6 @@ class MemoryCandidate:
     source_type: str = "unknown"
     source_ref: str = ""
     source_run_id: Optional[str] = None
-    confidence: float = 1.0
-    importance: float = 0.5
     sensitivity: Sensitivity = Sensitivity.NORMAL
     verification_status: str = "unverified"
     retention_policy: RetentionPolicy = RetentionPolicy.EXPLICIT_DELETE_ONLY
@@ -123,8 +121,6 @@ class MemoryRecord:
     source_type: str
     source_ref: str = ""
     source_run_id: Optional[str] = None
-    confidence: float = 1.0
-    importance: float = 0.5
     sensitivity: Sensitivity = Sensitivity.NORMAL
     verification_status: str = "unverified"
     status: MemoryStatus = MemoryStatus.ACTIVE
@@ -169,8 +165,6 @@ class MemoryRecord:
             source_type=candidate.source_type,
             source_ref=candidate.source_ref,
             source_run_id=candidate.source_run_id,
-            confidence=max(0.0, min(1.0, candidate.confidence)),
-            importance=max(0.0, min(1.0, candidate.importance)),
             sensitivity=candidate.sensitivity,
             verification_status=candidate.verification_status,
             version=version,

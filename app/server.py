@@ -16,9 +16,11 @@ Endpoints
 from __future__ import annotations
 
 import asyncio
+import base64
 import hmac
 import json
 import logging
+import math
 import os
 import sys
 import threading
@@ -131,6 +133,8 @@ from agent import (
     tool,
 )
 from agent.async_utils import run_in_thread
+from agent.execution_control import get_execution_control
+from agent.memory.dictionary import SemanticDictionary, SQLiteSemanticDictionaryStore
 from agent.memory.errors import MemoryNotFoundError, MemoryProtectedError
 from agent.memory.models import MemoryCandidate, MemoryProposal, MemoryRecord, RunCompletedEvent
 from agent.mcp.tool import MCPTool
@@ -158,6 +162,8 @@ from agent.trigger.events import (
 from agent.trigger.react_loop import SUSPENDED_STOP_REASON
 from app.config import load_agent_config, retry_policy
 from app.request_lifetime import RequestCancellationMiddleware
+from app.run_recovery import RequestRun
+from agent.state.checkpoints import RunStatus
 from app.streaming import OwnedStreamingResponse, StreamLifetime
 from app.worker_cleanup import close_worker_runtime
 
@@ -691,15 +697,26 @@ def _start_memory():
         model=model, api_key=api_key, base_url=base_url, provider_name="memory",
     )
     repository = SQLiteMemoryRepository(db_path)
+    dictionary = None
+    dictionary_store = None
     try:
         if pipeline == "consolidated":
             from agent.memory.extraction import LLMMemoryExtractor
             from agent.memory.consolidation import LLMMemoryConsolidator
 
+            dictionary_store = SQLiteSemanticDictionaryStore(
+                os.getenv("MEMORY_DICTIONARY_DB_PATH", "data/memory_dictionary.sqlite")
+            )
+            dictionary = SemanticDictionary(
+                embeddings, store=dictionary_store, include_common_definitions=True,
+            )
             manager = MemoryManager(
                 embeddings, repository=repository,
-                extractor=LLMMemoryExtractor(_build_fast_llm(), explicit_only=implicit != "1"),
+                extractor=LLMMemoryExtractor(
+                    _build_fast_llm(), explicit_only=implicit != "1", semantic_dictionary=dictionary,
+                ),
                 consolidator=LLMMemoryConsolidator(_build_fast_llm()),
+                semantic_dictionary=dictionary,
             )
         else:
             manager = MemoryManager(
@@ -709,6 +726,8 @@ def _start_memory():
         restored = manager.rebuild_index()
         manager.resume_consolidation(namespace=MEMORY_NAMESPACE, subject_id=MEMORY_SUBJECT_ID, limit=8)
     except Exception:
+        if dictionary_store is not None:
+            dictionary_store.close()
         repository.close()
         raise
     MEMORY_MANAGER = manager
@@ -833,6 +852,7 @@ def _build_leader_runtime(
     analyst_base_tools.register_many(sandbox_tools)
     worker_rag = RAG_PIPELINE
     worker_memory = MEMORY_MANAGER
+    worker_dictionary = getattr(worker_memory, "semantic_dictionary", None)
     subject_id = memory_subject(MEMORY_SUBJECT_ID)
     generalist_base_tools = _copy_tools(*REGISTRY.names())
     generalist_base_tools.register_many(sandbox_tools)
@@ -852,6 +872,9 @@ def _build_leader_runtime(
     if worker_memory is not None:
         generalist_names.extend(["memory_search", "memory_details"])
         generalist_bounded.extend(["memory_search", "memory_details"])
+    if worker_dictionary is not None:
+        generalist_names.append("memory_dictionary_search")
+        generalist_bounded.append("memory_dictionary_search")
     if skill_provider is not None:
         generalist_names.extend(_SKILL_TOOL_NAMES)
     research_names = research_base_tools.names()
@@ -955,6 +978,10 @@ def _build_leader_runtime(
             worker_tools.register(worker_memory.as_details_tool(
                 namespace=MEMORY_NAMESPACE, subject_id=subject_id,
             ))
+        if worker_dictionary is not None:
+            worker_tools.register(worker_dictionary.as_search_tool(
+                namespace=MEMORY_NAMESPACE, subject_id=subject_id,
+            ))
         execution = BoundedToolExecution(
             CONFIG.run_budget.subagent_timeout_seconds,
             process_safe_tools=generalist_process_safe,
@@ -1019,6 +1046,8 @@ def _build_leader_runtime(
     if worker_memory is not None:
         generalist_capabilities.append("memory_recall")
         generalist_dependencies["memory_recall"] = ["memory_search", "memory_details"]
+        if worker_dictionary is not None:
+            generalist_dependencies["memory_recall"].append("memory_dictionary_search")
     if skill_provider is not None:
         generalist_capabilities.append("skills")
         generalist_dependencies["skills"] = list(_SKILL_TOOL_NAMES)
@@ -1062,6 +1091,10 @@ def _build_leader_runtime(
             namespace=MEMORY_NAMESPACE, subject_id=subject_id,
         ))
         leader_registry.register(MEMORY_MANAGER.as_details_tool(
+            namespace=MEMORY_NAMESPACE, subject_id=subject_id,
+        ))
+    if worker_dictionary is not None:
+        leader_registry.register(worker_dictionary.as_search_tool(
             namespace=MEMORY_NAMESPACE, subject_id=subject_id,
         ))
     leader_registry.register_many(orchestrator.leader_tools())
@@ -1240,10 +1273,10 @@ def _start_session_store() -> SessionMemoryStore:
 
 
 def _start_jobs():
-    """Build the durable job runner and checkpoint store, if jobs are on."""
+    """Always open durable request storage; optionally start background jobs."""
 
     if not CONFIG.jobs.enabled:
-        return None, InMemoryCheckpointStore()
+        return None, SQLiteCheckpointStore(os.getenv("CHECKPOINT_DB_PATH", "data/checkpoints.sqlite"))
     if any(name in CONFIG.jobs.long_running for name in _SKILL_TOOL_NAMES):
         raise ValueError("Skill reading tools cannot be configured as long-running jobs.")
     runner = JobRunner(
@@ -1282,6 +1315,38 @@ def _start_jobs():
 def _request_job_runner():
     user = current_user.get()
     return UserJobRunner(JOB_RUNNER, user) if JOB_RUNNER is not None and user else JOB_RUNNER
+
+
+def _migrate_checkpoint_users() -> None:
+    """Bind legacy records only through their existing authenticated ownership."""
+    service = getattr(app.state, "auth_service", None)
+    if not CONFIG.auth.enabled or service is None:
+        return
+    before = None
+    while True:
+        rows = CHECKPOINT_STORE.list_for_user(None, limit=100, before=before)
+        if not rows:
+            return
+        for row in rows:
+            user_id = service.store.resource_owner("run", row.run_id)
+            if user_id is not None:
+                CHECKPOINT_STORE.assign_user(row.run_id, user_id)
+        before = (rows[-1].created_at, rows[-1].run_id)
+
+
+def _new_request_run(task: str, conversation_id: Optional[str], max_steps: Optional[int] = None) -> RequestRun:
+    if not task.strip() or len(task) > 65536:
+        raise HTTPException(422, "Task must contain between 1 and 65536 characters.")
+    conversation_key(conversation_id)
+    user = current_user.get()
+    register = None
+    if user is not None:
+        owner_store = app.state.auth_service.store
+        register = lambda run_id: owner_store.own_resource("run", run_id, user.user_id)
+    return RequestRun(
+        CHECKPOINT_STORE, task, conversation_id, user.user_id if user else None,
+        max_steps=max_steps, register_owner=register,
+    )
 
 
 def _register_job_tools(registry: ToolRegistry) -> ToolRegistry:
@@ -1362,6 +1427,7 @@ async def lifespan(_app: FastAPI):
         await asyncio.to_thread(_start_memory)
         SESSION_STORE = await asyncio.to_thread(_start_session_store)
         JOB_RUNNER, CHECKPOINT_STORE = await asyncio.to_thread(_start_jobs)
+        await asyncio.to_thread(_migrate_checkpoint_users)
         if _fetch_mcp_enabled():
             try:
                 from agent.mcp import MCPManager, MCPServerConfig, uv_tool_command
@@ -1397,6 +1463,9 @@ async def lifespan(_app: FastAPI):
             # process can see that they were interrupted.
             await asyncio.to_thread(JOB_RUNNER.close)
         JOB_RUNNER = None
+        if isinstance(CHECKPOINT_STORE, SQLiteCheckpointStore):
+            await asyncio.to_thread(CHECKPOINT_STORE.close)
+        CHECKPOINT_STORE = InMemoryCheckpointStore()
         if manager is not None:
             await asyncio.to_thread(manager.close)
         MCP_MANAGER = None
@@ -1408,8 +1477,12 @@ async def lifespan(_app: FastAPI):
         RAG_REPOSITORY = None
         RAG_PIPELINE = None
         RAG_INGESTION = None
-        if MEMORY_MANAGER is not None and isinstance(MEMORY_MANAGER.repository, SQLiteMemoryRepository):
-            await asyncio.to_thread(MEMORY_MANAGER.repository.close)
+        if MEMORY_MANAGER is not None:
+            dictionary = getattr(MEMORY_MANAGER, "semantic_dictionary", None)
+            if dictionary is not None:
+                await asyncio.to_thread(dictionary.close)
+            if isinstance(MEMORY_MANAGER.repository, SQLiteMemoryRepository):
+                await asyncio.to_thread(MEMORY_MANAGER.repository.close)
         MEMORY_MANAGER = None
         if isinstance(SESSION_STORE, SQLiteSessionStore):
             await asyncio.to_thread(SESSION_STORE.close)
@@ -1840,6 +1913,21 @@ async def reject_pending_memory(candidate_id: str) -> Dict[str, Any]:
 
 @app.post("/api/run", response_model=RunResponse)
 async def run(req: RunRequest):
+    recovery = _new_request_run(req.task, req.conversation_id, req.max_steps)
+    try:
+        await run_in_thread(recovery.begin)
+        response = await _run_request(req, recovery)
+        if response.stop_reason == "finished":
+            await run_in_thread(recovery.complete)
+        return response
+    except HTTPException:
+        await run_in_thread(recovery.complete)
+        raise
+    finally:
+        await run_in_thread(recovery.interrupt)
+
+
+async def _run_request(req: RunRequest, recovery: RequestRun):
     """Run the request through a Leader with optional delegation tools.
 
     Stateless by default, matching every run before this endpoint knew
@@ -1884,7 +1972,14 @@ async def run(req: RunRequest):
             try:
                 result = orchestrator.run_leader(leader, plan.task)
             finally:
-                close_worker_runtime(orchestrator, execution_policy=getattr(leader, "tool_execution", None))
+                try:
+                    unfinished = close_worker_runtime(orchestrator, execution_policy=getattr(leader, "tool_execution", None))
+                except BaseException:
+                    recovery.preserve_claim()
+                    raise
+                if unfinished:
+                    recovery.preserve_claim()
+                    raise HTTPException(503, "Worker cleanup is still pending. Fetch unfinished tasks to inspect this run.")
             result, subagents = _worker_result_snapshot(orchestrator, result)
             return result, subagents, routing
 
@@ -1898,7 +1993,7 @@ async def run(req: RunRequest):
         # produced an answer, and persisting a half-finished one would
         # show up as the assistant's reply on the next reload.
         run_id = await run_in_thread(
-            _save_checkpoint, req.task, result, req.conversation_id
+            _save_checkpoint, req.task, result, req.conversation_id, recovery=recovery
         )
         return RunResponse.from_result(
             result, conversation_id=req.conversation_id, run_id=run_id,
@@ -1913,8 +2008,10 @@ async def run(req: RunRequest):
 
 
 def _save_checkpoint(
-    task: str, result, conversation_id: Optional[str]
+    task: str, result, conversation_id: Optional[str], *, recovery: Optional[RequestRun] = None,
 ) -> str:
+    if recovery is not None:
+        return recovery.suspend(result)
     run_id = uuid.uuid4().hex[:12]
     user = current_user.get()
     if user is not None:
@@ -1926,6 +2023,7 @@ def _save_checkpoint(
             checkpoint=result.checkpoint or {},
             pending_job_ids=list(result.pending_job_ids),
             conversation_id=conversation_id,
+            user_id=user.user_id if user is not None else None,
         )
     )
     log_event(
@@ -1962,32 +2060,94 @@ async def cancel_job(job_id: str):
     return job.to_dict(include_result=False)
 
 
-@app.get("/api/runs/{run_id}")
-async def suspended_run(run_id: str):
-    """Whether a suspended run is ready to resume, and what it is waiting on."""
-
-    stored = await asyncio.to_thread(CHECKPOINT_STORE.load, run_id)
-    if stored is None:
-        raise HTTPException(404, f"Unknown or already-resumed run_id {run_id!r}.")
+def _unfinished_payload(stored: RunCheckpoint) -> Dict[str, Any]:
     jobs = []
-    if JOB_RUNNER is not None:
+    runner = _request_job_runner()
+    if runner is not None:
         for job_id in stored.pending_job_ids:
-            job = await asyncio.to_thread(_request_job_runner().get, job_id)
+            job = runner.get(job_id)
             if job is not None:
-                jobs.append(job.to_dict(include_result=False))
+                jobs.append({"job_id": job.job_id, "tool_name": job.tool_name,
+                             "status": job.status.value, "progress": job.progress[:1000]})
+    state = RunStatus(stored.status)
+    status = "claimed" if stored.claim_owner and state != RunStatus.RUNNING else state.value
+    resumable = state == RunStatus.SUSPENDED and not stored.claim_owner
+    ready = (resumable and len(jobs) == len(stored.pending_job_ids)
+             and all(job["status"] not in ("pending", "running") for job in jobs))
+    messages = {
+        "running": "Execution or cleanup is in progress. After a server crash, operator review is required.",
+        "claimed": "A resume attempt owns this task. Do not replay it while its outcome is unknown.",
+        "interrupted": "There is no resumable checkpoint. Review the original task before restarting; earlier actions may already have completed.",
+        "suspended": "Ready to resume." if ready else "Waiting for background jobs or unavailable job records. Refresh to check again.",
+    }
     return {
         "run_id": stored.run_id,
-        "status": "claimed" if stored.claim_owner else "suspended",
+        "status": status,
         "task": stored.task,
         "conversation_id": stored.conversation_id,
+        "created_at": stored.created_at,
+        "updated_at": stored.updated_at,
         "pending_jobs": jobs,
-        "ready": (
-            not stored.claim_owner
-            and bool(jobs)
-            and len(jobs) == len(stored.pending_job_ids)
-            and all(job["status"] not in ("pending", "running") for job in jobs)
-        ),
+        "ready": ready,
+        "resume_available": resumable,
+        "restart_available": state == RunStatus.INTERRUPTED and not stored.claim_owner,
+        "message": messages[status],
     }
+
+
+@app.get("/api/runs")
+async def unfinished_runs(limit: int = 20, cursor: Optional[str] = None) -> Dict[str, Any]:
+    """Discover only this account's unfinished work; reading never starts execution."""
+    if isinstance(limit, bool) or not 1 <= limit <= 100:
+        raise HTTPException(422, "Limit must be between 1 and 100.")
+    before = None
+    if cursor is not None:
+        try:
+            if len(cursor) > 256:
+                raise ValueError()
+            value = json.loads(base64.b64decode(cursor, altchars=b"-_", validate=True))
+            if (not isinstance(value, list) or len(value) != 2
+                    or isinstance(value[0], bool) or not isinstance(value[0], (int, float))
+                    or not math.isfinite(value[0]) or not isinstance(value[1], str)
+                    or not 1 <= len(value[1]) <= 128):
+                raise ValueError()
+            before = (float(value[0]), value[1])
+        except (ValueError, TypeError, UnicodeError):
+            raise HTTPException(422, "Invalid unfinished-task cursor.") from None
+    user = current_user.get()
+    store = CHECKPOINT_STORE
+
+    def discover() -> Dict[str, Any]:
+        rows = store.list_for_user(user.user_id if user else None, limit=limit + 1, before=before)
+        selected = rows[:limit]
+        next_cursor = None
+        if len(rows) > limit:
+            last = selected[-1]
+            next_cursor = base64.urlsafe_b64encode(json.dumps([last.created_at, last.run_id]).encode()).decode()
+        return {"runs": [_unfinished_payload(row) for row in selected], "next_cursor": next_cursor}
+
+    return await run_in_thread(discover)
+
+
+@app.get("/api/runs/{run_id}")
+async def suspended_run(run_id: str):
+    stored = await run_in_thread(CHECKPOINT_STORE.load, run_id)
+    if stored is None:
+        raise HTTPException(404, f"Unknown or already-resumed run_id {run_id!r}.")
+    return await run_in_thread(_unfinished_payload, stored)
+
+
+@app.delete("/api/runs/{run_id}")
+async def dismiss_run(run_id: str) -> Dict[str, bool]:
+    """Dismiss a stopped record without cancelling its independently owned Jobs."""
+    store = CHECKPOINT_STORE
+    def dismiss() -> Dict[str, bool]:
+        if store.load(run_id) is None:
+            raise HTTPException(404, "Unfinished task not found.")
+        if not store.delete(run_id):
+            raise HTTPException(409, "This task is still owned by an execution and cannot be dismissed.")
+        return {"dismissed": True}
+    return await run_in_thread(dismiss)
 
 
 @app.post("/api/runs/{run_id}/resume", response_model=RunResponse)
@@ -2000,6 +2160,7 @@ async def resume_run(run_id: str):
     """
 
     checkpoint_store = CHECKPOINT_STORE
+    control = get_execution_control()
 
     def execute():
         owner_id = uuid.uuid4().hex[:12]
@@ -2014,17 +2175,26 @@ async def resume_run(run_id: str):
             )
 
         execution_started = False
+        cleanup_pending = False
         try:
             with _admission():
-                orchestrator, leader = _build_leader_runtime()
+                build_options = {"max_steps": stored.max_steps} if stored.max_steps is not None else {}
+                orchestrator, leader = _build_leader_runtime(**build_options)
                 try:
                     execution_started = True
                     result = orchestrator.run_leader(
                         leader, stored.task, resume_from=stored.checkpoint
                     )
                 finally:
-                    close_worker_runtime(orchestrator, execution_policy=getattr(leader, "tool_execution", None))
+                    # A cleanup exception leaves execution ownership unresolved.
+                    cleanup_pending = True
+                    cleanup_pending = bool(close_worker_runtime(
+                        orchestrator, execution_policy=getattr(leader, "tool_execution", None),
+                    ))
                 result, subagents = _worker_result_snapshot(orchestrator, result)
+
+            if cleanup_pending:
+                raise HTTPException(503, "Worker cleanup is still pending. Fetch unfinished tasks to inspect this run.")
 
             if result.stop_reason == "context_integrity" and getattr(result, "preparation_failed", False):
                 # Preparation stopped before execution. Keep the original
@@ -2054,8 +2224,15 @@ async def resume_run(run_id: str):
                     subagents=subagents,
                 )
 
-            if not checkpoint_store.complete_claim(run_id, owner_id, stored.revision):
-                raise RuntimeError("Lost checkpoint ownership while completing.")
+            if result.stop_reason == "cancelled" or (control is not None and control.cancel_event.is_set()):
+                if not cleanup_pending:
+                    checkpoint_store.release_claim(
+                        run_id, owner_id, stored.revision, checkpoint=replace(
+                            stored, status=RunStatus.INTERRUPTED, checkpoint={}, pending_job_ids=[],
+                        ),
+                    )
+                return RunResponse.from_result(result, conversation_id=stored.conversation_id, subagents=subagents)
+
             if stored.conversation_id:
                 provider = SessionContextProvider(
                     SESSION_STORE,
@@ -2064,13 +2241,24 @@ async def resume_run(run_id: str):
                     recent_window=CONFIG.session.recent_window,
                     summarize_beyond=CONFIG.session.summarize_beyond,
                 )
-                provider.record_turn(stored.task, result.answer)
+                if stored.user_message_recorded:
+                    provider.record_assistant_message(result.answer)
+                else:
+                    provider.record_turn(stored.task, result.answer)
+            if not checkpoint_store.complete_claim(run_id, owner_id, stored.revision):
+                raise RuntimeError("Lost checkpoint ownership while completing.")
             return RunResponse.from_result(
                 result, conversation_id=stored.conversation_id, subagents=subagents,
             )
         except BaseException:
             if not execution_started:
                 checkpoint_store.release_claim(run_id, owner_id, stored.revision)
+            elif control is not None and control.cancel_event.is_set() and not cleanup_pending:
+                checkpoint_store.release_claim(
+                    run_id, owner_id, stored.revision, checkpoint=replace(
+                        stored, status=RunStatus.INTERRUPTED, checkpoint={}, pending_job_ids=[],
+                    ),
+                )
             raise
 
     try:
@@ -2162,9 +2350,12 @@ async def stream(
             summarize_beyond=CONFIG.session.summarize_beyond,
         )
 
-    # Admission precedes HTTP headers so overload remains a real 429/503.
+    # Metadata survives the connection; admission still precedes HTTP headers.
+    recovery = _new_request_run(task, conversation_id)
     lifetime = StreamLifetime()
+    lifetime.add_cleanup(recovery.interrupt)
     try:
+        await run_in_thread(recovery.begin)
         await lifetime.acquire(_admission)
         plan = await run_in_thread(_plan_run, task)
         take_direct = plan.route is Route.DIRECT and CONFIG.router.act_on_direct
@@ -2173,9 +2364,24 @@ async def stream(
             attach_rag=plan.needs_retrieval,
             skill_names=plan.skill_names,
         )
-        lifetime.add_cleanup(lambda: close_worker_runtime(orchestrator, execution_policy=getattr(agent, "tool_execution", None)))
+        runtime_closed = False
+        def close_runtime() -> None:
+            nonlocal runtime_closed
+            if runtime_closed:
+                return
+            runtime_closed = True
+            try:
+                unfinished = close_worker_runtime(orchestrator, execution_policy=getattr(agent, "tool_execution", None))
+            except BaseException:
+                recovery.preserve_claim()
+                raise
+            if unfinished:
+                recovery.preserve_claim()
+                raise RuntimeError("Worker cleanup is still pending; execution ownership is retained.")
+        lifetime.add_cleanup(close_runtime)
         leader_registry = agent.tools
     except GatewayError as exc:
+        await run_in_thread(recovery.complete)
         await lifetime.aclose()
         raise _gateway_http_error(exc) from exc
     except BaseException:
@@ -2204,6 +2410,7 @@ async def stream(
         try:
             if session_provider is not None:
                 await run_in_thread(session_provider.record_user_message, task)
+                recovery.mark_user_message_recorded()
             yield _sse("routing", _routing_payload(plan))
             if take_direct:
                 # Buffered rather than streamed through, deliberately: a
@@ -2224,6 +2431,7 @@ async def stream(
                     yield _sse("start", {
                         "task": task,
                         "tools": [],
+                        "request_run_id": recovery.record.run_id,
                         "root_run_id": "",
                         "conversation_id": conversation_id,
                         "route": plan.route.value,
@@ -2232,6 +2440,13 @@ async def stream(
                         if event == "answer":
                             final_answer = data["text"]
                         yield _sse(event, data)
+                    await run_in_thread(close_runtime)
+                    if session_provider is not None and final_answer is not None:
+                        await run_in_thread(
+                            session_provider.record_assistant_message, final_answer
+                        )
+                    if final_answer is not None:
+                        await run_in_thread(recovery.complete)
                     yield _sse("done", {
                         **stats,
                         "success": True,
@@ -2241,10 +2456,6 @@ async def stream(
                         "conversation_id": conversation_id,
                         "route": plan.route.value,
                     })
-                    if session_provider is not None and final_answer is not None:
-                        await run_in_thread(
-                            session_provider.record_assistant_message, final_answer
-                        )
                     return
                 yield _sse("routing", _routing_payload(plan, phase="escalated"))
 
@@ -2260,6 +2471,7 @@ async def stream(
                 )
                 yield _sse("start", {
                     "task": task,
+                    "request_run_id": recovery.record.run_id,
                     "tools": leader_registry.names(),
                     "root_run_id": root_run_id,
                     "conversation_id": conversation_id,
@@ -2292,9 +2504,11 @@ async def stream(
                     elapsed_ms=round((time.perf_counter() - stream_started) * 1000, 2),
                 )
 
+            # Do not publish a resumable snapshot until its old runtime stops.
+            await run_in_thread(close_runtime)
             if stop_reason == SUSPENDED_STOP_REASON and result is not None:
                 suspended_run_id = await run_in_thread(
-                    _save_checkpoint, task, result, conversation_id
+                    _save_checkpoint, task, result, conversation_id, recovery=recovery
                 )
                 yield _sse("suspended", {
                     "run_id": suspended_run_id,
@@ -2331,6 +2545,8 @@ async def stream(
                 root_run_id, include_trajectory=True
             )
             accounting = orchestrator.token_budget_for_run(root_run_id)
+            if stop_reason == "finished":
+                await run_in_thread(recovery.complete)
             yield _sse("done", {
                 "steps": steps,
                 "tokens": (accounting["total_tokens"] if accounting is not None else

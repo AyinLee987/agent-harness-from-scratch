@@ -1084,3 +1084,393 @@ test('stopped and cleared runs cannot append late routing or RAG cards to a new 
   assert.match(trace.textContent, /new evidence/);
   assert.doesNotMatch(trace.textContent, /old evidence|late evidence|late route|stale stream/);
 });
+
+function unfinishedTask(extra = {}) {
+  return {
+    run_id: 'saved-run', task: 'Analyze the saved report', conversation_id: 'saved-conversation',
+    status: 'suspended', ready: true, resume_available: true, restart_available: false,
+    created_at: 1789200000, updated_at: 1789200010, pending_jobs: [], ...extra,
+  };
+}
+
+function seedUnfinished(harness, items = [unfinishedTask()]) {
+  harness.context.__unfinishedItems = items;
+  harness.evaluate('unfinishedItems = __unfinishedItems; unfinishedOpen = true; renderUnfinished();');
+}
+
+test('unfinished tasks are fetched only on user request and pagination never resumes work', async () => {
+  const calls = [];
+  const harness = createHarness(async (url, options) => {
+    calls.push({ url, options });
+    return jsonResponse(calls.length === 1
+      ? { runs: [unfinishedTask()], next_cursor: 'page+two/&' }
+      : { runs: [unfinishedTask({ run_id: 'second', task: 'Another task' })], next_cursor: null });
+  });
+  assert.equal(calls.length, 0);
+  harness.context.toggleUnfinished(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].url, /\/api\/runs\?limit=20$/);
+  assert.equal(harness.document.getElementById('unfinished-panel').hidden, false);
+  assert.match(harness.document.getElementById('unfinished-body').textContent, /Analyze the saved report/);
+  assert.equal(harness.document.getElementById('unfinished-more').hidden, false);
+  await harness.context.refreshUnfinished(true);
+  assert.match(calls[1].url, /cursor=page%2Btwo%2F%26/);
+  assert.equal(harness.evaluate('unfinishedItems.length'), 2);
+  assert.equal(harness.document.getElementById('unfinished-more').hidden, true);
+  assert.ok(calls.every(call => call.options.method !== 'POST'));
+});
+
+test('unfinished cards show human task details safely and allow only explicit eligible actions', () => {
+  const harness = createHarness();
+  const malicious = '<img src=x onerror=alert(1)>';
+  seedUnfinished(harness, [
+    unfinishedTask({ task: malicious, message: malicious, pending_jobs: [{ status: 'running' }] }),
+    unfinishedTask({ run_id: 'waiting', ready: false }),
+    unfinishedTask({ run_id: 'claimed', status: 'claimed' }),
+    unfinishedTask({ run_id: 'running', status: 'running' }),
+    unfinishedTask({ run_id: 'stopped', status: 'interrupted', restart_available: true }),
+  ]);
+  const body = harness.document.getElementById('unfinished-body');
+  assert.match(body.textContent, /<img src=x onerror=alert\(1\)>/);
+  assert.equal(body.querySelectorAll('img').length, 0);
+  assert.match(body.textContent, /1 running/);
+  assert.match(body.textContent, /Resume already started/);
+  assert.deepEqual(body.querySelectorAll('button').map(button => button.disabled), [false, true, true, true, false, false]);
+  assert.equal(body.querySelectorAll('button').at(-2).textContent, 'Review and restart');
+});
+
+test('closing or changing accounts discards delayed unfinished-list responses', async () => {
+  for (const changeAccount of [false, true]) {
+    const late = deferred();
+    let signal;
+    const harness = createHarness(async (_url, options) => { signal = options.signal; return late.promise; });
+    harness.context.toggleUnfinished(true);
+    if (changeAccount) harness.context.showLogin('Account changed');
+    else harness.context.toggleUnfinished(false);
+    late.resolve(jsonResponse({ runs: [unfinishedTask({ task: 'Old private task' })] }));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(signal.aborted, true);
+    assert.equal(harness.document.getElementById('unfinished-panel').hidden, true);
+    assert.doesNotMatch(harness.document.getElementById('unfinished-body').textContent, /Old private task/);
+  }
+});
+
+test('a newer unfinished refresh wins over a late older page', async () => {
+  const responses = [deferred(), deferred()];
+  let count = 0;
+  const harness = createHarness(() => responses[count++].promise);
+  harness.context.toggleUnfinished(true);
+  const refresh = harness.context.refreshUnfinished();
+  responses[1].resolve(jsonResponse({ runs: [unfinishedTask({ task: 'Current task' })] }));
+  await refresh;
+  responses[0].resolve(jsonResponse({ runs: [unfinishedTask({ task: 'Outdated task' })] }));
+  await new Promise(resolve => setImmediate(resolve));
+  const body = harness.document.getElementById('unfinished-body');
+  assert.match(body.textContent, /Current task/);
+  assert.doesNotMatch(body.textContent, /Outdated task/);
+});
+
+test('resume discovers a missing local conversation and renders its answer and metrics there', async () => {
+  const calls = [];
+  const harness = createHarness(async (url, options) => {
+    calls.push({ url, options });
+    if (url.includes('/api/conversations/')) return jsonResponse({ messages: [{ role: 'user', content: 'Analyze the saved report' }] });
+    return jsonResponse({ success: true, stop_reason: 'finished', answer: 'Recovered **answer**', conversation_id: 'saved-conversation', steps: 4, tokens: 321, subagents: [] });
+  });
+  seedUnfinished(harness);
+  await harness.context.recoverUnfinished('saved-run');
+  assert.equal(harness.evaluate('currentConversationId'), 'saved-conversation');
+  assert.equal(harness.evaluate("conversations.find(item => item.id === 'saved-conversation').title"), 'Analyze the saved report');
+  assert.equal(calls.length, 2);
+  assert.match(calls[1].url, /\/api\/runs\/saved-run\/resume$/);
+  assert.equal(calls[1].options.method, 'POST');
+  assert.equal(calls[0].options.signal, calls[1].options.signal);
+  assert.match(harness.eventText(), /Recovered \*\*answer\*\*/);
+  assert.equal(harness.evaluate("visibleMessages.filter(item => item.role === 'user').length"), 1);
+  assert.equal(harness.document.getElementById('metric-status').textContent, 'Completed');
+  assert.equal(harness.document.getElementById('metric-tokens').textContent, '321');
+  assert.equal(harness.evaluate('activeRun'), null);
+  assert.equal(harness.evaluate('unfinishedItems.length'), 0);
+});
+
+test('repeated resume clicks and Send cannot launch another turn while history is loading', async () => {
+  const history = deferred();
+  const calls = [];
+  const harness = createHarness(async (url, options) => {
+    calls.push({ url, options });
+    if (url.includes('/api/conversations/')) return history.promise;
+    return jsonResponse({ success: true, stop_reason: 'finished', answer: 'Done' });
+  });
+  seedUnfinished(harness);
+  const first = harness.context.recoverUnfinished('saved-run');
+  const active = harness.evaluate('activeRun');
+  await harness.context.recoverUnfinished('saved-run');
+  await harness.context.run('another task');
+  assert.equal(harness.evaluate('activeRun'), active);
+  assert.equal(calls.length, 1);
+  history.resolve(jsonResponse({ messages: [] }));
+  await first;
+  assert.equal(calls.filter(call => call.options.method === 'POST').length, 1);
+});
+
+test('Disconnect aborts a resume and late JSON cannot replace a newer turn', async () => {
+  const resume = deferred();
+  const next = deferred();
+  const calls = [];
+  const harness = createHarness(async (url, options) => {
+    calls.push({ url, options });
+    if (url.includes('/api/conversations/')) return jsonResponse({ messages: [] });
+    if (url.endsWith('/resume')) return resume.promise;
+    return next.promise;
+  });
+  seedUnfinished(harness);
+  const old = harness.context.recoverUnfinished('saved-run');
+  await new Promise(resolve => setImmediate(resolve));
+  const signal = calls.find(call => call.url.endsWith('/resume')).options.signal;
+  harness.context.stop();
+  assert.equal(signal.aborted, true);
+  assert.equal(harness.document.getElementById('metric-status').textContent, 'Disconnected');
+  const current = harness.context.run('new task');
+  const replacement = harness.evaluate('activeRun');
+  resume.resolve(jsonResponse({ success: true, stop_reason: 'finished', answer: 'Late recovered answer' }));
+  await old;
+  assert.equal(harness.evaluate('activeRun'), replacement);
+  assert.doesNotMatch(harness.eventText(), /Late recovered answer/);
+  next.resolve(doneStream());
+  await current;
+});
+
+test('Disconnect during recovery history loading prevents the resume POST', async () => {
+  const history = deferred();
+  const calls = [];
+  const harness = createHarness(async (url, options) => { calls.push({ url, options }); return history.promise; });
+  seedUnfinished(harness);
+  const opening = harness.context.recoverUnfinished('saved-run');
+  harness.context.stop();
+  assert.equal(harness.elements.get('welcome').hidden, true);
+  history.resolve(jsonResponse({ messages: [{ role: 'assistant', content: 'Late history' }] }));
+  await opening;
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].options.signal.aborted, true);
+  assert.equal(harness.evaluate('activeRun'), null);
+  assert.doesNotMatch(harness.eventText(), /Late history/);
+});
+
+test('changing accounts while reading a resumed JSON body clears all private recovery state', async () => {
+  const body = deferred();
+  const harness = createHarness(async url => url.includes('/api/conversations/')
+    ? jsonResponse({ messages: [] }) : { ok: true, status: 200, json: () => body.promise });
+  harness.evaluate("authEnabled = true; authUser = {user_id:'alice',username:'Alice'}");
+  seedUnfinished(harness);
+  const resuming = harness.context.recoverUnfinished('saved-run');
+  await new Promise(resolve => setImmediate(resolve));
+  harness.context.showLogin('Sign in again');
+  body.resolve({ success: true, stop_reason: 'finished', answer: 'Alice private answer' });
+  await resuming;
+  assert.equal(harness.document.getElementById('trace').textContent, '');
+  assert.equal(harness.document.getElementById('unfinished-body').textContent, '');
+  assert.equal(harness.evaluate('unfinishedItems.length'), 0);
+  assert.equal(harness.evaluate('activeRun'), null);
+});
+
+test('switching conversations while a resume is pending suppresses the old result', async () => {
+  const response = deferred();
+  const harness = createHarness(async url => url.endsWith('/resume') ? response.promise : jsonResponse({ messages: [] }));
+  seedUnfinished(harness);
+  const resuming = harness.context.recoverUnfinished('saved-run');
+  await new Promise(resolve => setImmediate(resolve));
+  await harness.context.selectConversation('another');
+  response.resolve(jsonResponse({ success: true, stop_reason: 'finished', answer: 'Wrong conversation answer' }));
+  await resuming;
+  assert.equal(harness.evaluate('currentConversationId'), 'another');
+  assert.doesNotMatch(harness.document.getElementById('trace').textContent, /Wrong conversation answer/);
+});
+
+test('interrupted tasks fill the original conversation draft without restarting automatically', async () => {
+  const calls = [];
+  const harness = createHarness(async (url, options) => { calls.push({ url, options }); return jsonResponse({ messages: [] }); });
+  seedUnfinished(harness, [unfinishedTask({ status: 'interrupted', restart_available: true, resume_available: false })]);
+  await harness.context.recoverUnfinished('saved-run', 'restart');
+  assert.equal(harness.document.getElementById('task').value, 'Analyze the saved report');
+  assert.equal(harness.evaluate('currentConversationId'), 'saved-conversation');
+  assert.equal(calls.length, 1);
+  assert.ok(calls.every(call => call.options.method !== 'POST'));
+  assert.match(harness.eventText(), /Some earlier actions may already have completed/);
+  assert.match(harness.eventText(), /select Send/);
+  assert.equal(harness.evaluate('activeRun'), null);
+});
+
+test('re-suspended resume results show a Fetch action and never auto-poll or auto-resume', async () => {
+  const calls = [];
+  const harness = createHarness(async (url, options) => {
+    calls.push({ url, options });
+    return jsonResponse(url.includes('/api/conversations/') ? { messages: [] }
+      : { success: false, stop_reason: 'suspended_on_jobs', run_id: 'saved-run', steps: 2, tokens: 10 });
+  });
+  seedUnfinished(harness);
+  await harness.context.recoverUnfinished('saved-run');
+  assert.equal(calls.length, 2);
+  assert.equal(harness.document.getElementById('metric-status').textContent, 'Waiting for background tasks');
+  assert.ok(harness.document.getElementById('trace').querySelectorAll('button').some(button => button.textContent === 'Fetch unfinished tasks'));
+  assert.equal(harness.evaluate('unfinishedItems[0].resume_available'), false);
+  assert.ok(harness.events.every(event => event.args[0] !== 'error'));
+});
+
+test('stale, missing and overloaded resume errors are visible and require a fresh status check', async () => {
+  for (const status of [404, 409, 429, 503]) {
+    const harness = createHarness(async url => url.includes('/api/conversations/') ? jsonResponse({ messages: [] })
+      : { ok: false, status, json: async () => ({ detail: `Service response ${status}` }) });
+    seedUnfinished(harness);
+    await harness.context.recoverUnfinished('saved-run');
+    assert.match(harness.eventText(), new RegExp(`Service response ${status}`));
+    assert.equal(harness.evaluate('activeRun'), null);
+    assert.equal(harness.evaluate('unfinishedItems[0].resume_available'), false);
+  }
+});
+
+test('empty and unavailable task lists show useful status without creating a turn', async () => {
+  for (const response of [jsonResponse({ runs: [], next_cursor: null }), { ok: false, status: 503, json: async () => ({ detail: 'Store unavailable' }) }]) {
+    const harness = createHarness(async () => response);
+    harness.context.toggleUnfinished(true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(harness.document.getElementById('unfinished-status').textContent, /No unfinished tasks|Store unavailable/);
+    assert.equal(harness.evaluate('activeRun'), null);
+    assert.equal(harness.document.getElementById('unfinished-refresh').disabled, false);
+  }
+});
+
+test('mismatched resume conversation and unconfirmed response never render an answer', async () => {
+  for (const result of [{ success: true, stop_reason: 'finished', conversation_id: 'wrong', answer: 'Mismatched answer' }, { answer: 'Unconfirmed answer' }]) {
+    const harness = createHarness(async url => jsonResponse(url.includes('/api/conversations/') ? { messages: [] } : result));
+    seedUnfinished(harness);
+    await harness.context.recoverUnfinished('saved-run');
+    assert.equal(harness.evaluate("visibleMessages.some(item => item.role === 'assistant')"), false);
+    assert.match(harness.eventText(), /Could not resume task/);
+  }
+});
+
+test('the visible Disconnect control names its action and suspended notices expose recovery', () => {
+  assert.match(html, /id="btn-stop"[^>]*aria-label="Disconnect current turn"/);
+  assert.match(html, /<span>Disconnect<\/span>/);
+  assert.match(html, /id="unfinished-toggle"[^>]*[\s\S]*?Fetch unfinished tasks/);
+  assert.doesNotMatch(source, /Use the service resume endpoint/);
+});
+
+test('recovery keeps drafts with their original conversation and preserves edits made while loading', async () => {
+  const loading = deferred();
+  const harness = createHarness(async url => url.includes('saved-conversation') ? loading.promise : jsonResponse({ messages: [] }));
+  harness.document.getElementById('task').value = 'Draft from the original conversation';
+  seedUnfinished(harness, [unfinishedTask({ status: 'interrupted', restart_available: true })]);
+  const opening = harness.context.recoverUnfinished('saved-run', 'restart');
+  assert.equal(harness.document.getElementById('task').value, '');
+  harness.document.getElementById('task').value = 'New draft typed while loading';
+  loading.resolve(jsonResponse({ messages: [] }));
+  await opening;
+  assert.equal(harness.document.getElementById('task').value, 'New draft typed while loading');
+  const replace = harness.document.getElementById('trace').querySelectorAll('button').find(button => button.textContent === 'Replace draft with saved task');
+  assert.ok(replace);
+  replace.dispatchEvent({ type: 'click' });
+  assert.equal(harness.document.getElementById('task').value, 'Analyze the saved report');
+  await harness.context.selectConversation('current');
+  assert.equal(harness.document.getElementById('task').value, 'Draft from the original conversation');
+  harness.context.showLogin();
+  assert.equal(harness.evaluate('conversationDrafts.size'), 0);
+});
+
+test('a delayed list cannot reinsert a completed resume as an enabled action', async () => {
+  const resume = deferred();
+  const list = deferred();
+  let listSignal;
+  const harness = createHarness(async (url, options) => {
+    if (url.endsWith('/resume')) return resume.promise;
+    if (url.includes('/api/runs?')) { listSignal = options.signal; return list.promise; }
+    return jsonResponse({ messages: [] });
+  });
+  seedUnfinished(harness);
+  const resuming = harness.context.recoverUnfinished('saved-run');
+  await new Promise(resolve => setImmediate(resolve));
+  harness.context.toggleUnfinished(true);
+  resume.resolve(jsonResponse({ success: true, stop_reason: 'finished', answer: 'Done' }));
+  await resuming;
+  assert.equal(listSignal.aborted, true);
+  list.resolve(jsonResponse({ runs: [unfinishedTask()], next_cursor: null }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(harness.evaluate('unfinishedItems.length'), 0);
+  assert.equal(harness.document.getElementById('unfinished-body').querySelectorAll('button').length, 0);
+});
+
+test('failed resume invalidates the current refreshed row rather than a captured old item', async () => {
+  const resume = deferred();
+  const harness = createHarness(async url => url.endsWith('/resume') ? resume.promise
+    : jsonResponse(url.includes('/api/runs?') ? { runs: [unfinishedTask({ task: 'Fresh list copy' })] } : { messages: [] }));
+  seedUnfinished(harness);
+  const resuming = harness.context.recoverUnfinished('saved-run');
+  await new Promise(resolve => setImmediate(resolve));
+  harness.context.toggleUnfinished(true);
+  await new Promise(resolve => setImmediate(resolve));
+  resume.resolve({ ok: false, status: 409, json: async () => ({ detail: 'Already claimed' }) });
+  await resuming;
+  assert.equal(harness.evaluate('unfinishedItems[0].task'), 'Fresh list copy');
+  assert.equal(harness.evaluate('unfinishedItems[0].resume_available'), false);
+  assert.equal(harness.document.getElementById('unfinished-body').querySelectorAll('button')[0].disabled, true);
+});
+
+test('drawer focus stays on an enabled heading and returns to visible mobile navigation', async () => {
+  const response = deferred();
+  const harness = createHarness(() => response.promise);
+  let focused = '';
+  for (const id of ['unfinished-heading', 'unfinished-refresh', 'unfinished-toggle', 'sidebar-toggle']) {
+    harness.document.getElementById(id).focus = () => { focused = id; };
+  }
+  harness.context.window.innerWidth = 390;
+  harness.context.toggleUnfinished(true);
+  assert.equal(focused, 'unfinished-heading');
+  assert.equal(harness.document.getElementById('unfinished-refresh').disabled, true);
+  harness.context.toggleUnfinished(false);
+  assert.equal(focused, 'sidebar-toggle');
+  response.resolve(jsonResponse({ runs: [] }));
+  await new Promise(resolve => setImmediate(resolve));
+});
+
+test('Dismiss removes only an interrupted record after confirmation and never cancels its jobs', async () => {
+  const dismissed = deferred();
+  const calls = [];
+  const harness = createHarness(async (url, options) => { calls.push({ url, options }); return dismissed.promise; });
+  seedUnfinished(harness, [unfinishedTask({ status: 'interrupted', restart_available: true }), unfinishedTask({ run_id: 'suspended' })]);
+  const request = harness.context.dismissUnfinished('saved-run');
+  await harness.context.dismissUnfinished('saved-run');
+  await harness.context.dismissUnfinished('suspended');
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].url, /\/api\/runs\/saved-run$/);
+  assert.equal(calls[0].options.method, 'DELETE');
+  assert.equal(harness.evaluate('unfinishedItems.length'), 2);
+  dismissed.resolve(jsonResponse({ dismissed: true }));
+  await request;
+  assert.equal(harness.evaluate('unfinishedItems.length'), 1);
+  assert.equal(harness.evaluate('unfinishedItems[0].run_id'), 'suspended');
+  assert.match(harness.document.getElementById('unfinished-status').textContent, /Background jobs were not cancelled/);
+});
+
+test('a refused dismissal retains the record and displays the server reason', async () => {
+  const harness = createHarness(async () => ({ ok: false, status: 409, json: async () => ({ detail: 'Execution still owns this task' }) }));
+  seedUnfinished(harness, [unfinishedTask({ status: 'interrupted', restart_available: true })]);
+  await harness.context.dismissUnfinished('saved-run');
+  assert.equal(harness.evaluate('unfinishedItems.length'), 1);
+  assert.match(harness.document.getElementById('unfinished-status').textContent, /Execution still owns this task/);
+  assert.equal(harness.evaluate('unfinishedBusy'), false);
+});
+
+test('activating a different account clears a same-ID conversation before its new history arrives', async () => {
+  const history = deferred();
+  const harness = createHarness(() => history.promise);
+  harness.evaluate('checkHealth = async () => {}');
+  harness.context.addMessage('assistant', 'Previous account private answer');
+  harness.storage.set('playground.conversations.bob', JSON.stringify([{ id: 'current', title: 'Bob conversation', updatedAt: 1 }]));
+  harness.context.activateUser({ user_id: 'bob', username: 'Bob' });
+  assert.equal(harness.document.getElementById('trace').textContent, '');
+  history.resolve(jsonResponse({ messages: [{ role: 'assistant', content: 'Bob answer' }] }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(harness.evaluate('visibleMessages[0].content'), 'Bob answer');
+  assert.equal(harness.evaluate('visibleMessages.length'), 1);
+});

@@ -18,8 +18,10 @@ from .consolidation import (
     ConsolidationDecision,
     MemoryConsolidator,
 )
+from .dictionary import SemanticDictionary
 from .embeddings import EmbeddingProvider, provider_dimension
 from .errors import MemoryNotFoundError, MemoryProtectedError
+from .fact_keys import validate_fact_key
 from .index import InMemoryVectorIndex, MemoryVectorIndex
 from .models import (
     MemoryAction,
@@ -58,6 +60,7 @@ class MemoryManager:
         policy: Optional[MemoryPolicy] = None,
         extractor: Optional[MemoryExtractor] = None,
         consolidator: Optional[MemoryConsolidator] = None,
+        semantic_dictionary: Optional[SemanticDictionary] = None,
         consolidation_limit: int = 12,
         ephemeral_ttl: timedelta = timedelta(hours=24),
     ) -> None:
@@ -70,6 +73,14 @@ class MemoryManager:
         )
         self.policy = policy or DefaultMemoryPolicy()
         self.extractor = extractor or NoopMemoryExtractor()
+        extractor_dictionary = getattr(self.extractor, "semantic_dictionary", None)
+        if semantic_dictionary is not None and extractor_dictionary is not None and semantic_dictionary is not extractor_dictionary:
+            raise ValueError("Extraction and publication must share the same semantic dictionary.")
+        self.semantic_dictionary = semantic_dictionary if semantic_dictionary is not None else extractor_dictionary
+        if self.semantic_dictionary is not None:
+            # Definitions constrain fact identity, so they must share the
+            # repository's commit boundary. Only their vectors are a cache.
+            self.semantic_dictionary.bind_definitions(self.repository)
         self.consolidator = consolidator or ConservativeMemoryConsolidator()
         if not isinstance(consolidation_limit, int) or isinstance(consolidation_limit, bool) or not 1 <= consolidation_limit <= 50:
             raise ValueError("consolidation_limit must be between 1 and 50.")
@@ -77,6 +88,7 @@ class MemoryManager:
         self.ephemeral_ttl = ephemeral_ttl
         self._pending: Dict[str, MemoryCandidate] = {}
         self._index_dirty = threading.Event()
+        self._dictionary_dirty = threading.Event()
         self._lock = threading.RLock()
 
     def on_run_completed(self, event: RunCompletedEvent) -> List[MemoryRecord]:
@@ -91,6 +103,8 @@ class MemoryManager:
                 reason="run_not_successful",
             )
             return []
+        if self._dictionary_dirty.is_set():
+            self._repair_dictionary()
         stored: List[MemoryRecord] = []
         staged: List[MemoryCandidate] = []
         for candidate in self.extractor.extract(event):
@@ -379,7 +393,7 @@ class MemoryManager:
         records = [record for record in self.repository.list_records(
             namespace=namespace, subject_id=subject_id, status=MemoryStatus.ACTIVE,
         ) if _available(record)]
-        records.sort(key=lambda record: (record.pinned, record.importance, record.observed_at), reverse=True)
+        records.sort(key=lambda record: (record.pinned, record.observed_at), reverse=True)
         pending = self.conflicts(namespace=namespace, subject_id=subject_id)
         disputed = {record_id for proposal in pending for record_id in proposal.related_record_ids}
         lines = [
@@ -619,9 +633,56 @@ class MemoryManager:
                 subject_id=record.subject_id,
                 kind=record.kind,
             )
+            self._publish_dictionary(record)
             count += 1
         self._index_dirty.clear()
         return count
+
+    def _repair_dictionary(self) -> None:
+        self._dictionary_dirty.clear()
+        try:
+            for record in self.repository.list_records(status=MemoryStatus.ACTIVE):
+                check_execution_control()
+                self._publish_dictionary(record)
+        except BaseException:
+            self._dictionary_dirty.set()
+            raise
+
+    def _dictionary_definition_matches(self, candidate: MemoryCandidate) -> bool:
+        if self.semantic_dictionary is None or not candidate.fact_key or not candidate.metadata.get("fact_description"):
+            return True
+        definition = self.semantic_dictionary.get(
+            fact_key=candidate.fact_key, kind=candidate.kind,
+            namespace=candidate.namespace, subject_id=candidate.subject_id,
+        )
+        if definition is None:
+            validate_fact_key(candidate.fact_key)
+        return definition is None or definition.description == candidate.metadata["fact_description"]
+
+    def _publish_dictionary(self, record: MemoryRecord) -> None:
+        """Publish derived vectors for committed, approved fact definitions.
+
+        New definitions already committed with the authoritative record.
+        Older records can register their definitions during recovery, but
+        repository checks still prevent redefining another active fact.
+        """
+
+        description = record.metadata.get("fact_description")
+        if self.semantic_dictionary is None or not record.fact_key or not description or not _available(record):
+            return
+        try:
+            check_execution_control()
+            self.semantic_dictionary.register(
+                fact_key=record.fact_key, description=description, kind=record.kind,
+                namespace=record.namespace, subject_id=record.subject_id,
+            )
+        except ControlSignal:
+            self._dictionary_dirty.set()
+            raise
+        except Exception as exc:
+            self._dictionary_dirty.set()
+            log_event(logger, logging.WARNING, "memory.dictionary.deferred",
+                      record_id=record.id, error_type=type(exc).__name__)
 
     def _consolidate(self, candidate: MemoryCandidate) -> Optional[MemoryRecord]:
         if not candidate.content.strip():
@@ -654,6 +715,11 @@ class MemoryManager:
                     related_record_ids=[record.id for record in existing],
                     reason="Automatic consolidation was unavailable; review the evidence." if existing
                     else "No existing memory in this scope to reconcile.",
+                )
+            if not self._dictionary_definition_matches(candidate):
+                decision = ConsolidationDecision(
+                    MemoryAction.CONFLICT, [record.id for record in existing],
+                    "This key now has a different dictionary meaning; dismiss and resubmit for a fresh key.",
                 )
             versions = {record.id: record.version for record in existing
                         if record.id in decision.related_record_ids}
@@ -749,6 +815,10 @@ class MemoryManager:
         if action == MemoryAction.IGNORE:
             self.repository.commit_proposal(proposal.id, record=None)
             return None
+        if not self._dictionary_definition_matches(candidate):
+            raise MemoryProtectedError(
+                "The fact key has a different dictionary meaning. Dismiss this request and submit a fresh statement."
+            )
         related = [self.repository.get(record_id) for record_id in proposal.related_record_ids]
         if any(record is None or record.status != MemoryStatus.ACTIVE
                or record.version != proposal.expected_versions.get(record.id) for record in related):
@@ -759,6 +829,8 @@ class MemoryManager:
             record = copy.deepcopy(related[0])
             record.evidence_ids = list(dict.fromkeys(record.evidence_ids + [proposal.id]))
             record.updated_at = utc_now()
+            if candidate.fact_key == record.fact_key and candidate.metadata.get("fact_description"):
+                record.metadata.setdefault("fact_description", candidate.metadata["fact_description"])
             if (candidate.metadata.get("temporal_scope", "current") == "current"
                     and _evidence_rank(candidate) >= max(2, _evidence_rank(record))):
                 record.observed_at = max(candidate.observed_at, record.observed_at)
@@ -767,7 +839,10 @@ class MemoryManager:
                 proposal.id, record=record, duplicate_version=proposal.expected_versions[record.id],
             ):
                 return None
-            return self.repository.get(record.id)
+            current = self.repository.get(record.id)
+            if current is not None:
+                self._publish_dictionary(current)
+            return current
         vector = self.embedding_provider.embed_documents([candidate.content])[0]
         dimension = provider_dimension(self.embedding_provider, vector)
         superseded = (proposal.expected_versions if replacement_versions is None else replacement_versions) if action == MemoryAction.UPDATE else {}
@@ -791,6 +866,7 @@ class MemoryManager:
             # the derived index on the next read instead of rolling memory back piecemeal.
             self._index_dirty.set()
             log_event(logger, logging.WARNING, "memory.index.deferred", record_id=record.id, error_type=type(exc).__name__)
+        self._publish_dictionary(record)
         log_event(logger, logging.INFO, "memory.write.completed", record_id=record.id, action=action.value)
         return record
 

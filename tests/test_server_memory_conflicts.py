@@ -10,6 +10,7 @@ from fastapi import HTTPException
 
 from agent import ExplicitRequestMemoryExtractor, LLMResponse, MemoryManager, MockLLM, Usage
 from agent.memory import LLMEmbeddingProvider
+from agent.memory.dictionary import SQLiteSemanticDictionaryStore
 from agent.memory.models import (
     MemoryAction, MemoryCandidate, MemoryKind, MemoryProposal,
     MemoryProposalStatus, MemoryStatus, Sensitivity,
@@ -183,6 +184,7 @@ def test_start_memory_selects_pipeline_without_network(monkeypatch, tmp_path, mo
     monkeypatch.setenv("MEMORY_EXTRACT_IMPLICIT", implicit)
     monkeypatch.setenv("MEMORY_EMBEDDING_MODEL", "test:hash")
     monkeypatch.setenv("MEMORY_DB_PATH", str(tmp_path / "memory.sqlite"))
+    monkeypatch.setenv("MEMORY_DICTIONARY_DB_PATH", str(tmp_path / "dictionary.sqlite"))
     monkeypatch.setattr(server, "OpenAICompatibleEmbeddingProvider", lambda **kwargs: LLMEmbeddingProvider(MockLLM(), model_id="test:hash"))
     monkeypatch.setattr(server, "_build_fast_llm", MockLLM)
     monkeypatch.setattr(server, "MEMORY_MANAGER", None)
@@ -199,14 +201,95 @@ def test_start_memory_selects_pipeline_without_network(monkeypatch, tmp_path, mo
         if mode == "legacy":
             assert isinstance(memory.extractor, ExplicitRequestMemoryExtractor)
             assert isinstance(memory.consolidator, ConservativeMemoryConsolidator)
+            assert memory.semantic_dictionary is None
+            assert not (tmp_path / "dictionary.sqlite").exists()
         else:
             assert isinstance(memory.extractor, LLMMemoryExtractor)
             assert memory.extractor.explicit_only is (implicit == "0")
             assert isinstance(memory.consolidator, LLMMemoryConsolidator)
+            assert isinstance(memory.semantic_dictionary.store, SQLiteSemanticDictionaryStore)
+            assert memory.extractor.semantic_dictionary is memory.semantic_dictionary
+            assert memory.semantic_dictionary.embedding_provider is memory.embedding_provider
+            assert memory.semantic_dictionary.definition_store is memory.repository
+            assert memory.semantic_dictionary.include_common_definitions
+            birth = memory.semantic_dictionary.get(
+                namespace=server.MEMORY_NAMESPACE, subject_id=server.MEMORY_SUBJECT_ID,
+                kind=MemoryKind.USER_FACT, fact_key="location.birth_city",
+            )
+            assert birth is not None
+            assert (tmp_path / "dictionary.sqlite").exists()
         assert memory.repository.get_proposal(interrupted.id).status == MemoryProposalStatus.APPLIED
         assert [r.content for r in memory.repository.list_records(status=MemoryStatus.ACTIVE)] == [interrupted.content]
     finally:
+        if server.MEMORY_MANAGER.semantic_dictionary is not None:
+            server.MEMORY_MANAGER.semantic_dictionary.close()
         server.MEMORY_MANAGER.repository.close()
+
+
+def _configure_dictionary_startup(monkeypatch, tmp_path):
+    monkeypatch.setenv("ENABLE_LONG_TERM_MEMORY", "1")
+    monkeypatch.setenv("MEMORY_PIPELINE", "consolidated")
+    monkeypatch.setenv("MEMORY_EXTRACT_IMPLICIT", "0")
+    monkeypatch.setenv("MEMORY_EMBEDDING_MODEL", "test:hash")
+    monkeypatch.setenv("MEMORY_DB_PATH", str(tmp_path / "memory.sqlite"))
+    monkeypatch.setenv("MEMORY_DICTIONARY_DB_PATH", str(tmp_path / "dictionary.sqlite"))
+    monkeypatch.setattr(server, "OpenAICompatibleEmbeddingProvider", lambda **kwargs: LLMEmbeddingProvider(MockLLM(), model_id="test:hash"))
+    monkeypatch.setattr(server, "_build_fast_llm", MockLLM)
+    monkeypatch.setattr(server, "MEMORY_MANAGER", None)
+
+
+def test_start_memory_reopens_the_configured_dictionary(monkeypatch, tmp_path):
+    _configure_dictionary_startup(monkeypatch, tmp_path)
+    server._start_memory()
+    first = server.MEMORY_MANAGER
+    try:
+        first.semantic_dictionary.register(
+            fact_key="home.city", description="The user's current city of residence.",
+            namespace=server.MEMORY_NAMESPACE, subject_id=server.MEMORY_SUBJECT_ID,
+            kind=MemoryKind.USER_FACT,
+        )
+    finally:
+        first.semantic_dictionary.close()
+        first.repository.close()
+    server.MEMORY_MANAGER = None
+    server._start_memory()
+    reopened = server.MEMORY_MANAGER
+    try:
+        assert reopened.semantic_dictionary is not first.semantic_dictionary
+        entry = reopened.semantic_dictionary.get(
+            fact_key="home.city", namespace=server.MEMORY_NAMESPACE,
+            subject_id=server.MEMORY_SUBJECT_ID, kind=MemoryKind.USER_FACT,
+        )
+        assert entry.description == "The user's current city of residence."
+    finally:
+        reopened.semantic_dictionary.close()
+        reopened.repository.close()
+
+
+def test_failed_memory_startup_closes_both_durable_stores(monkeypatch, tmp_path):
+    _configure_dictionary_startup(monkeypatch, tmp_path)
+    closed = []
+
+    class TrackingMemoryRepository(SQLiteMemoryRepository):
+        def close(self):
+            closed.append("memory")
+            super().close()
+
+    class TrackingDictionaryStore(SQLiteSemanticDictionaryStore):
+        def close(self):
+            closed.append("dictionary")
+            super().close()
+
+    def unavailable_model():
+        raise RuntimeError("Fast model is unavailable.")
+
+    monkeypatch.setattr(server, "SQLiteMemoryRepository", TrackingMemoryRepository)
+    monkeypatch.setattr(server, "SQLiteSemanticDictionaryStore", TrackingDictionaryStore)
+    monkeypatch.setattr(server, "_build_fast_llm", unavailable_model)
+    with pytest.raises(RuntimeError, match="Fast model is unavailable"):
+        server._start_memory()
+    assert closed == ["dictionary", "memory"]
+    assert server.MEMORY_MANAGER is None
 
 
 @pytest.mark.parametrize("mode,implicit", [("typo", "0"), ("consolidated", "true"), ("legacy", "1")])

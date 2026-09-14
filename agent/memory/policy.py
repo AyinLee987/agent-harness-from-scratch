@@ -65,8 +65,6 @@ class ExplicitRequestMemoryExtractor:
                 source_type="user_message",
                 source_ref=f"run:{event.run_id}",
                 source_run_id=event.run_id,
-                confidence=1.0,
-                importance=0.7,
                 sensitivity=sensitivity,
                 verification_status="user_stated",
                 retention_policy=RetentionPolicy.EXPLICIT_DELETE_ONLY,

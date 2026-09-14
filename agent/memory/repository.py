@@ -9,9 +9,12 @@ import threading
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional, Protocol, Tuple
+from typing import Dict, List, Optional, Protocol, Set, Tuple
 
 from ..execution_control import check_execution_control, execution_lock
+from .definitions import (
+    MemoryDefinitionStore, MemoryFactDefinition, validate_definition_identity, validate_definition_scope,
+)
 from .models import (
     MemoryAction,
     MemoryCandidate,
@@ -27,7 +30,7 @@ from .models import (
 )
 
 
-class MemoryRepository(Protocol):
+class MemoryRepository(MemoryDefinitionStore, Protocol):
     def insert(self, record: MemoryRecord) -> None:
         ...
 
@@ -104,7 +107,38 @@ class InMemoryMemoryRepository:
     def __init__(self) -> None:
         self._records: Dict[str, MemoryRecord] = {}
         self._proposals: Dict[str, MemoryProposal] = {}
+        self._definitions: Dict[tuple, MemoryFactDefinition] = {}
         self._lock = threading.RLock()
+
+    def get_fact_definition(
+        self, *, namespace: str, subject_id: str, kind: MemoryKind, fact_key: str,
+    ) -> Optional[MemoryFactDefinition]:
+        validate_definition_identity(namespace, subject_id, kind, fact_key)
+        with execution_lock(self._lock):
+            return self._definitions.get((namespace, subject_id, kind, fact_key))
+
+    def list_fact_definitions(
+        self, *, namespace: str, subject_id: str,
+        kinds: Optional[Set[MemoryKind]] = None,
+    ) -> List[MemoryFactDefinition]:
+        validate_definition_scope(namespace, subject_id, kinds)
+        with execution_lock(self._lock):
+            definitions = []
+            for item in self._definitions.values():
+                check_execution_control()
+                if (item.namespace == namespace and item.subject_id == subject_id
+                        and (kinds is None or item.kind in kinds)):
+                    definitions.append(item)
+            return sorted(definitions, key=lambda item: (item.kind.value, item.fact_key))
+
+    def ensure_fact_definition(self, definition: MemoryFactDefinition) -> MemoryFactDefinition:
+        _validate_definition(definition)
+        identity = _definition_identity(definition)
+        with execution_lock(self._lock):
+            existing = self._definitions.get(identity)
+            _check_definition_meaning(definition, existing, self._records)
+            self._definitions.setdefault(identity, definition)
+            return self._definitions[identity]
 
     def insert(self, record: MemoryRecord) -> None:
         with self._lock:
@@ -266,6 +300,19 @@ class InMemoryMemoryRepository:
             if prepared is None:
                 return False
             resolved, records = prepared
+            try:
+                definition = _prepare_definition_commit(
+                    proposal, record, self._records, duplicate_version=duplicate_version,
+                )
+                if definition is not None:
+                    _check_definition_meaning(
+                        definition, self._definitions.get(_definition_identity(definition)), self._records,
+                    )
+            except ValueError:
+                self._proposals[proposal_id] = _definition_conflict(proposal)
+                return False
+            if definition is not None:
+                self._definitions.setdefault(_definition_identity(definition), definition)
             for item in records:
                 self._records[item.id] = item
             self._proposals[proposal_id] = resolved
@@ -330,7 +377,79 @@ class SQLiteMemoryRepository:
                 "CREATE INDEX IF NOT EXISTS idx_memory_proposal_scope "
                 "ON memory_proposals(namespace, subject_id, status)"
             )
+            self._conn.execute(
+                "CREATE TABLE IF NOT EXISTS memory_fact_definitions ("
+                "namespace TEXT NOT NULL, subject_id TEXT NOT NULL, kind TEXT NOT NULL, "
+                "fact_key TEXT NOT NULL, definition_json TEXT NOT NULL, "
+                "PRIMARY KEY(namespace, subject_id, kind, fact_key))"
+            )
             self._conn.commit()
+
+    def get_fact_definition(
+        self, *, namespace: str, subject_id: str, kind: MemoryKind, fact_key: str,
+    ) -> Optional[MemoryFactDefinition]:
+        validate_definition_identity(namespace, subject_id, kind, fact_key)
+        with execution_lock(self._lock):
+            row = self._conn.execute(
+                "SELECT definition_json FROM memory_fact_definitions "
+                "WHERE namespace=? AND subject_id=? AND kind=? AND fact_key=?",
+                (namespace, subject_id, kind.value, fact_key),
+            ).fetchone()
+            return _decode_definition(row[0]) if row else None
+
+    def list_fact_definitions(
+        self, *, namespace: str, subject_id: str,
+        kinds: Optional[Set[MemoryKind]] = None,
+    ) -> List[MemoryFactDefinition]:
+        validate_definition_scope(namespace, subject_id, kinds)
+        parameters = [namespace, subject_id]
+        query = "SELECT definition_json FROM memory_fact_definitions WHERE namespace=? AND subject_id=?"
+        if kinds is not None:
+            if not kinds:
+                return []
+            query += " AND kind IN (" + ",".join("?" for _ in kinds) + ")"
+            parameters.extend(kind.value for kind in sorted(kinds, key=lambda item: item.value))
+        query += " ORDER BY kind, fact_key"
+        with execution_lock(self._lock):
+            definitions = []
+            for row in self._conn.execute(query, parameters):
+                check_execution_control()
+                definitions.append(_decode_definition(row[0]))
+            return definitions
+
+    def ensure_fact_definition(self, definition: MemoryFactDefinition) -> MemoryFactDefinition:
+        _validate_definition(definition)
+        with execution_lock(self._lock):
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                existing = self.get_fact_definition(
+                    namespace=definition.namespace, subject_id=definition.subject_id,
+                    kind=definition.kind, fact_key=definition.fact_key,
+                )
+                current = {
+                    item.id: item for item in (
+                        self._decode(row[0]) for row in self._conn.execute(
+                            "SELECT record_json FROM memory_records "
+                            "WHERE namespace=? AND subject_id=? AND kind=? AND status=?",
+                            (definition.namespace, definition.subject_id, definition.kind.value, MemoryStatus.ACTIVE.value),
+                        )
+                    )
+                }
+                _check_definition_meaning(definition, existing, current)
+                self._insert_definition(definition)
+                self._conn.commit()
+                return existing or definition
+            except BaseException:
+                self._conn.rollback()
+                raise
+
+    def _insert_definition(self, definition: MemoryFactDefinition) -> None:
+        self._conn.execute(
+            "INSERT INTO memory_fact_definitions VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(namespace, subject_id, kind, fact_key) DO NOTHING",
+            (definition.namespace, definition.subject_id, definition.kind.value,
+             definition.fact_key, json.dumps(asdict(definition), ensure_ascii=False)),
+        )
 
     def insert(self, record: MemoryRecord) -> None:
         values = self._values(record)
@@ -615,6 +734,26 @@ class SQLiteMemoryRepository:
                     self._conn.rollback()
                     return False
                 resolved, records = prepared
+                try:
+                    definition = _prepare_definition_commit(
+                        proposal, record, current, duplicate_version=duplicate_version,
+                    )
+                    if definition is not None:
+                        existing_definition = self.get_fact_definition(
+                            namespace=definition.namespace, subject_id=definition.subject_id,
+                            kind=definition.kind, fact_key=definition.fact_key,
+                        )
+                        _check_definition_meaning(definition, existing_definition, current)
+                except ValueError:
+                    conflict = _definition_conflict(proposal)
+                    self._conn.execute(
+                        "UPDATE memory_proposals SET proposal_json=? WHERE id=?",
+                        (json.dumps(_proposal_to_dict(conflict), ensure_ascii=False), proposal_id),
+                    )
+                    self._conn.commit()
+                    return False
+                if definition is not None:
+                    self._insert_definition(definition)
                 for item in records:
                     values = self._values(item)
                     if item.id in current:
@@ -664,6 +803,9 @@ class SQLiteMemoryRepository:
     @staticmethod
     def _decode(payload: str) -> MemoryRecord:
         data = json.loads(payload)
+        # Old databases and restored backups still contain the retired scores.
+        data.pop("confidence", None)
+        data.pop("importance", None)
         data.setdefault("observed_at", data.get("created_at"))
         for name in (
             "created_at",
@@ -720,6 +862,9 @@ def _proposal_to_dict(proposal: MemoryProposal) -> dict:
 def _decode_proposal(payload: str) -> MemoryProposal:
     data = json.loads(payload)
     candidate = data["candidate"]
+    # Ignore only retired candidate fields, not arbitrary metadata or schema changes.
+    candidate.pop("confidence", None)
+    candidate.pop("importance", None)
     candidate.setdefault("observed_at", data.get("created_at"))
     for name in ("expires_at", "review_at", "observed_at"):
         if candidate.get(name):
@@ -735,6 +880,76 @@ def _decode_proposal(payload: str) -> MemoryProposal:
         if data.get(name):
             data[name] = datetime.fromisoformat(data[name])
     return MemoryProposal(**data)
+
+
+def _decode_definition(payload: str) -> MemoryFactDefinition:
+    value = json.loads(payload)
+    return MemoryFactDefinition(
+        namespace=value["namespace"], subject_id=value["subject_id"],
+        kind=MemoryKind(value["kind"]), fact_key=value["fact_key"], description=value["description"],
+    )
+
+
+def _validate_definition(definition: MemoryFactDefinition) -> None:
+    if not isinstance(definition, MemoryFactDefinition):
+        raise ValueError("Expected a MemoryFactDefinition.")
+    definition.__post_init__()
+
+
+def _definition_identity(item) -> tuple:
+    return item.namespace, item.subject_id, item.kind, item.fact_key
+
+
+def _check_definition_meaning(
+    definition: MemoryFactDefinition, existing: Optional[MemoryFactDefinition],
+    current: Dict[str, MemoryRecord],
+) -> None:
+    if existing is not None and existing.description != definition.description:
+        raise ValueError("The fact key already has a different authoritative meaning.")
+    identity = _definition_identity(definition)
+    for record in current.values():
+        if (record.status == MemoryStatus.ACTIVE and _definition_identity(record) == identity
+                and record.metadata.get("fact_description")
+                and record.metadata["fact_description"] != definition.description):
+            raise ValueError("An active memory already assigns a different meaning to this fact key.")
+
+
+def _prepare_definition_commit(
+    proposal: MemoryProposal, record: Optional[MemoryRecord], current: Dict[str, MemoryRecord],
+    *, duplicate_version: Optional[int],
+) -> Optional[MemoryFactDefinition]:
+    if record is None:
+        return None
+    proposed_description = proposal.candidate.metadata.get("fact_description")
+    description = record.metadata.get("fact_description")
+    old = current.get(record.id) if duplicate_version is not None else None
+    if (old is not None and old.metadata.get("fact_description")
+            and old.metadata["fact_description"] != description):
+        raise ValueError("Duplicate evidence cannot remove or alter the original fact definition.")
+    if not proposed_description and not description:
+        return None
+    if (duplicate_version is None
+            and (record.content != proposal.candidate.content or record.fact_value != proposal.candidate.fact_value)):
+        raise ValueError("The committed fact differs from its approved evidence.")
+    if proposed_description:
+        if (proposal.candidate.fact_key != record.fact_key or proposed_description != description):
+            raise ValueError("The committed definition differs from its approved evidence.")
+    else:
+        if (old is None or old.fact_key != record.fact_key
+                or (proposal.candidate.fact_key and proposal.candidate.fact_key != record.fact_key)
+                or old.metadata.get("fact_description") != description):
+            raise ValueError("A record cannot invent a definition absent from its approved evidence.")
+    return MemoryFactDefinition(
+        namespace=record.namespace, subject_id=record.subject_id, kind=record.kind,
+        fact_key=record.fact_key, description=description,
+    )
+
+
+def _definition_conflict(proposal: MemoryProposal) -> MemoryProposal:
+    conflict = copy.deepcopy(proposal)
+    conflict.action = MemoryAction.CONFLICT
+    conflict.reason = "The fact key has a different authoritative definition; dismiss and resubmit for a fresh key."
+    return conflict
 
 
 def _scope(item) -> tuple:

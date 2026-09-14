@@ -7,6 +7,15 @@ from .consolidation import (
     MemoryConsolidator,
 )
 from .context import SessionContextProvider
+from .definitions import MemoryDefinitionStore, MemoryFactDefinition
+from .dictionary import (
+    InMemorySemanticDictionaryStore,
+    SQLiteSemanticDictionaryStore,
+    SemanticDictionary,
+    SemanticDictionaryEntry,
+    SemanticDictionaryHit,
+    SemanticDictionaryStore,
+)
 from .embeddings import (
     EmbeddingProvider,
     LLMEmbeddingProvider,
@@ -19,6 +28,7 @@ from .errors import (
     MemoryProtectedError,
 )
 from .extraction import LLMMemoryExtractor
+from .fact_keys import COMMON_FACT_DEFINITIONS, is_canonical_fact_key, validate_fact_key
 from .index import InMemoryVectorIndex, MemoryVectorIndex, VectorHit
 from .integrity import ContextIntegrityError
 from .manager import MemoryManager
@@ -53,6 +63,7 @@ from .repository import (
 from .session import InMemorySessionStore, SessionMemoryStore, SQLiteSessionStore
 
 __all__ = [
+    "COMMON_FACT_DEFINITIONS",
     "ConservativeMemoryConsolidator",
     "ConsolidationDecision",
     "ContextIntegrityError",
@@ -60,6 +71,7 @@ __all__ = [
     "EmbeddingProvider",
     "ExplicitRequestMemoryExtractor",
     "InMemoryMemoryRepository",
+    "InMemorySemanticDictionaryStore",
     "InMemorySessionStore",
     "InMemoryVectorIndex",
     "LLMEmbeddingProvider",
@@ -70,9 +82,11 @@ __all__ = [
     "MemoryConfigurationError",
     "MemoryConsolidator",
     "MemoryDecision",
+    "MemoryDefinitionStore",
     "MemoryError",
     "MemoryEvidenceKind",
     "MemoryExtractor",
+    "MemoryFactDefinition",
     "MemoryKind",
     "MemoryManager",
     "MemoryNotFoundError",
@@ -90,10 +104,17 @@ __all__ = [
     "RetentionPolicy",
     "RunCompletedEvent",
     "SQLiteMemoryRepository",
+    "SQLiteSemanticDictionaryStore",
     "SQLiteSessionStore",
+    "SemanticDictionary",
+    "SemanticDictionaryEntry",
+    "SemanticDictionaryHit",
+    "SemanticDictionaryStore",
     "Sensitivity",
     "SessionContextProvider",
     "SessionMemoryStore",
     "SummarySnapshot",
     "VectorHit",
+    "is_canonical_fact_key",
+    "validate_fact_key",
 ]

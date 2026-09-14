@@ -108,12 +108,12 @@ def test_sensitive_memory_requires_confirmation():
     assert record.metadata["confirmed"] is True
 
 
-def test_model_output_is_skipped_even_when_high_importance():
+@pytest.mark.parametrize("source_type", ["model_output", "model_inference"])
+def test_model_generated_content_is_skipped_even_with_explicit_request(source_type):
     manager = MemoryManager(TinyEmbeddingProvider())
     item = candidate(
         "An unsupported model conclusion",
-        source_type="model_output",
-        importance=1.0,
+        source_type=source_type,
     )
     assert manager.store_candidate(item) is None
     assert manager.repository.list_records() == []

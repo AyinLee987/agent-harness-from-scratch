@@ -8,6 +8,9 @@ Logging in does not allocate a VM.
 
 ## Configure a cluster
 
+For this repository's Windows/WSL setup, follow the
+[local connection walkthrough](cubesandbox-local.md).
+
 ```powershell
 python -m pip install -r requirements-sandbox.txt
 ```

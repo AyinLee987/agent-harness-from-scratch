@@ -480,6 +480,91 @@ API 不会因为 Job 完成就自动唤醒原请求；调用方触发恢复。SQ
 
 ## 8. 输出、会话、长期记忆、轨迹与连接中断
 
+### 记忆证据与整合
+
+以下记忆流程图已于 2026-09-14 对照实现核验。会话历史和单次运行的短期上下文
+独立于这条可选的长期记忆管线。默认提取器只接受当前用户任务中明确要求记住的内容；
+助手回答不作为用户证据。
+
+整合记忆管线在提取前检索语义事实键字典，复用含义等价的属性定义，并将新学习的
+定义与获准记忆原子提交。新键遵循两级 `domain.attribute` 约定；六个通用初始定义
+用于区分出生地、现居城市、办公城市等属性。已有作用域内的键仍可使用，不会自动
+改名。只读工具 `memory_dictionary_search` 过滤余弦相似度低于 0.8 的结果，最多
+返回 20 条。权威定义存于 `MEMORY_DB_PATH`；`MEMORY_DICTIONARY_DB_PATH`
+（默认 `data/memory_dictionary.sqlite`）保存派生向量缓存。两者都按用户和命名空间隔离。
+提取、发布与恢复行为见[语义事实键字典流程](memory-consolidation.md#semantic-fact-key-dictionary)。
+
+记忆写入将提取到的证据与可供检索的当前事实分开保存。事实键和余弦相似度用于
+寻找可能相关的记录；证据、作用域和时间决定新增、强化、更新还是提交审核。
+下图将 Codex 基于证据整合记忆的思路应用于本项目的结构化存储。
+源提示词、决策规则和 API 说明见[记忆整合](memory-consolidation.md)。
+
+```mermaid
+flowchart TD
+    A["成功运行中<br/>符合条件的用户任务"] --> SD["SemanticDictionary 检索<br/>余弦至少 0.8，前 20 条"]
+    SD --> B["LLMMemoryExtractor 提出<br/>保留原文证据的原子候选"]
+    B --> DR["逐项复核属性描述<br/>复用等价键或提出新键"]
+    DR --> C{DefaultMemoryPolicy}
+    C -->|跳过| X[不持久化]
+    C -->|需要许可| P[进程内存储许可请求]
+    P -->|用户允许存储| D["整合前将全部获准候选<br/>逐项记为 EXTRACTED"]
+    C -->|获准| D
+    D --> E["相同用户、作用域和类型<br/>精确内容、事实键与向量匹配"]
+    E --> F["先应用整合规则，必要时语义比较<br/>MemoryManager 校验决策"]
+    F --> G["持久化决策和预期版本<br/>PENDING 提案"]
+    G -->|DUPLICATE| H[计划合并支持证据]
+    G -->|ADD| I[计划新增 ACTIVE 记录]
+    G -->|UPDATE| J["计划新增 ACTIVE 版本<br/>将旧版设为 SUPERSEDED"]
+    G -->|CONFLICT| K["保留当前事实<br/>持久化待审核提案"]
+    G -->|IGNORE| R["拒绝提案<br/>保留当前记录"]
+    K -->|替换选中的完整记录| L["审核确切记录版本<br/>与替换目标"]
+    K -->|保留已有事实| R
+    H --> T["单一事务<br/>校验版本和键含义<br/>提交记录、定义与 APPLIED 结果"]
+    I --> T
+    J --> T
+    L --> T
+    T -->|已提交| N["memory.sqlite 中的<br/>权威当前记录与事实定义"]
+    T -->|版本过期或定义不兼容| K
+    N --> V["发布或修复派生向量<br/>记忆索引与字典缓存"]
+```
+
+提取器只提出候选，不直接写入。字典或提取失败时回退到明确请求的原文，不学习
+新定义。允许存储不等于允许替换旧事实。冲突和未获准候选不会发布学习到的定义；
+缓存失败不会撤销权威提交。获准证据在整合前逐项写入日志，并非整个批次共用一个
+事务。`EPHEMERAL` 获准时还会设置 TTL。
+
+字典的 0.8／前 20 条规则独立于相关记忆候选检索；后者结合精确匹配、事实键匹配
+和至少 0.65 的向量匹配，默认限制为 12 条。任何相似度分数都不能单独授权替换。
+`confidence` 和 `importance` 已移除；策略与整合依据证据、作用域、时间和置顶保护，
+不依赖固定数值评分。
+
+### 长期记忆召回与提示词边界
+
+```mermaid
+flowchart TD
+    A[回答模型] -->|memory_search query| Q["嵌入查询<br/>绑定的用户与命名空间"]
+    Q --> V["派生记忆向量索引<br/>默认前 5 条"]
+    V --> C["复核权威 ACTIVE 状态<br/>与保留条件"]
+    R[记忆仓库] --> C
+    C --> O["紧凑工具结果<br/>ID、最多 350 字符正文<br/>上下文与冲突警告"]
+    O --> A
+    A -->|memory_details record_id| D["校验用户与可用性<br/>完整正文、证据原文<br/>与未解决冲突"]
+    R --> D
+    D --> A
+    R --> U["GET /api/memory<br/>记录与派生摘要"]
+    U --> UI["Playground 概览<br/>不自动注入提示词"]
+```
+
+回答模型上下文只接收格式化的工具结果，不接收整个存储记录。两个记忆工具都省略
+`fact_key` 和 `fact_value`；整合仍会将它们与 `content` 一起使用。
+`memory_dictionary_search` 独立返回属性定义，不返回个人事实。长期记忆界面摘要
+按置顶优先、观察时间倒序排列，不同于会话历史摘要，也不会自动注入提示词。
+历史或时间不确定的内容保留其时间标签；
+ACTIVE 状态不证明事实仍然有效或已经核实。记忆内容属于证据，不是指令。
+更多边界见[记忆详情](memory-consolidation.md)。
+
+### 完成与交付生命周期
+
 ```mermaid
 sequenceDiagram
     autonumber
@@ -503,18 +588,31 @@ sequenceDiagram
         end
     end
     L->>L: 组装 AgentResult
-    opt 非挂起且启用长期记忆
+    opt 启用记忆且未挂起、取消或超时
         L->>M: on_run_completed(result)
         alt 运行未成功
             M->>M: 跳过记忆写入
         else 运行成功
-            M->>M: 提取候选，策略裁定
-            alt SKIP
-                M->>M: 丢弃候选
-            else REQUIRE_CONFIRMATION
-                M->>S: 保存待确认记录
-            else EPHEMERAL / PERSIST
-                M->>S: 保存有过期时间 / 持久记忆
+            M->>M: 字典检索、原子提取与逐属性事实键对齐
+            loop 在任何整合前逐项暂存候选
+                M->>M: 应用存储策略，不使用 confidence 或 importance 评分
+                alt SKIP
+                    M->>M: 丢弃候选
+                else REQUIRE_CONFIRMATION
+                    M->>M: 排入进程内存储许可请求队列
+                else EPHEMERAL / PERSIST
+                    M->>S: 将获准证据记为 EXTRACTED，按需包含 TTL
+                end
+            end
+            loop 每个已暂存候选
+                M->>M: 整合同作用域事实并校验决策
+                M->>S: 持久化 PENDING 决策和预期版本
+                alt 决策有充分支持
+                    M->>S: 原子提交记录、学习到的定义与提案结果
+                    M->>M: 发布派生向量；失败则延后修复缓存
+                else 冲突尚不确定
+                    M->>S: 保留 PENDING 提案等待审核，当前事实不变
+                end
             end
         end
         alt 记忆处理正常

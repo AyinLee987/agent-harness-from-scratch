@@ -34,7 +34,7 @@ def test_disconnect_during_finalization_waits_for_the_write(monkeypatch: Any, st
     entered, release, finished = threading.Event(), threading.Event(), threading.Event()
     controls = []
 
-    def write(*args: Any) -> str:
+    def write(*args: Any, **kwargs: Any) -> str:
         controls.append(get_execution_control())
         entered.set()
         assert release.wait(5)
@@ -207,7 +207,10 @@ def test_disconnect_during_nonstream_execution_drains_runtime(monkeypatch: Any, 
         assert gateway.concurrency_guard.available == 1
         assert not connection.sent
         if path.endswith("/resume"):
-            assert checkpoints.load("checkpoint").claim_owner
+            interrupted = checkpoints.load("checkpoint")
+            assert interrupted.status.value == "interrupted"
+            assert interrupted.claim_owner is None
+            assert interrupted.checkpoint == {}
 
     asyncio.run(exercise())
 
