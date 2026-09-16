@@ -496,6 +496,47 @@ sequenceDiagram
 
 Tool errors and control signals have separate hierarchies. `RecoverableToolError` / `FatalToolError` classify failures. `SuspendRun` / `JobCancelled` control execution and must not be incorrectly wrapped as tool failures, or vice versa.
 
+### MCP: Discovery, Registration, and Tool Calls
+
+This sequence expands the MCP adapter path above, from startup discovery and registration to model-selected tool execution. Thread and queue scheduling, optional schema filtering, and error branches are omitted.
+
+```mermaid
+sequenceDiagram
+    participant A as 应用 / Agent
+    participant R as ToolRegistry
+    participant M as MCPManager
+    participant S as MCP Server
+    participant L as LLM
+
+    rect rgb(235, 245, 255)
+        Note over A,L: 第一阶段：启动、发现与注册
+        A->>M: connect_all()
+        M->>S: 通过 SDK 建立连接
+        M->>S: list_tools() 请求可用工具列表
+        S-->>M: 工具名、描述、inputSchema
+        M->>M: 为每个工具创建 MCPTool
+        Note over M: 例如 fetch → fetch__fetch
+        M-->>A: 返回 MCPTool 列表
+        A->>R: register_many(tools)
+    end
+
+    rect rgb(240, 250, 240)
+        Note over A,L: 第二阶段：模型选择与工具执行
+        A->>R: schemas()
+        R-->>A: 模型可用的工具定义
+        A->>L: 用户消息 + 工具定义
+        L-->>A: 工具名 fetch__fetch + 参数
+        A->>R: 经调度器执行工具
+        R->>M: MCPTool.run() → manager.call()
+        M->>S: call_tool("fetch", arguments)
+        S-->>M: 工具执行结果
+        M-->>R: 格式化后的文本
+        R-->>A: 工具观察结果
+        A->>L: 将工具结果加入对话
+        L-->>A: 后续工具调用或最终回答
+    end
+```
+
 ## 6. Multiple Agents: Delegation, Concurrency, Waiting, Failure, and Cancellation
 
 ```mermaid
@@ -678,7 +719,7 @@ for the source prompt, decision rules, and API details.
 ```mermaid
 flowchart TD
     A["Eligible user task<br/>from a successful run"] --> SD["SemanticDictionary lookup<br/>Cosine at least 0.8, top 20"]
-    SD --> B["LLMMemoryExtractor proposes<br/>atomic verbatim candidates"]
+    SD --> B["MemoryExtractor / Proposer<br/>LLMMemoryExtractor implementation<br/>Propose atomic verbatim candidates"]
     B --> DR["Recheck each attribute description<br/>Reuse equivalent key or propose new"]
     DR --> C{DefaultMemoryPolicy}
     C -->|Skip| X[No persistence]
@@ -751,6 +792,8 @@ sequenceDiagram
     autonumber
     participant L as ReActLoop
     participant M as MemoryManager
+    participant E as MemoryExtractor<br/>LLMMemoryExtractor / Proposer
+    participant D as SemanticDictionary
     participant S as Conversation / Memory Storage
     participant A as API / StreamLifetime
     actor U as User / Frontend
@@ -769,11 +812,27 @@ sequenceDiagram
     end
     L->>L: Assemble AgentResult
     opt Memory enabled and not suspended, cancelled or timed out
-        L->>M: on_run_completed(result)
+        L->>M: on_run_completed(event)
         alt Run unsuccessful
             M->>M: Skip memory writes
         else Run successful
-            M->>M: Dictionary lookup, atomic extraction and per-attribute key alignment
+            M->>E: extract(event), current user task as evidence
+            E->>E: Validate input and default explicit-request eligibility
+            opt Eligible task in the consolidated pipeline
+                E->>D: search(task), cosine at least 0.8, top 20
+                D-->>E: Fact-key definitions, not stored user facts
+                E->>E: Ask extraction model for atomic verbatim candidates
+                loop Each structured candidate
+                    E->>D: search(attribute description) and get(proposed key)
+                    D-->>E: Similar definitions and exact-key meaning
+                end
+                opt Unresolved dictionary choices
+                    E->>E: Resolve keys with one bounded model call for the batch
+                end
+                Note over E,D: Ordinary lookup, extraction or alignment failure<br/>falls back to explicit-request text without learning a new key
+            end
+            E-->>M: MemoryCandidate list, possibly empty
+            Note over M,E: Extractor proposes only<br/>Manager applies policy and coordinates persistence
             loop Stage each candidate before any consolidation
                 M->>M: Apply storage policy, no confidence or importance score
                 alt SKIP

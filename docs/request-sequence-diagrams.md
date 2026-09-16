@@ -502,7 +502,7 @@ API 不会因为 Job 完成就自动唤醒原请求；调用方触发恢复。SQ
 ```mermaid
 flowchart TD
     A["成功运行中<br/>符合条件的用户任务"] --> SD["SemanticDictionary 检索<br/>余弦至少 0.8，前 20 条"]
-    SD --> B["LLMMemoryExtractor 提出<br/>保留原文证据的原子候选"]
+    SD --> B["MemoryExtractor / Proposer<br/>具体实现为 LLMMemoryExtractor<br/>提出保留原文证据的原子候选"]
     B --> DR["逐项复核属性描述<br/>复用等价键或提出新键"]
     DR --> C{DefaultMemoryPolicy}
     C -->|跳过| X[不持久化]
@@ -570,6 +570,8 @@ sequenceDiagram
     autonumber
     participant L as ReActLoop
     participant M as MemoryManager
+    participant E as MemoryExtractor<br/>LLMMemoryExtractor / Proposer
+    participant D as SemanticDictionary
     participant S as 会话 / 记忆存储
     participant A as API / StreamLifetime
     actor U as 用户 / 前端
@@ -589,11 +591,27 @@ sequenceDiagram
     end
     L->>L: 组装 AgentResult
     opt 启用记忆且未挂起、取消或超时
-        L->>M: on_run_completed(result)
+        L->>M: on_run_completed(event)
         alt 运行未成功
             M->>M: 跳过记忆写入
         else 运行成功
-            M->>M: 字典检索、原子提取与逐属性事实键对齐
+            M->>E: extract(event)，仅以当前用户任务为证据
+            E->>E: 校验输入与默认的明确记忆请求条件
+            opt 当前整合管线中的合格用户任务
+                E->>D: search(task)，余弦至少 0.8，前 20 条
+                D-->>E: 事实键定义，不是已保存的用户事实
+                E->>E: 调用提取模型，提出保留原文的原子候选
+                loop 每个结构化候选
+                    E->>D: search(属性描述) 与 get(提出的 key)
+                    D-->>E: 相似定义与该 key 的确切含义
+                end
+                opt 存在尚未解决的词典选项
+                    E->>E: 用一次有界模型调用统一对齐这批候选的 key
+                end
+                Note over E,D: 普通检索、提取或对齐异常时<br/>回退到明确请求原文，不学习新 key
+            end
+            E-->>M: 返回 MemoryCandidate 列表，可能为空
+            Note over M,E: Extractor 只提出候选<br/>Manager 执行策略并协调持久化
             loop 在任何整合前逐项暂存候选
                 M->>M: 应用存储策略，不使用 confidence 或 importance 评分
                 alt SKIP

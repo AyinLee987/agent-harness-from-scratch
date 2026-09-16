@@ -510,7 +510,7 @@ for the source prompt, decision rules, and API details.
 ```mermaid
 flowchart TD
     A["Eligible user task<br/>from a successful run"] --> SD["SemanticDictionary lookup<br/>Cosine at least 0.8, top 20"]
-    SD --> B["LLMMemoryExtractor proposes<br/>atomic verbatim candidates"]
+    SD --> B["MemoryExtractor / Proposer<br/>LLMMemoryExtractor implementation<br/>Propose atomic verbatim candidates"]
     B --> DR["Recheck each attribute description<br/>Reuse equivalent key or propose new"]
     DR --> C{DefaultMemoryPolicy}
     C -->|Skip| X[No persistence]
@@ -583,6 +583,8 @@ sequenceDiagram
     autonumber
     participant L as ReActLoop
     participant M as MemoryManager
+    participant E as MemoryExtractor<br/>LLMMemoryExtractor / Proposer
+    participant D as SemanticDictionary
     participant S as Conversation / Memory Storage
     participant A as API / StreamLifetime
     actor U as User / Frontend
@@ -602,11 +604,27 @@ sequenceDiagram
     end
     L->>L: Assemble AgentResult
     opt Memory enabled and not suspended, cancelled or timed out
-        L->>M: on_run_completed(result)
+        L->>M: on_run_completed(event)
         alt Run unsuccessful
             M->>M: Skip memory writes
         else Run successful
-            M->>M: Dictionary lookup, atomic extraction and per-attribute key alignment
+            M->>E: extract(event), current user task as evidence
+            E->>E: Validate input and default explicit-request eligibility
+            opt Eligible task in the consolidated pipeline
+                E->>D: search(task), cosine at least 0.8, top 20
+                D-->>E: Fact-key definitions, not stored user facts
+                E->>E: Ask extraction model for atomic verbatim candidates
+                loop Each structured candidate
+                    E->>D: search(attribute description) and get(proposed key)
+                    D-->>E: Similar definitions and exact-key meaning
+                end
+                opt Unresolved dictionary choices
+                    E->>E: Resolve keys with one bounded model call for the batch
+                end
+                Note over E,D: Ordinary lookup, extraction or alignment failure<br/>falls back to explicit-request text without learning a new key
+            end
+            E-->>M: MemoryCandidate list, possibly empty
+            Note over M,E: Extractor proposes only<br/>Manager applies policy and coordinates persistence
             loop Stage each candidate before any consolidation
                 M->>M: Apply storage policy, no confidence or importance score
                 alt SKIP

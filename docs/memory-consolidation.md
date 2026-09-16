@@ -9,7 +9,7 @@ to this project's structured SQLite repository.
 ```mermaid
 flowchart TD
     A["Eligible user task<br/>from a successful run"] --> SD["SemanticDictionary lookup<br/>Cosine at least 0.8, top 20"]
-    SD --> B["LLMMemoryExtractor proposes<br/>atomic verbatim candidates"]
+    SD --> B["MemoryExtractor / Proposer<br/>LLMMemoryExtractor implementation<br/>Propose atomic verbatim candidates"]
     B --> DR["Recheck each attribute description<br/>Reuse equivalent key or propose new"]
     DR --> C{DefaultMemoryPolicy}
     C -->|Skip| X[No persistence]
