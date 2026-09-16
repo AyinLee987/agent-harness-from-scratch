@@ -541,6 +541,7 @@ class ReActLoop:
             with self._model_budget(ctx):
                 return self._manage_context(ctx)
         if isinstance(effect, CallModel):
+            self._validate_model_context(ctx, effect.messages)
             with self._model_budget(ctx):
                 return budgeted_chat(self.llm, _wire_messages(effect.messages), tools=effect.tools)
         if isinstance(effect, CallTool):
@@ -584,11 +585,18 @@ class ReActLoop:
             managed, saved = self.compressor.compress_messages(
                 managed, self._latest_user(ctx)
             )
+        self._validate_model_context(ctx, managed)
+        return managed, saved
+
+    def _validate_model_context(
+        self, ctx: ExecutionContext, messages: Sequence[Dict[str, Any]],
+    ) -> None:
+        # THINK_STARTED yields to callers after context management. A reviewed
+        # provider can be withdrawn in that gap, before the model actually runs.
         for provider in self.context_providers:
             validate = getattr(provider, "validate_context", None)
             if validate is not None:
-                validate(ctx, managed)
-        return managed, saved
+                validate(ctx, messages)
 
     async def _aperform(
         self, effect: Any, ctx: ExecutionContext, produced: List[Any]
@@ -623,6 +631,7 @@ class ReActLoop:
             )
             return
 
+        self._validate_model_context(ctx, effect.messages)
         messages = _wire_messages(effect.messages)
         control = ctx.state.get("__execution_control__")
         if control is not None:
@@ -1160,6 +1169,10 @@ class ReActLoop:
             response = yield CallModel(managed, offered, step.index)
         except (DeadlineExceeded, ExecutionCancelled):
             raise
+        except ContextIntegrityError as exc:
+            step.error = str(exc)
+            state.update(__next__="finish", __answer__=None, __stop_reason__="context_integrity")
+            return state
         except BudgetExceeded as exc:
             step.error = str(exc)
             state.update(__next__="finish", __answer__=None, __stop_reason__=f"budget: {exc}")

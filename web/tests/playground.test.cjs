@@ -13,6 +13,366 @@ const source = process.env.PLAYGROUND_SCRIPT_PATH
   ? readFileSync(process.env.PLAYGROUND_SCRIPT_PATH, 'utf8')
   : inlineScripts.at(-1)[1];
 
+function feedbackRecord(extra = {}) {
+  return { feedback_id: 'feedback-1', revision: 1, vote: 'down', reason: 'Wrong format', correction: 'Return JSON only', conversation_id: 'current', assistant_message_id: 'answer-1', user_message_id: 'question-1', task: 'Return JSON', answer: 'Not JSON', source_complete: true, ...extra };
+}
+function lessonRecord(extra = {}) {
+  return { lesson_id: 'lesson-1', version: 1, status: 'draft', content: 'Return JSON without fences.', conditions: 'Only when the task requires parseable JSON.', scenario: 'json_output', feedback_id: 'feedback-1', feedback_revision: 1, verification: { verdict: 'UNVERIFIED' }, ...extra };
+}
+function experienceButton(harness, label) {
+  return harness.document.getElementById('experience-body').querySelectorAll('button').find(button => button.textContent === label);
+}
+function experienceInput(harness, label) {
+  const field = harness.document.getElementById('experience-body').querySelectorAll('label').find(item => item.textContent.startsWith(label));
+  return field?.querySelector('input,textarea');
+}
+function seedExperience(harness, lessons = [lessonRecord()], feedback = [feedbackRecord()]) {
+  harness.context.cacheFeedback(feedback);
+  harness.evaluate('experienceOpen = true');
+  harness.context.experienceLessonsForTest = lessons;
+  harness.evaluate('experienceLessons = experienceLessonsForTest; renderExperience()');
+}
+
+test('feedback waits for a persisted assistant ID and never attaches to an unfinished answer', () => {
+  const harness = createHarness();
+  const run = harness.context.beginRunContext();
+  harness.context.handleStreamEvent(run, 'answer', { text: 'Answer' });
+  const before = run.answerElement.querySelector('.feedback-actions');
+  assert.ok(before.querySelectorAll('button').every(button => button.disabled));
+  harness.context.handleStreamEvent(run, 'done', { success: true, stop_reason: 'finished', assistant_message_id: 'persisted-1' });
+  const widget = harness.evaluate('[...feedbackWidgets][0]');
+  assert.equal(widget.messageId, 'persisted-1');
+  assert.equal(widget.root.querySelectorAll('button')[0].disabled, false);
+  harness.context.stop();
+  const unfinished = harness.context.addMessage('assistant', 'Partial answer');
+  assert.ok(unfinished.querySelector('.feedback-actions').querySelectorAll('button').every(button => button.disabled));
+});
+
+test('historical assistant IDs enable feedback while legacy unpersisted rows stay disabled', async () => {
+  const harness = createHarness(async () => jsonResponse({ messages: [
+    { role: 'user', content: 'Question', message_id: 'question-1' },
+    { role: 'assistant', content: 'Saved answer', id: 'answer-1', completed: true, in_reply_to: 'question-1' },
+    { role: 'assistant', content: 'Legacy answer without ID' },
+  ] }));
+  await harness.context.selectConversation('history');
+  const widgets = harness.evaluate('[...feedbackWidgets]');
+  assert.equal(widgets.length, 2);
+  assert.equal(widgets[0].messageId, 'answer-1');
+  assert.equal(widgets[0].root.querySelectorAll('button')[0].disabled, false);
+  assert.equal(widgets[1].root.querySelectorAll('button')[0].disabled, true);
+});
+
+test('saved legacy or partial history IDs cannot enable feedback without completion and question linkage', async () => {
+  const harness = createHarness(async () => jsonResponse({ messages: [
+    { role: 'assistant', content: 'Legacy', id: 'legacy-id' },
+    { role: 'assistant', content: 'Partial', id: 'partial-id', completed: false, in_reply_to: 'question-1' },
+    { role: 'assistant', content: 'Unlinked', id: 'unlinked-id', completed: true },
+    { role: 'assistant', content: 'Invalid link', id: 'invalid-id', completed: true, in_reply_to: 7 },
+  ] }));
+  await harness.context.selectConversation('legacy');
+  const widgets = harness.evaluate('[...feedbackWidgets]');
+  assert.equal(widgets.length, 4);
+  for (const widget of widgets) {
+    assert.equal(widget.messageId, null);
+    assert.ok(widget.root.querySelectorAll('button').every(button => button.disabled));
+    await harness.context.saveFeedback(widget, 'down');
+  }
+  assert.equal(harness.evaluate('experienceFeedback.size'), 0);
+});
+
+test('a vote loads its current revision and saves only once with account-bound headers', async () => {
+  const saved = deferred();
+  const calls = [];
+  const harness = createHarness(async (url, options) => {
+    calls.push({ url, options });
+    return options.method === 'PUT' ? saved.promise : jsonResponse({ feedback: [feedbackRecord({ revision: 4 })] });
+  });
+  harness.evaluate("authUser = {user_id:'alice'}");
+  harness.context.addMessage('assistant', 'Saved answer', { message_id: 'answer-1', completed: true, in_reply_to: 'question-1' });
+  const widget = harness.evaluate('[...feedbackWidgets][0]');
+  widget.reason.value = 'New reason';
+  widget.correction.value = '{"ok":true}';
+  const writing = harness.context.saveFeedback(widget, 'up');
+  await new Promise(resolve => setImmediate(resolve));
+  await harness.context.saveFeedback(widget, 'down');
+  assert.equal(calls.length, 2);
+  assert.match(calls[1].url, /\/api\/conversations\/current\/messages\/answer-1\/feedback$/);
+  assert.deepEqual(JSON.parse(calls[1].options.body), { vote: 'up', reason: 'New reason', correction: '{"ok":true}', expected_revision: 4 });
+  assert.equal(calls[1].options.headers['X-Account-ID'], 'alice');
+  assert.ok(calls.every(call => !call.url.includes('/reflect')));
+  saved.resolve(jsonResponse({ feedback: feedbackRecord({ vote: 'up', revision: 5 }) }));
+  await writing;
+  assert.equal(harness.evaluate("experienceFeedback.get('answer-1').revision"), 5);
+  assert.equal(widget.root.querySelectorAll('button')[0].getAttribute('aria-pressed'), 'true');
+});
+
+test('withdrawal uses the known revision and clears next-task experience selection', async () => {
+  let payload;
+  const harness = createHarness(async (_url, options) => {
+    payload = JSON.parse(options.body);
+    return jsonResponse({ feedback: feedbackRecord({ vote: 'withdrawn', revision: 2 }) });
+  });
+  harness.context.cacheFeedback([feedbackRecord()]);
+  harness.context.addMessage('assistant', 'Answer', { message_id: 'answer-1', completed: true, in_reply_to: 'question-1' });
+  harness.context.selectExperienceLesson(lessonRecord({ status: 'published' }), true);
+  const widget = harness.evaluate('[...feedbackWidgets][0]');
+  await harness.context.saveFeedback(widget, 'withdrawn');
+  assert.equal(payload.expected_revision, 1);
+  assert.equal(payload.vote, 'withdrawn');
+  assert.equal(harness.evaluate('selectedLessons.size'), 0);
+  assert.equal(widget.root.querySelectorAll('button').find(button => button.textContent === 'Withdraw').disabled, true);
+});
+
+test('a delayed feedback write cannot populate another account or conversation', async () => {
+  for (const changeAccount of [true, false]) {
+    const pending = deferred();
+    let writeSignal;
+    const harness = createHarness(async (url, options) => {
+      if (options.method === 'PUT') { writeSignal = options.signal; return pending.promise; }
+      return jsonResponse({ messages: [] });
+    });
+    harness.context.cacheFeedback([]);
+    harness.context.addMessage('assistant', 'Private answer', { message_id: 'answer-1', completed: true, in_reply_to: 'question-1' });
+    const writing = harness.context.saveFeedback(harness.evaluate('[...feedbackWidgets][0]'), 'down');
+    if (changeAccount) harness.context.showLogin();
+    else await harness.context.selectConversation('other');
+    pending.resolve(jsonResponse({ feedback: feedbackRecord({ correction: 'Private correction' }) }));
+    await writing;
+    assert.equal(writeSignal.aborted, true);
+    assert.equal(harness.evaluate('experienceFeedback.size'), 0);
+    assert.equal(harness.evaluate('experienceBusy'), false);
+    assert.doesNotMatch(harness.document.getElementById('experience-body').textContent, /Private/);
+  }
+});
+
+test('experience renders source evidence and lesson reports as literal text and only reflects on request', async () => {
+  const calls = [];
+  const attack = '<img src=x onerror=alert(1)>';
+  const harness = createHarness(async (url, options) => {
+    calls.push({ url, options });
+    return jsonResponse({ lesson: lessonRecord() });
+  });
+  seedExperience(harness, [lessonRecord({ content: attack, verification: { verdict: 'UNVERIFIED', note: attack } })], [feedbackRecord({ answer: attack, source_complete: false })]);
+  assert.equal(calls.length, 0);
+  const body = harness.document.getElementById('experience-body');
+  assert.equal(body.querySelectorAll('img').length, 0);
+  assert.match(body.textContent, /incomplete or truncated/);
+  assert.equal(experienceInput(harness, 'Lesson content').value, attack);
+  assert.equal(experienceButton(harness, 'Publish reviewed lesson').disabled, true);
+  experienceButton(harness, 'Reflect into draft').dispatchEvent({ type: 'click' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].url, /\/feedback\/feedback-1\/reflect$/);
+  assert.equal(harness.evaluate('experienceLessons[0].status'), 'draft');
+});
+
+test('manual PASS needs explicit source and scope confirmations, then remains separate from publication', async () => {
+  const calls = [];
+  const harness = createHarness(async (url, options) => {
+    calls.push({ url, options });
+    return jsonResponse({ lesson: lessonRecord({ version: 2, verification: { verdict: 'PASS' } }) });
+  });
+  seedExperience(harness);
+  experienceButton(harness, 'Record PASS').dispatchEvent({ type: 'click' });
+  assert.equal(calls.length, 0);
+  experienceInput(harness, 'Verification evidence / note').value = 'Checked the original request and applicable scope.';
+  experienceInput(harness, 'I checked the source').checked = true;
+  experienceInput(harness, 'I checked that the conditions').checked = true;
+  experienceButton(harness, 'Record PASS').dispatchEvent({ type: 'click' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 1);
+  const verification = JSON.parse(calls[0].options.body);
+  assert.equal(verification.mode, 'manual');
+  assert.equal(verification.verdict, 'PASS');
+  assert.equal(verification.confirm_source, true);
+  assert.equal(verification.confirm_scope, true);
+  assert.equal(harness.evaluate('experienceLessons[0].status'), 'draft');
+  experienceButton(harness, 'Publish reviewed lesson').dispatchEvent({ type: 'click' });
+  assert.equal(calls.length, 1);
+  experienceInput(harness, 'Publication review note').value = 'Approved for JSON-only requests.';
+  experienceButton(harness, 'Publish reviewed lesson').dispatchEvent({ type: 'click' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(calls[1].url, /\/publish$/);
+  assert.equal(JSON.parse(calls[1].options.body).expected_version, 2);
+});
+
+test('unsaved draft edits cannot be verified or published under an older version', () => {
+  const harness = createHarness();
+  seedExperience(harness, [lessonRecord({ verification: { verdict: 'PASS' } })]);
+  experienceInput(harness, 'Lesson content').value = 'A different claim';
+  experienceInput(harness, 'Publication review note').value = 'Approve';
+  experienceButton(harness, 'Publish reviewed lesson').dispatchEvent({ type: 'click' });
+  assert.match(harness.document.getElementById('experience-status').textContent, /Save the changed draft first/);
+});
+
+test('JSON verification stays UNVERIFIED and draft edits send versioned fields only', async () => {
+  const calls = [];
+  const harness = createHarness(async (url, options) => {
+    calls.push({ url, options });
+    return jsonResponse({ lesson: lessonRecord({ version: 2 }) });
+  });
+  seedExperience(harness);
+  experienceButton(harness, 'Check original JSON').dispatchEvent({ type: 'click' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(JSON.parse(calls[0].options.body).mode, 'json');
+  assert.equal(JSON.parse(calls[0].options.body).verdict, 'UNVERIFIED');
+  assert.equal(experienceButton(harness, 'Publish reviewed lesson').disabled, true);
+  experienceInput(harness, 'Lesson content').value = 'Revised lesson';
+  experienceButton(harness, 'Save draft').dispatchEvent({ type: 'click' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls[1].options.method, 'PATCH');
+  assert.equal(JSON.parse(calls[1].options.body).expected_version, 2);
+  assert.equal(JSON.parse(calls[1].options.body).content, 'Revised lesson');
+});
+
+test('selected published lessons are bounded, same-scenario, explicit and consumed by one stream', async () => {
+  const calls = [];
+  const harness = createHarness(async (url, options) => { calls.push({ url, options }); return doneStream(); });
+  harness.context.selectExperienceLesson(lessonRecord(), true);
+  assert.equal(harness.evaluate('selectedLessons.size'), 0);
+  for (let index = 1; index <= 4; index++) harness.context.selectExperienceLesson(lessonRecord({ lesson_id: 'lesson-' + index, status: 'published' }), true);
+  harness.context.selectExperienceLesson(lessonRecord({ lesson_id: 'different', status: 'published', scenario: 'other' }), true);
+  assert.equal(harness.evaluate('selectedLessons.size'), 3);
+  await harness.context.run('Return JSON');
+  const first = new URL(calls[0].url);
+  assert.equal(first.searchParams.get('lesson_ids'), 'lesson-1,lesson-2,lesson-3');
+  assert.equal(first.searchParams.get('lesson_scenario'), 'json_output');
+  assert.deepEqual(JSON.parse(first.searchParams.get('lesson_versions')), { 'lesson-1': 1, 'lesson-2': 1, 'lesson-3': 1 });
+  assert.equal(harness.evaluate('selectedLessons.size'), 0);
+  await harness.context.run('Unrelated task');
+  assert.equal(new URL(calls[1].url).searchParams.has('lesson_ids'), false);
+});
+
+test('closing the experience panel or switching accounts discards delayed private lists', async () => {
+  for (const action of ['close', 'account']) {
+    const pending = deferred();
+    const harness = createHarness(() => pending.promise);
+    harness.context.toggleExperience(true);
+    if (action === 'close') harness.context.toggleExperience(false);
+    else harness.context.showLogin();
+    pending.resolve(jsonResponse({ feedback: [feedbackRecord({ reason: 'Private old feedback' })], lessons: [lessonRecord()] }));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(harness.document.getElementById('experience-panel').hidden, true);
+    assert.doesNotMatch(harness.document.getElementById('experience-body').textContent, /Private old feedback/);
+  }
+});
+
+test('stale lesson updates show server errors without replacing the reviewed draft', async () => {
+  const harness = createHarness(async () => ({ ok: false, status: 409, json: async () => ({ detail: 'Source feedback changed' }) }));
+  seedExperience(harness);
+  await harness.context.experienceMutation('/api/experience/lessons/lesson-1/publish', 'POST', { expected_version: 1 }, 'Published');
+  assert.match(harness.document.getElementById('experience-status').textContent, /Source feedback changed/);
+  assert.equal(harness.evaluate('experienceLessons[0].status'), 'draft');
+  assert.equal(harness.evaluate('experienceBusy'), false);
+});
+
+test('detached lesson controls cannot mutate a different account after switching', () => {
+  const harness = createHarness();
+  seedExperience(harness);
+  const oldReflect = experienceButton(harness, 'Reflect into draft');
+  harness.context.showLogin();
+  oldReflect.dispatchEvent({ type: 'click' });
+  assert.equal(harness.evaluate('experienceBusy'), false);
+});
+
+test('changing a vote after reload preserves existing notes unless the user edits them', async () => {
+  const writes = [];
+  const harness = createHarness(async (_url, options) => {
+    if (options.method === 'PUT') {
+      const payload = JSON.parse(options.body);
+      writes.push(payload);
+      return jsonResponse({ feedback: feedbackRecord({ ...payload, revision: writes.length + 1 }) });
+    }
+    return jsonResponse({ feedback: [feedbackRecord()] });
+  });
+  harness.context.addMessage('assistant', 'Answer', { message_id: 'answer-1', completed: true, in_reply_to: 'question-1' });
+  const widget = harness.evaluate('[...feedbackWidgets][0]');
+  await harness.context.saveFeedback(widget, 'up');
+  assert.equal(writes[0].reason, 'Wrong format');
+  assert.equal(writes[0].correction, 'Return JSON only');
+  widget.reason.value = '';
+  widget.correction.value = '';
+  await harness.context.saveFeedback(widget, 'up');
+  assert.equal(writes[1].reason, '');
+  assert.equal(writes[1].correction, '');
+});
+
+test('a draft without its current source cannot be verified or published from another conversation', () => {
+  const harness = createHarness();
+  seedExperience(harness, [lessonRecord({ verification: { verdict: 'PASS' } })], []);
+  experienceInput(harness, 'Publication review note').value = 'Approve';
+  assert.equal(experienceButton(harness, 'Publish reviewed lesson').disabled, true);
+  assert.equal(experienceButton(harness, 'Check original JSON').disabled, true);
+  experienceButton(harness, 'Publish reviewed lesson').dispatchEvent({ type: 'click' });
+  assert.match(harness.document.getElementById('experience-body').textContent, /Source feedback is not current/);
+  experienceButton(harness, 'Check original JSON').dispatchEvent({ type: 'click' });
+  assert.equal(harness.evaluate('experienceBusy'), false);
+});
+
+test('a source feedback revision mismatch disables all draft review actions', () => {
+  const harness = createHarness();
+  seedExperience(harness, [lessonRecord({ verification: { verdict: 'PASS' } })], [feedbackRecord({ revision: 2 })]);
+  for (const label of ['Check original JSON', 'Record PASS', 'Record FAIL', 'Record UNVERIFIED', 'Publish reviewed lesson']) {
+    assert.equal(experienceButton(harness, label).disabled, true);
+  }
+});
+
+test('a newer experience refresh wins and a changed published version clears selection', async () => {
+  const oldFeedback = deferred();
+  const oldLessons = deferred();
+  let count = 0;
+  const harness = createHarness(async () => {
+    count++;
+    if (count === 1) return oldFeedback.promise;
+    if (count === 2) return oldLessons.promise;
+    if (count === 3) return jsonResponse({ feedback: [feedbackRecord({ reason: 'Current evidence' })] });
+    return jsonResponse({ lessons: [lessonRecord({ status: 'published', version: 2 })] });
+  });
+  harness.context.selectExperienceLesson(lessonRecord({ status: 'published' }), true);
+  harness.context.toggleExperience(true);
+  await harness.context.refreshExperience();
+  oldFeedback.resolve(jsonResponse({ feedback: [feedbackRecord({ reason: 'Outdated private evidence' })] }));
+  oldLessons.resolve(jsonResponse({ lessons: [lessonRecord({ status: 'published' })] }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(harness.evaluate('selectedLessons.size'), 0);
+  assert.match(harness.document.getElementById('experience-body').textContent, /Current evidence/);
+  assert.doesNotMatch(harness.document.getElementById('experience-body').textContent, /Outdated/);
+});
+
+test('retiring a lesson removes its selection and late lesson mutations cannot cross accounts', async () => {
+  const calls = [];
+  const harness = createHarness(async (url, options) => {
+    calls.push({ url, options });
+    return jsonResponse({ lesson: lessonRecord({ status: 'retired', version: 2 }) });
+  });
+  seedExperience(harness, [lessonRecord({ status: 'published' })]);
+  harness.context.selectExperienceLesson(lessonRecord({ status: 'published' }), true);
+  experienceButton(harness, 'Retire lesson').dispatchEvent({ type: 'click' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(calls[0].url, /\/retire$/);
+  assert.equal(harness.evaluate('selectedLessons.size'), 0);
+  assert.equal(harness.evaluate('experienceLessons[0].status'), 'retired');
+  const pending = deferred();
+  const other = createHarness(() => pending.promise);
+  seedExperience(other);
+  const mutation = other.context.experienceMutation('/api/experience/feedback/feedback-1/reflect', 'POST', {}, 'Done');
+  other.context.showLogin();
+  pending.resolve(jsonResponse({ lesson: lessonRecord({ content: 'Old account private lesson' }) }));
+  await mutation;
+  assert.equal(other.evaluate('experienceLessons.length'), 0);
+  assert.doesNotMatch(other.document.getElementById('experience-body').textContent, /private lesson/);
+});
+
+test('HTTP resume results bind their persisted assistant ID to the rendered answer', async () => {
+  const harness = createHarness(async url => jsonResponse(url.includes('/api/conversations/') ? { messages: [] } : {
+    success: true, stop_reason: 'finished', answer: 'Recovered answer', conversation_id: 'saved-conversation', assistant_message_id: 'recovered-answer',
+  }));
+  seedUnfinished(harness);
+  await harness.context.recoverUnfinished('saved-run');
+  assert.equal(harness.evaluate('[...feedbackWidgets][0].messageId'), 'recovered-answer');
+  assert.equal(harness.evaluate('[...feedbackWidgets][0].root.querySelectorAll("button")[0].disabled'), false);
+});
+
 test('image OCR uploads raw bytes and requires preview acceptance before changing the draft', async () => {
   const calls = [];
   const extracted = '| Task | Days |\n| --- | --- |\n| <script>alert(1)</script> | 2.5 |';

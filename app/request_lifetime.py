@@ -45,11 +45,16 @@ class RequestCancellationMiddleware:
         path = scope.get("path", "")
         method = scope.get("method", "")
         parts = path.strip("/").split("/")
+        reflects_feedback = (
+            method == "POST" and len(parts) == 5
+            and parts[:3] == ["api", "experience", "feedback"] and parts[4] == "reflect"
+        )
         owned = (
             (method == "POST" and path == "/api/run")
             or (method == "GET" and path == "/api/stream")
             or (method == "POST" and len(parts) == 4
                 and parts[:2] == ["api", "runs"] and parts[3] == "resume")
+            or reflects_feedback
         )
         if scope["type"] != "http" or not owned:
             await self.app(scope, receive, send)
@@ -84,7 +89,7 @@ class RequestCancellationMiddleware:
                             disconnected = True
                             cancel("client_disconnected")
                         return
-                    # Stream/resume routes never read a body. Buffering their
+                    # Stream/resume/reflection routes never read a body. Buffering their
                     # unused chunks would hide the disconnect behind a full queue.
                     if path == "/api/run" or message["type"] != "http.request":
                         await messages.put(message)

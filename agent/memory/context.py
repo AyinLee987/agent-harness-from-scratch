@@ -15,7 +15,7 @@ from __future__ import annotations
 import copy
 import hmac
 import secrets
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from ..llm import BaseLLM
 from ..token_budget import budgeted_chat
@@ -155,13 +155,21 @@ class SessionContextProvider:
             )
         return messages
 
-    def record_turn(self, user_message: str, assistant_message: str) -> None:
+    def record_turn(
+        self, user_message: str, assistant_message: str, *, completed: bool = True,
+        request_run_id: Optional[str] = None,
+    ) -> Tuple[str, str]:
         """Persist one completed turn. Call this after every ``run()``."""
 
-        self.record_user_message(user_message)
-        self.record_assistant_message(assistant_message)
+        user_message_id = self.record_user_message(user_message, request_run_id=request_run_id)
+        assistant_message_id = self.record_assistant_message(
+            assistant_message, in_reply_to=user_message_id, completed=completed,
+        )
+        return user_message_id, assistant_message_id
 
-    def record_user_message(self, user_message: str) -> None:
+    def record_user_message(
+        self, user_message: str, *, request_run_id: Optional[str] = None,
+    ) -> str:
         """Persist just the user's side of a turn.
 
         Split out from :meth:`record_turn` so a caller that streams a run
@@ -173,17 +181,24 @@ class SessionContextProvider:
         conversation can appear to have vanished on the next reload.
         """
 
-        self.store.append_message(
-            self.conversation_id, {"role": "user", "content": user_message}
-        )
+        message: Dict[str, Any] = {"role": "user", "content": user_message}
+        if request_run_id is not None:
+            message["request_run_id"] = request_run_id
+        return self.store.append_message(self.conversation_id, message)
 
-    def record_assistant_message(self, assistant_message: str) -> None:
+    def record_assistant_message(
+        self, assistant_message: str, *, in_reply_to: Optional[str] = None,
+        completed: bool = True,
+    ) -> str:
         """Persist just the assistant's side of a turn (pair with
         :meth:`record_user_message`)."""
 
-        self.store.append_message(
-            self.conversation_id, {"role": "assistant", "content": assistant_message}
-        )
+        message: Dict[str, Any] = {
+            "role": "assistant", "content": assistant_message, "completed": completed,
+        }
+        if in_reply_to is not None:
+            message["in_reply_to"] = in_reply_to
+        return self.store.append_message(self.conversation_id, message)
 
     def _summary_message(
         self,

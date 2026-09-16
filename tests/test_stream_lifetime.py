@@ -48,7 +48,7 @@ def test_session_write_failure_releases_stream_admission(monkeypatch):
         def __init__(self, *args, **kwargs):
             pass
 
-        def record_user_message(self, task):
+        def record_user_message(self, task, *, request_run_id=None):
             raise OSError("fixture storage failure")
 
     monkeypatch.setattr(server, "SessionContextProvider", BrokenHistory)

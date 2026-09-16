@@ -167,6 +167,9 @@ class BaseLLM(ABC):
     def embed(self, text: str) -> List[float]:
         """Return an embedding vector for ``text`` (used by long-term memory)."""
 
+    def close(self) -> None:
+        """Release an owned client; shared callers retain lifecycle responsibility."""
+
     async def astream(
         self,
         messages: List[Dict[str, Any]],
@@ -510,6 +513,9 @@ class OpenAILLM(BaseLLM):
         """
         with _output_limit_scope(self, max_output_tokens):
             return self.chat(messages, tools=tools)
+
+    def close(self) -> None:
+        self._client.close()
 
     def chat(
         self,

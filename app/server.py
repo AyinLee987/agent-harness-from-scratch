@@ -57,6 +57,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from app.ocr import upload_image
 from app.auth import install_auth
 from app.tenancy import UserJobRunner, conversation_key, memory_subject
+from app.experience import install_experience
 from app.sandbox import install_sandbox
 from agent.auth import AuthService, SQLiteAuthStore, current_user
 from agent.sandbox import (
@@ -66,7 +67,7 @@ from agent.sandbox import (
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel
-from pydantic import Field
+from pydantic import Field, StrictInt
 
 from agent import (
     AgentGateway,
@@ -134,6 +135,9 @@ from agent import (
 )
 from agent.async_utils import run_in_thread
 from agent.execution_control import get_execution_control
+from agent.experience.context import ExperienceContextProvider
+from agent.experience.repository import SQLiteExperienceRepository
+from agent.experience.service import ExperienceService
 from agent.memory.dictionary import SemanticDictionary, SQLiteSemanticDictionaryStore
 from agent.memory.errors import MemoryNotFoundError, MemoryProtectedError
 from agent.memory.models import MemoryCandidate, MemoryProposal, MemoryRecord, RunCompletedEvent
@@ -343,6 +347,7 @@ RAG_PIPELINE = None
 RAG_INGESTION = None
 RAG_EMBEDDINGS = None
 MEMORY_MANAGER: Optional[MemoryManager] = None
+EXPERIENCE_SERVICE: Optional[ExperienceService] = None
 SKILL_REPOSITORY: Optional[SkillRepository] = None
 _SKILL_TOOL_NAMES = ("read_skill", "read_skill_resource")
 # Legacy local data stays unassigned; authenticated requests use separate subjects.
@@ -1272,6 +1277,77 @@ def _start_session_store() -> SessionMemoryStore:
     return SQLiteSessionStore(os.getenv("SESSION_DB_PATH", "data/sessions.sqlite"))
 
 
+def _start_experience() -> Optional[ExperienceService]:
+    if os.getenv("ENABLE_EXPERIENCE_MEMORY", "1").strip().lower() not in {"1", "true", "yes", "on"}:
+        return None
+    return ExperienceService(SQLiteExperienceRepository(
+        os.getenv("EXPERIENCE_DB_PATH", "data/experience.sqlite"),
+    ))
+
+
+def _experience_providers(
+    selected_ids: Sequence[str], scenario: str = "",
+    expected_versions: Optional[Dict[str, int]] = None,
+) -> List[ContextProvider]:
+    if any(not isinstance(item, str) or not item or len(item) > 128 for item in selected_ids):
+        raise HTTPException(422, "Invalid lesson identifier.")
+    if len(selected_ids) > 3 or len(set(selected_ids)) != len(selected_ids):
+        raise HTTPException(422, "Select at most three distinct lessons.")
+    versions = {} if expected_versions is None else expected_versions
+    if (not isinstance(versions, dict) or set(versions) != set(selected_ids)
+            or any(type(version) is not int or version < 1 for version in versions.values())):
+        raise HTTPException(422, "Each selected lesson requires its exact positive integer version, with no extra entries.")
+    if not isinstance(scenario, str) or len(scenario) > 80:
+        raise HTTPException(422, "Lesson scenario is too long.")
+    if not selected_ids:
+        return []
+    if EXPERIENCE_SERVICE is None:
+        raise HTTPException(503, "Experience memory is disabled.")
+    if not scenario:
+        raise HTTPException(422, "Selected lessons require an explicit scenario.")
+    return [ExperienceContextProvider(
+        EXPERIENCE_SERVICE.repository, namespace=MEMORY_NAMESPACE,
+        subject_id=memory_subject(MEMORY_SUBJECT_ID), selected_ids=selected_ids,
+        scenario=scenario, expected_versions=versions,
+    )]
+
+
+def _parse_lesson_versions(value: Optional[str]) -> Dict[str, int]:
+    if value is None:
+        return {}
+    if not isinstance(value, str) or len(value) > 1024:
+        raise HTTPException(422, "Lesson versions must be a bounded JSON object.")
+
+    def unique_object(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+        result: Dict[str, Any] = {}
+        for key, item in pairs:
+            if key in result:
+                raise ValueError("Duplicate version key.")
+            result[key] = item
+        return result
+
+    try:
+        versions = json.loads(value, object_pairs_hook=unique_object)
+        if not isinstance(versions, dict):
+            raise ValueError("Expected an object.")
+        return versions
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise HTTPException(422, "Lesson versions must be a JSON object without duplicate keys.") from exc
+
+
+def _restored_experience_providers(checkpoint: Dict[str, Any]) -> List[ContextProvider]:
+    state = checkpoint.get("state", {})
+    if not isinstance(state, dict) or "__experience__" not in state:
+        return []
+    experience = state["__experience__"]
+    if not isinstance(experience, dict) or not isinstance(experience.get("selected_ids"), list):
+        raise HTTPException(409, "Experience checkpoint is malformed; the original run is preserved.")
+    return _experience_providers(
+        experience["selected_ids"], experience.get("scenario", ""),
+        experience.get("expected_versions"),
+    )
+
+
 def _start_jobs():
     """Always open durable request storage; optionally start background jobs."""
 
@@ -1415,7 +1491,7 @@ async def lifespan(_app: FastAPI):
 
     global MCP_MANAGER, RAG_REPOSITORY, RAG_PIPELINE, RAG_INGESTION, MEMORY_MANAGER, SESSION_STORE
     global JOB_RUNNER, CHECKPOINT_STORE, RAG_EMBEDDINGS, SKILL_REPOSITORY
-    global SANDBOX_MANAGER
+    global SANDBOX_MANAGER, EXPERIENCE_SERVICE
     manager = None
     try:
         if CONFIG.auth.enabled:
@@ -1426,6 +1502,7 @@ async def lifespan(_app: FastAPI):
         await asyncio.to_thread(_start_rag)
         await asyncio.to_thread(_start_memory)
         SESSION_STORE = await asyncio.to_thread(_start_session_store)
+        EXPERIENCE_SERVICE = await asyncio.to_thread(_start_experience)
         JOB_RUNNER, CHECKPOINT_STORE = await asyncio.to_thread(_start_jobs)
         await asyncio.to_thread(_migrate_checkpoint_users)
         if _fetch_mcp_enabled():
@@ -1484,6 +1561,9 @@ async def lifespan(_app: FastAPI):
             if isinstance(MEMORY_MANAGER.repository, SQLiteMemoryRepository):
                 await asyncio.to_thread(MEMORY_MANAGER.repository.close)
         MEMORY_MANAGER = None
+        if EXPERIENCE_SERVICE is not None:
+            await asyncio.to_thread(EXPERIENCE_SERVICE.repository.close)
+        EXPERIENCE_SERVICE = None
         if isinstance(SESSION_STORE, SQLiteSessionStore):
             await asyncio.to_thread(SESSION_STORE.close)
         SESSION_STORE = InMemorySessionStore()
@@ -1512,6 +1592,11 @@ app.add_middleware(RequestCancellationMiddleware)
 app.add_middleware(RequestLoggingMiddleware)
 install_auth(app, CONFIG.auth)
 install_sandbox(app, lambda: SANDBOX_MANAGER)
+install_experience(
+    app, get_service=lambda: EXPERIENCE_SERVICE, get_session_store=lambda: SESSION_STORE,
+    get_scope=lambda: {"namespace": MEMORY_NAMESPACE, "subject_id": memory_subject(MEMORY_SUBJECT_ID)},
+    build_llm=lambda: _build_fast_llm(),
+)
 @app.post("/api/ocr")
 async def parse_uploaded_image(request: Request) -> Dict[str, Any]:
     return await upload_image(request, ocr_config=CONFIG.ocr)
@@ -1520,6 +1605,9 @@ async def parse_uploaded_image(request: Request) -> Dict[str, Any]:
 # -- Pydantic models -------------------------------------------------------
 class RunRequest(BaseModel):
     task: str
+    lesson_ids: List[str] = Field(default_factory=list, max_length=3)
+    lesson_versions: Dict[str, StrictInt] = Field(default_factory=dict)
+    lesson_scenario: str = Field(default="", max_length=80)
     # None (the default) lets the Leader and each Worker use their own
     # independent step budget from config/agent.yaml -- see
     # _build_leader_runtime. Passing a value overrides both with that one
@@ -1566,6 +1654,8 @@ class RunResponse(BaseModel):
     tokens: int
     stop_reason: str
     trajectory: list[dict[str, Any]]
+    user_message_id: Optional[str] = None
+    assistant_message_id: Optional[str] = None
     routing: Optional[Dict[str, Any]] = None
     rag_results: List[Dict[str, Any]] = Field(default_factory=list)
     rag_trace_truncated: bool = False
@@ -1604,6 +1694,8 @@ class RunResponse(BaseModel):
         subagents: Optional[List[dict[str, Any]]] = None,
         resume_message: Optional[str] = None,
         routing: Optional[Dict[str, Any]] = None,
+        user_message_id: Optional[str] = None,
+        assistant_message_id: Optional[str] = None,
     ) -> "RunResponse":
         return cls(
             answer=r.answer,
@@ -1612,6 +1704,8 @@ class RunResponse(BaseModel):
             tokens=r.tokens,
             stop_reason=r.stop_reason,
             trajectory=r.trajectory,
+            user_message_id=user_message_id,
+            assistant_message_id=assistant_message_id,
             routing=routing,
             rag_results=list(getattr(r, "rag_results", [])),
             rag_trace_truncated=getattr(r, "rag_trace_truncated", False),
@@ -1939,7 +2033,9 @@ async def _run_request(req: RunRequest, recovery: RequestRun):
     stateless ``ReActLoop.run()`` needs this at all.
     """
 
-    extra_providers: List[ContextProvider] = []
+    extra_providers: List[ContextProvider] = _experience_providers(
+        req.lesson_ids, req.lesson_scenario, req.lesson_versions,
+    )
     session_provider: Optional[SessionContextProvider] = None
     if req.conversation_id:
         session_provider = SessionContextProvider(
@@ -1958,7 +2054,12 @@ async def _run_request(req: RunRequest, recovery: RequestRun):
         with _admission():
             plan = _plan_run(req.task)
             routing = _routing_payload(plan)
-            if plan.route is Route.DIRECT and CONFIG.router.act_on_direct:
+            if req.lesson_ids:
+                routing["reason"] = "Selected lessons require the standard context-aware route."
+                routing["phase"] = "experience_context"
+                if plan.route is Route.DIRECT:
+                    routing["execution_route"] = Route.REACT.value
+            if plan.route is Route.DIRECT and CONFIG.router.act_on_direct and not req.lesson_ids:
                 direct = _run_direct(plan)
                 if direct is not None:
                     return direct, [], routing
@@ -2000,10 +2101,17 @@ async def _run_request(req: RunRequest, recovery: RequestRun):
             subagents=subagents, routing=routing,
         )
 
+    user_message_id = assistant_message_id = None
     if session_provider is not None:
-        await run_in_thread(session_provider.record_turn, req.task, result.answer)
+        user_message_id, stored_assistant_id = await run_in_thread(
+            session_provider.record_turn, req.task, result.answer,
+            completed=result.stop_reason == "finished", request_run_id=recovery.record.run_id,
+        )
+        if result.stop_reason == "finished":
+            assistant_message_id = stored_assistant_id
     return RunResponse.from_result(
         result, conversation_id=req.conversation_id, subagents=subagents, routing=routing,
+        user_message_id=user_message_id, assistant_message_id=assistant_message_id,
     )
 
 
@@ -2179,6 +2287,9 @@ async def resume_run(run_id: str):
         try:
             with _admission():
                 build_options = {"max_steps": stored.max_steps} if stored.max_steps is not None else {}
+                restored_providers = _restored_experience_providers(stored.checkpoint)
+                if restored_providers:
+                    build_options["extra_context_providers"] = restored_providers
                 orchestrator, leader = _build_leader_runtime(**build_options)
                 try:
                     execution_started = True
@@ -2233,6 +2344,7 @@ async def resume_run(run_id: str):
                     )
                 return RunResponse.from_result(result, conversation_id=stored.conversation_id, subagents=subagents)
 
+            user_message_id = assistant_message_id = None
             if stored.conversation_id:
                 provider = SessionContextProvider(
                     SESSION_STORE,
@@ -2242,13 +2354,26 @@ async def resume_run(run_id: str):
                     summarize_beyond=CONFIG.session.summarize_beyond,
                 )
                 if stored.user_message_recorded:
-                    provider.record_assistant_message(result.answer)
+                    linked = [message for message in SESSION_STORE.load_messages(provider.conversation_id)
+                              if message.get("role") == "user" and message.get("request_run_id") == run_id]
+                    if len(linked) == 1:
+                        user_message_id = linked[0]["id"]
+                    stored_assistant_id = provider.record_assistant_message(
+                        result.answer, in_reply_to=user_message_id,
+                        completed=result.stop_reason == "finished",
+                    )
                 else:
-                    provider.record_turn(stored.task, result.answer)
+                    user_message_id, stored_assistant_id = provider.record_turn(
+                        stored.task, result.answer, completed=result.stop_reason == "finished",
+                        request_run_id=run_id,
+                    )
+                if result.stop_reason == "finished" and user_message_id is not None:
+                    assistant_message_id = stored_assistant_id
             if not checkpoint_store.complete_claim(run_id, owner_id, stored.revision):
                 raise RuntimeError("Lost checkpoint ownership while completing.")
             return RunResponse.from_result(
                 result, conversation_id=stored.conversation_id, subagents=subagents,
+                user_message_id=user_message_id, assistant_message_id=assistant_message_id,
             )
         except BaseException:
             if not execution_started:
@@ -2324,6 +2449,9 @@ async def conversation_title(conversation_id: str):
 async def stream(
     task: str = Query(..., description="Task for the agent"),
     conversation_id: Optional[str] = None,
+    lesson_ids: str = "",
+    lesson_scenario: str = "",
+    lesson_versions: Optional[str] = None,
 ):
     """SSE streaming endpoint — real-time think / tool_call / tool_result / answer.
 
@@ -2340,6 +2468,10 @@ async def stream(
     ``None`` when the caller omits it.
     """
 
+    selected_ids = [item.strip() for item in lesson_ids.split(",") if item.strip()]
+    extra_providers = _experience_providers(
+        selected_ids, lesson_scenario, _parse_lesson_versions(lesson_versions),
+    )
     session_provider: Optional[SessionContextProvider] = None
     if conversation_id:
         session_provider = SessionContextProvider(
@@ -2349,6 +2481,7 @@ async def stream(
             recent_window=CONFIG.session.recent_window,
             summarize_beyond=CONFIG.session.summarize_beyond,
         )
+        extra_providers.append(session_provider)
 
     # Metadata survives the connection; admission still precedes HTTP headers.
     recovery = _new_request_run(task, conversation_id)
@@ -2358,9 +2491,9 @@ async def stream(
         await run_in_thread(recovery.begin)
         await lifetime.acquire(_admission)
         plan = await run_in_thread(_plan_run, task)
-        take_direct = plan.route is Route.DIRECT and CONFIG.router.act_on_direct
+        take_direct = plan.route is Route.DIRECT and CONFIG.router.act_on_direct and not selected_ids
         orchestrator, agent = _build_leader_runtime(
-            extra_context_providers=[session_provider] if session_provider else None,
+            extra_context_providers=extra_providers or None,
             attach_rag=plan.needs_retrieval,
             skill_names=plan.skill_names,
         )
@@ -2399,6 +2532,7 @@ async def stream(
         root_run_id = ""
         final_answer: Optional[str] = None
         suspended_run_id: Optional[str] = None
+        user_message_id = assistant_message_id = None
         result = None
 
         # Persist the question the moment the run starts, not after it
@@ -2409,9 +2543,18 @@ async def stream(
         # vanished on the next reload even though it clearly happened.
         try:
             if session_provider is not None:
-                await run_in_thread(session_provider.record_user_message, task)
+                user_message_id = await run_in_thread(
+                    session_provider.record_user_message, task,
+                    request_run_id=recovery.record.run_id,
+                )
                 recovery.mark_user_message_recorded()
-            yield _sse("routing", _routing_payload(plan))
+            routing = _routing_payload(plan)
+            if selected_ids:
+                routing["reason"] = "Selected lessons require the standard context-aware route."
+                routing["phase"] = "experience_context"
+                if plan.route is Route.DIRECT:
+                    routing["execution_route"] = Route.REACT.value
+            yield _sse("routing", routing)
             if take_direct:
                 # Buffered rather than streamed through, deliberately: a
                 # direct answer that turns out to need tools escalates into
@@ -2442,8 +2585,9 @@ async def stream(
                         yield _sse(event, data)
                     await run_in_thread(close_runtime)
                     if session_provider is not None and final_answer is not None:
-                        await run_in_thread(
-                            session_provider.record_assistant_message, final_answer
+                        assistant_message_id = await run_in_thread(
+                            session_provider.record_assistant_message, final_answer,
+                            in_reply_to=user_message_id,
                         )
                     if final_answer is not None:
                         await run_in_thread(recovery.complete)
@@ -2455,6 +2599,8 @@ async def stream(
                         "subagents": [],
                         "conversation_id": conversation_id,
                         "route": plan.route.value,
+                        "user_message_id": user_message_id,
+                        "assistant_message_id": assistant_message_id,
                     })
                     return
                 yield _sse("routing", _routing_payload(plan, phase="escalated"))
@@ -2522,9 +2668,12 @@ async def stream(
             # cancelled/budget/fatal-error stop just leaves the question
             # standing alone, which is an honest record of what happened.
             if session_provider is not None and final_answer is not None:
-                await run_in_thread(
-                    session_provider.record_assistant_message, final_answer
+                stored_assistant_id = await run_in_thread(
+                    session_provider.record_assistant_message, final_answer,
+                    in_reply_to=user_message_id, completed=stop_reason == "finished",
                 )
+                if stop_reason == "finished":
+                    assistant_message_id = stored_assistant_id
 
             # include_trajectory=True here (unlike the Leader-facing
             # wait_subagents/get_subagent_status tools, which stay compact
@@ -2559,6 +2708,8 @@ async def stream(
                 "subagents": subagents,
                 "conversation_id": conversation_id,
                 "rag_trace_truncated": getattr(result, "rag_trace_truncated", False),
+                "user_message_id": user_message_id,
+                "assistant_message_id": assistant_message_id,
             })
         finally:
             await lifetime.aclose()

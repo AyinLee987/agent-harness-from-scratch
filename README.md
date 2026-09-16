@@ -689,6 +689,22 @@ The API does not automatically wake the original request when a Job finishes; th
 
 ## 8. Output, Conversations, Long-Term Memory, Traces, and Disconnects
 
+### Feedback and reviewed experience
+
+The playground can save feedback on completed, persisted answers and manually
+turn a case into an unverified lesson draft. Review the source and scope, record
+verification, then explicitly publish; a vote never triggers automatic learning.
+This layer is independent of user-fact memory, uses no semantic dictionary or
+vector search, and defaults to ENABLE_EXPERIENCE_MEMORY=1 with
+EXPERIENCE_DB_PATH=data/experience.sqlite.
+
+For the next task, users may explicitly select at most three published lessons
+with the same scenario. IDs and exact versions are bound to the run; the context
+allowance is conservative UTF-8-byte accounting, not an exact tokenizer count.
+Unselected cases and drafts do not enter normal answer prompts. See the
+[feedback and experience guide](docs/feedback-experience.md) for the workflow,
+API, privacy limits, authentication requirements, and resume behavior.
+
 ### Memory evidence and consolidation
 
 Memory diagrams below were checked against the implementation on 2026-09-14.
@@ -1109,6 +1125,7 @@ database/cache configuration.
 ## Code References
 
 - [Memory consolidation](docs/memory-consolidation.md): two-phase evidence extraction, versioned updates, durable conflict review, and scoped retrieval.
+- [Feedback and reviewed experience](docs/feedback-experience.md): manual case reflection, evidence-bound publication, and explicit versioned context selection.
 - `app/server.py`: `_plan_run`, `_run_direct`, `_build_leader_runtime`, `run`, `stream`, and `resume_run`.
 - `agent/trigger/react_loop.py`: context preparation, Think/Act, model-effect execution, cursors, terminal states, and memory callbacks.
 - `agent/trigger/router.py` and `agent/trigger/gateway.py`: routing fallback and admission.
