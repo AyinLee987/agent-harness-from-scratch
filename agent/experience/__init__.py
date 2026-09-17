@@ -19,6 +19,7 @@ from .repository import (
     SQLiteExperienceRepository,
 )
 from .service import ExperienceService
+from .outcomes import is_limit_stop, limit_feedback_message
 from .verification import DefaultLessonVerifier, LessonVerifier
 
 __all__ = [
@@ -38,4 +39,6 @@ __all__ = [
     "LessonVerifier",
     "SQLiteExperienceRepository",
     "VerificationVerdict",
+    "is_limit_stop",
+    "limit_feedback_message",
 ]

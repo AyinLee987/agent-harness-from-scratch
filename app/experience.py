@@ -13,6 +13,7 @@ from agent.experience.models import (
     ExperienceConflictError, ExperienceNotFoundError, ExperienceValidationError,
 )
 from agent.experience.service import ExperienceService
+from agent.experience.outcomes import is_limit_stop, limit_feedback_message
 from agent.llm import BaseLLM
 from agent.memory.session import SessionMemoryStore
 from app.tenancy import conversation_key
@@ -23,6 +24,14 @@ class FeedbackRequest(BaseModel):
     reason: str = Field(default="", max_length=2000)
     correction: str = Field(default="", max_length=2000)
     expected_revision: Optional[int] = Field(default=None, ge=0)
+
+
+class FeedbackDeleteRequest(BaseModel):
+    expected_revision: int = Field(ge=1, strict=True)
+
+
+class LessonDeleteRequest(BaseModel):
+    expected_version: int = Field(ge=1, strict=True)
 
 
 class LessonEditRequest(BaseModel):
@@ -94,8 +103,18 @@ class ExperienceAPI:
             if len(matches) != 1 or matches[0].get("role") != "assistant":
                 raise HTTPException(404, "Assistant message not found in this conversation.")
             answer = matches[0]
-            if answer.get("completed") is not True or not answer.get("in_reply_to"):
-                raise HTTPException(409, "Only completed answers with a stored question can receive feedback.")
+            stop_reason = answer.get("stop_reason", "finished")
+            completed_answer = (
+                answer.get("completed") is True and stop_reason == "finished"
+                and answer.get("message_kind") != "run_outcome"
+            )
+            limit_outcome = (
+                answer.get("completed") is False and answer.get("feedback_eligible") is True
+                and answer.get("message_kind") == "run_outcome" and is_limit_stop(stop_reason)
+                and answer.get("content") == limit_feedback_message(stop_reason)
+            )
+            if not (completed_answer or limit_outcome) or not answer.get("in_reply_to"):
+                raise HTTPException(409, "Only saved answers or recorded limit outcomes with a stored question can receive feedback.")
             questions = [message for message in messages
                          if message.get("id") == answer["in_reply_to"] and message.get("role") == "user"]
             if len(questions) != 1:
@@ -106,6 +125,7 @@ class ExperienceAPI:
                 assistant_message_id=message_id, task=str(question.get("content") or ""),
                 answer=str(answer.get("content") or ""), vote=req.vote, reason=req.reason,
                 correction=req.correction, expected_revision=req.expected_revision,
+                stop_reason=stop_reason,
             )
             return {"feedback": record.to_dict()}
 
@@ -124,6 +144,20 @@ class ExperienceAPI:
     async def list_lessons(self) -> Dict[str, Any]:
         rows = await self._execute(self._service().repository.list_lessons, **self.get_scope(), limit=100)
         return {"lessons": [row.to_dict() for row in rows]}
+
+    async def delete_feedback(self, feedback_id: str, req: FeedbackDeleteRequest) -> Dict[str, Any]:
+        lesson_ids = await self._execute(
+            self._service().delete_feedback, feedback_id, **self.get_scope(),
+            expected_revision=req.expected_revision,
+        )
+        return {"deleted": True, "feedback_id": feedback_id, "deleted_lesson_ids": lesson_ids}
+
+    async def delete_lesson(self, lesson_id: str, req: LessonDeleteRequest) -> Dict[str, Any]:
+        await self._execute(
+            self._service().delete_lesson, lesson_id, **self.get_scope(),
+            expected_version=req.expected_version,
+        )
+        return {"deleted": True, "lesson_id": lesson_id}
 
     async def reflect(self, feedback_id: str) -> Dict[str, Any]:
         service = self._service()
@@ -183,6 +217,8 @@ def install_experience(
     )
     app.add_api_route("/api/experience/feedback", api.list_feedback, methods=["GET"])
     app.add_api_route("/api/experience/lessons", api.list_lessons, methods=["GET"])
+    app.add_api_route("/api/experience/feedback/{feedback_id}", api.delete_feedback, methods=["DELETE"])
+    app.add_api_route("/api/experience/lessons/{lesson_id}", api.delete_lesson, methods=["DELETE"])
     app.add_api_route("/api/experience/feedback/{feedback_id}/reflect", api.reflect, methods=["POST"])
     app.add_api_route("/api/experience/lessons/{lesson_id}", api.edit_lesson, methods=["PATCH"])
     app.add_api_route("/api/experience/lessons/{lesson_id}/verify", api.verify_lesson, methods=["POST"])

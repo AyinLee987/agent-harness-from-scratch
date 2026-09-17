@@ -188,7 +188,8 @@ class SessionContextProvider:
 
     def record_assistant_message(
         self, assistant_message: str, *, in_reply_to: Optional[str] = None,
-        completed: bool = True,
+        completed: bool = True, feedback_eligible: bool = False,
+        stop_reason: Optional[str] = None, message_kind: Optional[str] = None,
     ) -> str:
         """Persist just the assistant's side of a turn (pair with
         :meth:`record_user_message`)."""
@@ -198,6 +199,12 @@ class SessionContextProvider:
         }
         if in_reply_to is not None:
             message["in_reply_to"] = in_reply_to
+        if feedback_eligible:
+            message["feedback_eligible"] = True
+        if stop_reason is not None:
+            message["stop_reason"] = stop_reason
+        if message_kind is not None:
+            message["message_kind"] = message_kind
         return self.store.append_message(self.conversation_id, message)
 
     def _summary_message(

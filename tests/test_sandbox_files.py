@@ -65,8 +65,8 @@ def test_local_workspaces_are_isolated_and_keep_markers_across_instances(tmp_pat
     alice = files.prepare("alice")
     bob = files.prepare("bob")
     assert alice["key"] == key
-    assert alice["host_path"] == "/data/harness/user-alice"
-    assert bob["host_path"] == "/data/harness/user-bob"
+    assert alice["host_path"] == "/data/harness/alice/default"
+    assert bob["host_path"] == "/data/harness/bob/default"
     assert alice["marker"] != bob["marker"]
     assert re.fullmatch(r"[a-f0-9]{32}", alice["marker"])
     assert (files.local_path("alice") / ".harness-workspace").read_text() == alice["marker"]
@@ -88,8 +88,7 @@ def test_concurrent_preparation_publishes_one_complete_marker(tmp_path: Path) ->
     with ThreadPoolExecutor(max_workers=16) as pool:
         results = list(pool.map(lambda _: SandboxFiles("local", root).prepare("alice"), range(64)))
     assert all(result == results[0] for result in results)
-    assert list((tmp_path / "files" / "user-alice").iterdir()) == [
-        tmp_path / "files" / "user-alice" / ".harness-workspace"]
+    assert {item.name for item in (tmp_path / "files" / "alice" / "default").iterdir()} == {"output", "workspace", "upload", ".harness-workspace"}
 
 
 def test_invalid_marker_is_rejected_without_overwriting_it(tmp_path: Path) -> None:
@@ -110,7 +109,7 @@ def test_existing_symbolic_links_are_rejected(tmp_path: Path, position: str) -> 
     outside.mkdir()
     files = SandboxFiles("local", str(root))
     root.mkdir()
-    owner = root / "user-alice"
+    owner = root / "alice"
     target = outside
     if position == "root":
         root.rmdir()
@@ -118,7 +117,8 @@ def test_existing_symbolic_links_are_rejected(tmp_path: Path, position: str) -> 
     elif position == "owner":
         link = owner
     else:
-        owner.mkdir()
+        owner = owner / "default"
+        owner.mkdir(parents=True)
         target = outside / "secret"
         target.write_text("0" * 32)
         link = owner / ".harness-workspace"
@@ -139,7 +139,7 @@ def test_windows_junction_owner_directory_is_rejected(tmp_path: Path) -> None:
     outside = tmp_path / "outside"
     root.mkdir()
     outside.mkdir()
-    link = root / "user-alice"
+    link = root / "alice"
     result = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(outside)],
                             capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
@@ -166,7 +166,7 @@ def test_windows_extended_resolution_prefix_preserves_owner_identity(
 
     def resolve_with_prefix(path: Path, *args, **kwargs) -> Path:
         resolved = original(path, *args, **kwargs)
-        if path.name == "user-alice":
+        if path.name in {"alice", "default"}:
             return Path("\\\\?\\" + str(resolved))
         return resolved
 

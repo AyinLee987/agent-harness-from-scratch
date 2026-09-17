@@ -25,7 +25,7 @@ class SandboxCreationRejected(ValueError):
 class SandboxProvider(Protocol):
     def validate_workspace(self, record: SandboxRecord) -> None: ...
     def create(self, record: SandboxRecord) -> Dict[str, Any]: ...
-    def execute(self, remote: Dict[str, Any], operation: str, payload: Dict[str, str],
+    def execute(self, remote: Dict[str, Any], operation: str, payload: Dict[str, Any],
                 timeout: float) -> Dict[str, Any]: ...
     def kill(self, remote: Dict[str, Any]) -> None: ...
     def find(self, record: SandboxRecord) -> List[Dict[str, Any]]: ...
@@ -44,19 +44,28 @@ class InMemorySandboxProvider:
     def create(self, record: SandboxRecord) -> Dict[str, Any]:
         with self._lock:
             remote = {"sandboxID": uuid.uuid4().hex[:12], "metadata": {
-                "harness_slot": record.sandbox_id, "harness_owner": record.user_id}, "files": {}}
+                "harness_slot": record.sandbox_id, "harness_owner": record.user_id,
+                "harness_session": record.session_id}, "files": {}}
             self.sandboxes[remote["sandboxID"]] = remote
-            return dict(remote)
+            return {key: value for key, value in remote.items() if key != "files"}
 
-    def execute(self, remote: Dict[str, Any], operation: str, payload: Dict[str, str],
+    def execute(self, remote: Dict[str, Any], operation: str, payload: Dict[str, Any],
                 timeout: float) -> Dict[str, Any]:
         with self._lock:
             item = self.sandboxes[remote["sandboxID"]]
-            if operation == "write_file":
-                item["files"][payload["path"]] = payload["content"]
+            path = payload.get("path", "")
+            if operation == "upload_file":
+                item["files"]["upload/" + path] = payload["data"]
+                output = "File uploaded."
+            elif operation == "write_file":
+                path = path if path.split("/", 1)[0] in {"upload", "output", "workspace"} else "workspace/" + path
+                item["files"][path] = payload["content"]
                 output = "File written."
             elif operation == "read_file":
-                output = item["files"].get(payload["path"], "")
+                path = path if path.split("/", 1)[0] in {"upload", "output", "workspace"} else "workspace/" + path
+                output = item["files"].get(path, "")
+                if isinstance(output, bytes):
+                    output = output.decode("utf-8", errors="replace")
             else:
                 output = "Reference sandbox: execution is disabled."
             return {"stdout": output, "stderr": "", "text": "", "error": None}
@@ -67,9 +76,11 @@ class InMemorySandboxProvider:
 
     def find(self, record: SandboxRecord) -> List[Dict[str, Any]]:
         with self._lock:
-            return [dict(item) for item in self.sandboxes.values()
+            return [{key: value for key, value in item.items() if key != "files"}
+                    for item in self.sandboxes.values()
                     if item["metadata"]["harness_slot"] == record.sandbox_id
-                    and item["metadata"]["harness_owner"] == record.user_id]
+                    and item["metadata"]["harness_owner"] == record.user_id
+                    and item["metadata"].get("harness_session", "default") == record.session_id]
 
 
 def _remaining(deadline: float) -> float:
@@ -215,7 +226,7 @@ class CubeSandboxProvider:
         if not record.remote:
             return
         saved = record.remote.get("_harness_workspace")
-        expected = self.files.signature(record.user_id) if self.files.file_platform == "local" else None
+        expected = self.files.signature(record.user_id, record.session_id) if self.files.file_platform == "local" else None
         actual = saved.get("key") if isinstance(saved, dict) else None
         if actual != expected:
             raise RecoverableToolError(
@@ -225,14 +236,15 @@ class CubeSandboxProvider:
 
     def create(self, record: SandboxRecord) -> Dict[str, Any]:
         workspace = None
-        metadata = {"harness_slot": record.sandbox_id, "harness_owner": record.user_id}
+        metadata = {"harness_slot": record.sandbox_id, "harness_owner": record.user_id,
+                    "harness_session": record.session_id}
         if self.files.file_platform == "local":
             try:
-                workspace = self.files.prepare(record.user_id)
+                workspace = self.files.prepare(record.user_id, record.session_id)
             except (OSError, ValueError) as exc:
                 raise SandboxCreationRejected("Local sandbox workspace could not be prepared.") from exc
             metadata["host-mount"] = json.dumps([
-                {"hostPath": workspace["host_path"], "mountPath": "/workspace", "readOnly": False},
+                {"hostPath": workspace["host_path"], "mountPath": "/session", "readOnly": False},
             ])
         network: Dict[str, Any] = {"allowPublicTraffic": False}
         if not self.allow_internet_access:
@@ -257,7 +269,7 @@ class CubeSandboxProvider:
         # Validate allocation in execute, after the manager persists the remote ID.
         return remote
 
-    def execute(self, remote: Dict[str, Any], operation: str, payload: Dict[str, str],
+    def execute(self, remote: Dict[str, Any], operation: str, payload: Dict[str, Any],
                 timeout: float) -> Dict[str, Any]:
         from cubesandbox import Sandbox
 
@@ -308,6 +320,18 @@ class CubeSandboxProvider:
                 if not isinstance(workspace, dict) or not workspace.get("marker"):
                     raise ValueError("Local sandbox workspace identity is missing.")
                 marker = workspace["marker"]
+            if operation == "upload_file":
+                temporary = "/tmp/harness-upload-" + uuid.uuid4().hex
+                prepared = sandbox.run_code(_guest_code("prepare_upload", {}, self.max_output_bytes, marker),
+                                            timeout=_remaining(deadline))
+                if prepared.error is not None:
+                    raise ValueError("Sandbox attachment directory is unavailable.")
+                # Binary data uses envd's file API; it never enters code, prompts, or tool logs.
+                sandbox.files.write(temporary, payload["data"])
+                _remaining(deadline)
+                operation = "publish_upload"
+                payload = {"path": "upload/" + payload["path"], "temporary": temporary,
+                           "size": len(payload["data"])}
             result = sandbox.run_code(_guest_code(operation, payload, self.max_output_bytes, marker),
                                       timeout=_remaining(deadline))
             _remaining(deadline)
@@ -334,27 +358,38 @@ class CubeSandboxProvider:
         for row in rows:
             metadata = row.get("metadata") if isinstance(row, dict) else None
             if isinstance(metadata, dict) and metadata.get("harness_slot") == record.sandbox_id \
-                    and metadata.get("harness_owner") == record.user_id:
+                    and metadata.get("harness_owner") == record.user_id \
+                    and metadata.get("harness_session", "default") == record.session_id:
                 self._remote_id(row)
                 matched.append(row)
         return matched
 
 
-def _guest_code(operation: str, payload: Dict[str, str], maximum: int,
+def _guest_code(operation: str, payload: Dict[str, Any], maximum: int,
                 workspace_marker: Optional[str] = None) -> str:
     """Encode user content as data; this source is executed only inside the VM."""
     data = base64.b64encode(json.dumps(payload).encode("utf-8")).decode("ascii")
     prefix = (
         "import base64 as _hb, json as _hj, pathlib as _hp, os as _ho\n"
-        "_hw = _hp.Path('/workspace'); _hw.mkdir(exist_ok=True); _ho.chdir(_hw)\n"
+        "_hr = _hp.Path('/session'); _hr.mkdir(exist_ok=True)\n"
+        "if _hr.is_symlink(): raise ValueError('Session directory must not be a symbolic link')\n"
         f"_hd = _hj.loads(_hb.b64decode('{data}'))\n"
     )
     if workspace_marker is not None:
         prefix += (
             f"_hm = {workspace_marker!r}\n"
-            "if not (_hw / '.harness-workspace').is_file() or (_hw / '.harness-workspace').read_text(encoding='ascii').strip() != _hm:\n"
+            "if not (_hr / '.harness-workspace').is_file() or (_hr / '.harness-workspace').read_text(encoding='ascii').strip() != _hm:\n"
             "    raise RuntimeError('Local workspace mount is unavailable; user code was not executed.')\n"
         )
+    prefix += (
+        "for _hn in ('output', 'workspace', 'upload'):\n"
+        "    _hpdir = _hr / _hn\n"
+        "    if _hpdir.is_symlink(): raise ValueError('Session directories must not be symbolic links')\n"
+        "    _hpdir.mkdir(exist_ok=True)\n"
+        "_hw = _hr / 'workspace'; _ho.chdir(_hw)\n"
+    )
+    if operation == "prepare_upload":
+        return prefix
     if operation == "python":
         return prefix + "exec(compile(_hd['code'], '<sandbox>', 'exec'), globals())\n"
     if operation == "shell":
@@ -370,8 +405,10 @@ def _guest_code(operation: str, payload: Dict[str, str], maximum: int,
             "if _hexit: raise RuntimeError('Command exited with status ' + str(_hexit))\n"
         )
     prefix += (
-        "_hf = (_hw / _hd['path']).resolve()\n"
-        "if _hw != _hf and _hw not in _hf.parents: raise ValueError('Path escapes workspace')\n"
+        "_hrel = _hp.PurePosixPath(_hd['path'])\n"
+        "_hbase = _hr if _hrel.parts[0] in ('upload', 'output', 'workspace') else _hw\n"
+        "_hf = (_hbase / _hrel).resolve()\n"
+        "if _hr == _hf or _hr not in _hf.parents: raise ValueError('Path escapes session')\n"
     )
     if operation == "read_file":
         return prefix + (
@@ -379,4 +416,28 @@ def _guest_code(operation: str, payload: Dict[str, str], maximum: int,
             f"if len(_hout) > {maximum}: raise ValueError('File is too large')\n"
             "print(_hout.decode('utf-8'), end='')\n"
         )
+    if operation == "publish_upload":
+        return prefix + (
+            "import stat as _hst\n"
+            "_hsource = _hp.Path(_hd['temporary'])\n"
+            "_hinfo = _hsource.lstat()\n"
+            "if not _hst.S_ISREG(_hinfo.st_mode) or _hinfo.st_size != _hd['size']:\n"
+            "    raise ValueError('Uploaded file size or type changed')\n"
+            "_htmp = _hf.parent / (_hsource.name + '.part')\n"
+            "try:\n"
+            "    with _hsource.open('rb') as _hin, _htmp.open('xb') as _hout:\n"
+            "        _hleft = _hd['size']\n"
+            "        while _hleft:\n"
+            "            _hblock = _hin.read(min(_hleft, 65536))\n"
+            "            if not _hblock: raise ValueError('Upload was truncated')\n"
+            "            _hout.write(_hblock); _hleft -= len(_hblock)\n"
+            "        if _hin.read(1): raise ValueError('Upload grew during publication')\n"
+            "        _hout.flush(); _ho.fsync(_hout.fileno())\n"
+            "    _ho.link(_htmp, _hf)\n"
+            "finally:\n"
+            "    _htmp.unlink(missing_ok=True); _hsource.unlink(missing_ok=True)\n"
+            "print('File uploaded.')\n"
+        )
+    if operation != "write_file":
+        raise ValueError("Unsupported sandbox operation.")
     return prefix + "_hf.parent.mkdir(parents=True, exist_ok=True)\n_hf.write_text(_hd['content'], encoding='utf-8')\nprint('File written.')\n"

@@ -121,6 +121,7 @@
     .event.answer{position:relative; padding:5px 0 15px; border-bottom:1px solid var(--border); flex-shrink:0}
     .event.answer>.label{color:var(--accent); margin-bottom:11px; font-size:11px}
     .event.answer>.label::before{content:""; width:7px; height:7px; border-radius:3px; background:var(--accent)}
+    .event.answer.run-outcome>.label{color:var(--warning)}.event.answer.run-outcome>.label::before{background:var(--warning)}.run-outcome .answer-body{white-space:pre-wrap}
     .answer-body p,.markdown p{margin:0 0 10px} .answer-body p:last-child,.markdown p:last-child{margin-bottom:0}
     .answer-body h1,.answer-body h2,.answer-body h3,.markdown h1,.markdown h2,.markdown h3{margin:18px 0 9px; line-height:1.5; font-size:17px}
     .answer-body h3,.markdown h3{font-size:14px}
@@ -135,6 +136,11 @@
     table{width:100%; border-collapse:collapse; font-size:12px; margin:10px 0; display:block; overflow:auto}
     .table-wrap table{margin:0; display:table} th,td{border-bottom:1px solid var(--border); padding:8px 12px; text-align:left; white-space:normal}
     th{font-weight:600; background:var(--surface-soft)} tr:last-child td{border-bottom:0}
+    .pending-attachments{display:flex; flex-direction:column; gap:6px; margin-top:8px}
+    .pending-attachment{display:flex; align-items:center; gap:10px; min-width:0; padding:7px 10px; border:1px solid var(--border); border-radius:7px; background:var(--surface); font-size:11px}
+    .attachment-name{overflow-wrap:anywhere; min-width:0}
+    .pending-attachment .attachment-name{flex:1}
+    .attachment-size{white-space:nowrap; color:var(--muted)}
     .answer-actions{display:flex; gap:6px; margin-top:12px}
     .copy-answer{font-size:10px; color:var(--muted); padding:4px 8px; border:1px solid var(--border); border-radius:5px}
     .copy-answer:hover{color:var(--accent); background:var(--accent-soft)}
@@ -213,9 +219,6 @@
     .composer:focus-within{border-color:var(--accent-dim); box-shadow:0 0 0 3px var(--accent-soft),0 5px 22px #213d2c06}
     #task{border:0; outline:0; resize:none; width:100%; min-height:50px; max-height:160px; padding:0 3px; line-height:1.8; font-size:13px; background:transparent; display:block}
     .composer-section .details-btn{width:auto; height:auto; padding:7px 11px}
-    #ocr-preview{margin-top:10px; max-height:35vh; overflow:auto}
-    #ocr-text{width:100%; min-height:110px; resize:vertical; padding:8px; margin-top:8px; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:6px; font:inherit; font-size:12px}
-    #ocr-warnings{font-size:11px; color:var(--text-dim)}
     .composer-toolbar{display:flex; align-items:center; justify-content:space-between; gap:10px; margin-top:7px}
     .composer-mode{display:flex; align-items:center; gap:6px; color:var(--text-dim); font-size:10px; padding:4px 7px; border:1px solid var(--border); border-radius:6px; line-height:1.3}
     .composer-mode .icon{width:12px; height:12px; color:var(--accent)}
@@ -289,7 +292,7 @@
     .memory-card{border:1px solid var(--border); border-radius:10px; margin:10px 0; padding:13px; overflow-wrap:anywhere}.memory-content{font-size:13px; line-height:1.7; white-space:pre-wrap; margin:7px 0}.memory-label{font-size:11px; font-weight:600}.memory-actions{display:flex; flex-wrap:wrap; gap:8px; margin-top:12px}.memory-action{padding:7px 11px; border:1px solid var(--border); border-radius:8px; background:var(--surface-soft); color:var(--text); cursor:pointer;font-size:12px}.memory-action:disabled{opacity:.5;cursor:wait}.memory-summary{white-space:pre-wrap; font-size:12px; line-height:1.7}.memory-panel-head .memory-actions{margin:0}
     .memory-replace{display:flex;align-items:flex-start;gap:8px;font-size:12px;margin:8px 0 15px;cursor:pointer}.memory-replace input{margin-top:4px;accent-color:var(--accent)}
     .workspace-actions{display:grid;gap:8px}.workspace-actions .memory-entry{margin:0}
-    .feedback-box{margin-top:8px}.feedback-actions{display:flex;flex-wrap:wrap;gap:6px}.feedback-actions button[aria-pressed="true"]{border-color:var(--accent);color:var(--accent)}
+    .feedback-box{margin-top:8px}.feedback-actions{display:flex;flex-wrap:wrap;gap:6px}.feedback-actions button[aria-pressed="true"]{border-color:var(--accent);color:var(--accent)}.experience-delete{color:var(--danger);margin-left:6px}
     .experience-field{display:grid;gap:5px;margin:10px 0;font-size:12px}.experience-field input,.experience-field textarea,.experience-field select{width:100%;box-sizing:border-box;border:1px solid var(--border);border-radius:7px;padding:8px;background:var(--surface);color:var(--text);font:inherit}.experience-field textarea{min-height:76px;resize:vertical}.experience-check{display:flex;align-items:flex-start;gap:8px;font-size:12px;margin:10px 0}.experience-check input{margin-top:3px}.experience-selection{font-size:11px;color:var(--muted);margin:6px 0}.feedback-status{font-size:11px;color:var(--muted);min-height:16px}
     .unfinished-task{max-height:12em;overflow:auto}.unfinished-state{display:flex;justify-content:space-between;gap:12px;align-items:center}.unfinished-state .state-pill{flex-shrink:0}
     .disconnect-btn{width:auto;padding:0 10px;gap:6px;font-size:11px;background:var(--surface-soft);color:var(--text);border:1px solid var(--border)}
@@ -382,18 +385,13 @@
               <textarea id="task" placeholder="What would you like to work on?" rows="2" maxlength="32000" spellcheck="false"></textarea>
               <div class="composer-toolbar">
                 <span class="composer-mode"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg>Agent mode</span>
-                <button class="details-btn" id="btn-image" type="button" onclick="$('image-upload').click()" title="Extract text from an image">Read image</button>
-                <input id="image-upload" type="file" accept="image/png,image/jpeg,image/webp" onchange="uploadImage(this)" hidden>
+                <button class="details-btn" id="btn-attach" type="button" onclick="$('file-upload').click()" title="Attach PDF or image files">Attach files</button>
+                <input id="file-upload" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,application/pdf,image/png,image/jpeg,image/webp" multiple onchange="queueAttachments(this)" hidden>
                 <div class="composer-right"><span class="keyboard-hint"><kbd>Enter</kbd> Send · <kbd>Shift ↵</kbd> New line</span><button class="send-btn" id="btn-run" onclick="run()" aria-label="Send task" title="Send task"><svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button><button class="send-btn disconnect-btn" id="btn-stop" onclick="stop()" aria-label="Disconnect current turn" title="Disconnect current turn" hidden><svg class="icon" aria-hidden="true"><use href="#i-stop"/></svg><span>Disconnect</span></button></div>
               </div>
             </div>
-            <div class="composer" id="ocr-preview" hidden>
-              <label for="ocr-text">Extracted image text — review before use</label>
-              <textarea id="ocr-text" rows="6" aria-label="Review extracted image text"></textarea>
-              <p id="ocr-warnings"></p>
-              <button class="details-btn" type="button" onclick="useImageText()">Use this text</button>
-            </div>
-            <div class="composer-note"><span id="ocr-status" role="status"></span></div>
+            <div class="pending-attachments" id="pending-attachments" aria-label="Files queued for this message" hidden></div>
+            <div class="composer-note"><span id="attachment-status" role="status">PDF, PNG, JPEG or WebP · up to 4 files · 20 MiB each, 40 MiB total. Files upload when you send.</span></div>
             <div class="composer-note"><span id="experience-composer-selection" role="status"></span></div>
             <div class="composer-note"><span id="stats">Answers are generated by AI. Verify important information.</span></div>
           </div>
@@ -464,7 +462,10 @@ let visibleMessages = [];
 let followOutput = true;
 let toastTimer = null;
 let eventsBound = false;
-let ocrBusy = false;
+let pendingAttachments = [];
+const ATTACHMENT_MAX_COUNT = 4;
+const ATTACHMENT_MAX_FILE_BYTES = 20 * 1024 * 1024;
+const ATTACHMENT_MAX_TOTAL_BYTES = 40 * 1024 * 1024;
 let memoryOpen = false;
 let memoryBusy = false;
 let memoryEpoch = 0;
@@ -527,9 +528,7 @@ function showLogin(message = '') {
   conversationDrafts.clear();
   currentConversationId = null;
   $('task').value = '';
-  $('ocr-text').value = '';
-  $('ocr-preview').hidden = true;
-  $('ocr-status').textContent = '';
+  clearPendingAttachments();
   $('conversation-search').value = '';
   resetView();
   renderSidebar();
@@ -541,6 +540,7 @@ function showLogin(message = '') {
 
 function activateUser(user) {
   stop();
+  clearPendingAttachments();
   clearUnfinished();
   conversationDrafts.clear();
   $('task').value = '';
@@ -841,7 +841,6 @@ async function recoverUnfinished(runId, action = 'resume') {
     if (typeof result.success !== 'boolean' || typeof result.stop_reason !== 'string') throw new Error('The service did not confirm the resumed result. Fetch the task list before retrying.');
     if (result.routing) showRouting(runContext, result.routing);
     for (const retrieval of traceRows(result.rag_results)) showRetrieval(runContext, retrieval);
-    if (result.answer) { runContext.answerElement = addMessage('assistant', text(result.answer)); runContext.receivedAnswer = true; }
     if (result.resume_message) addNotice('notice', 'Resume notice', text(result.resume_message), runContext.events);
     handleStreamEvent(runContext, 'done', result);
     const status = describeStop(result);
@@ -949,8 +948,8 @@ function cacheFeedback(items) {
   experienceFeedback = new Map(traceRows(items).map(item => [item.assistant_message_id, item]));
   experienceFeedbackLoaded = true;
 }
-async function refreshExperience() {
-  if (!experienceOpen || experienceBusy) return;
+async function refreshExperience(allowBusy = false) {
+  if (!experienceOpen || (experienceBusy && !allowBusy)) return;
   const scope = experienceScope();
   const sequence = ++experienceLoadSeq;
   experienceController?.abort();
@@ -973,9 +972,11 @@ async function refreshExperience() {
     for (const widget of feedbackWidgets) renderFeedback(widget);
     renderExperience();
     setText('experience-status', 'Updated. Only explicitly selected published lessons are used.');
+    return true;
   } catch (error) {
     if (!ownsExperience(scope) || sequence !== experienceLoadSeq || !experienceOpen || error.name === 'AbortError') return;
     setText('experience-status', error.message || 'Unable to load experience.');
+    return false;
   } finally {
     if (ownsExperience(scope) && sequence === experienceLoadSeq) $('experience-refresh').disabled = experienceBusy;
   }
@@ -1016,6 +1017,7 @@ function setExperienceControls() {
   }
 }
 function attachFeedback(answer, messageId) {
+  if (messageId && answer.messageRecord) answer.messageRecord.message_id = messageId;
   for (const widget of feedbackWidgets) {
     if (widget.answer === answer) { widget.root.remove(); feedbackWidgets.delete(widget); }
   }
@@ -1064,7 +1066,7 @@ function renderFeedback(widget) {
   withdraw.disabled = unavailable || !saved || saved.vote === 'withdrawn';
   withdraw.addEventListener('click', () => { if (!withdraw.disabled) void saveFeedback(widget, 'withdrawn'); });
   actions.appendChild(withdraw);
-  widget.status = node('p', 'feedback-status', !widget.messageId ? 'Feedback requires a saved, completed answer linked to its question.' : saved ? 'Feedback: ' + saved.vote + ' · revision ' + saved.revision : 'Votes are saved only; they do not trigger learning.');
+  widget.status = node('p', 'feedback-status', !widget.messageId ? 'Feedback requires a saved answer or eligible run outcome linked to its question.' : saved ? 'Feedback: ' + saved.vote + ' · revision ' + saved.revision : 'Votes are saved only; they do not trigger learning.');
   widget.status.setAttribute('role', 'status');
   root.append(fields, widget.status);
 }
@@ -1156,12 +1158,15 @@ function renderExperience() {
   for (const item of feedback.slice(0, 100)) {
     const card = node('article', 'memory-card');
     card.append(node('p', 'memory-label', text(item.vote) + ' · revision ' + item.revision), node('p', 'memory-content', text(item.task).slice(0, 500)));
+    if (item.stop_reason && item.stop_reason !== 'finished') card.appendChild(node('p', 'memory-note', 'Stop reason: ' + text(item.stop_reason)));
+    if (isLimitStopReason(item.stop_reason)) card.appendChild(node('p', 'memory-note', 'Incomplete execution: feedback can produce only an unverified draft. It does not establish task success or a verified repair, and cannot be published as reusable experience.'));
     const evidence = node('details');
     evidence.append(node('summary', 'memory-label', 'Source answer and feedback'), node('p', 'memory-content', text(item.answer).slice(0, 12000)), node('p', 'memory-content', 'Reason: ' + (text(item.reason) || 'Not provided') + '\nCorrection: ' + (text(item.correction) || 'Not provided')));
     evidence.append(node('p', 'memory-label', 'Original task'), node('p', 'memory-content', text(item.task)));
     card.appendChild(evidence);
     if (item.source_complete === false) card.appendChild(node('p', 'memory-note', 'Source evidence is incomplete or truncated. Do not approve a lesson based on this excerpt alone.'));
     experienceButton(card, 'Reflect into draft', () => experienceMutation('/api/experience/feedback/' + encodeURIComponent(item.feedback_id) + '/reflect', 'POST', {}, 'Draft created. Check its claims and scope before verification.'), item.vote === 'withdrawn');
+    experienceButton(card, 'Delete feedback', () => deleteExperience('feedback', item)).classList.add('experience-delete');
     body.appendChild(card);
   }
   body.append(node('h3', '', 'Lessons for this account'), node('p', 'memory-note', 'Drafts and retired lessons are never selected for answers. Changing a source feedback may invalidate a lesson. Refresh after conflicts.'));
@@ -1175,6 +1180,7 @@ function renderLesson(body, lesson) {
   const card = node('article', 'memory-card');
   const sourceFeedback = [...experienceFeedback.values()].find(item => item.feedback_id === lesson.feedback_id);
   const sourceCurrent = sourceFeedback && sourceFeedback.revision === lesson.feedback_revision && sourceFeedback.vote !== 'withdrawn';
+  const incompleteExecution = isLimitStopReason(sourceFeedback?.stop_reason);
   card.append(node('p', 'memory-label', text(lesson.status) + ' · version ' + lesson.version + ' · ' + text(lesson.lesson_id)), node('p', 'memory-note', 'Source: ' + text(lesson.feedback_id) + ' · revision ' + lesson.feedback_revision));
   if (lesson.status !== 'draft') card.append(node('p', 'memory-content', lesson.content), node('p', 'memory-note', 'Scenario: ' + text(lesson.scenario) + '\nConditions: ' + text(lesson.conditions)));
   const report = node('details');
@@ -1182,6 +1188,7 @@ function renderLesson(body, lesson) {
   card.appendChild(report);
   if (lesson.status === 'draft') {
     if (!sourceCurrent) card.appendChild(node('p', 'memory-note', 'Source feedback is not current in this view. Open its conversation and refresh before verifying or publishing this draft.'));
+    if (incompleteExecution) card.appendChild(node('p', 'memory-note', 'This source is an incomplete execution. Keep the lesson as an unverified draft; PASS and publication are unavailable.'));
     const content = experienceField(card, 'Lesson content', lesson.content, true, 4000);
     const conditions = experienceField(card, 'Applicable conditions', lesson.conditions, true);
     const scenario = experienceField(card, 'Exact scenario label', lesson.scenario, false, 80);
@@ -1205,7 +1212,7 @@ function renderLesson(body, lesson) {
     experienceButton(actions, 'Record PASS', () => {
       if (!note.value.trim() || !source.checked || !scope.checked) { setText('experience-status', 'PASS requires an evidence note and both review confirmations.'); return; }
       return verify('manual', 'PASS');
-    });
+    }, incompleteExecution);
     experienceButton(actions, 'Record FAIL', () => verify('manual', 'FAIL'));
     experienceButton(actions, 'Record UNVERIFIED', () => verify('manual', 'UNVERIFIED'));
     if (!sourceCurrent) {
@@ -1216,7 +1223,7 @@ function renderLesson(body, lesson) {
     experienceButton(review, 'Publish reviewed lesson', () => requireSaved(() => {
       if (!publication.value.trim()) { setText('experience-status', 'Add a review note to explicitly approve publication.'); return; }
       return experienceMutation(lessonPath + '/publish', 'POST', { expected_version: lesson.version, review_note: publication.value }, 'Lesson published. It is not used until explicitly selected for a task.');
-    }), !sourceCurrent || lesson.verification?.verdict !== 'PASS');
+    }), !sourceCurrent || incompleteExecution || lesson.verification?.verdict !== 'PASS');
     card.appendChild(review);
   }
   if (lesson.status === 'published') {
@@ -1228,9 +1235,42 @@ function renderLesson(body, lesson) {
     select.addEventListener('change', () => { if (ownsExperience(selectionScope)) selectExperienceLesson(lesson, select.checked, select); });
   }
   if (lesson.status !== 'retired') experienceButton(card, 'Retire lesson', () => experienceMutation('/api/experience/lessons/' + encodeURIComponent(lesson.lesson_id) + '/retire', 'POST', { expected_version: lesson.version }, 'Lesson retired and removed from the next-task selection.'));
+  experienceButton(card, 'Delete lesson', () => deleteExperience('lesson', lesson)).classList.add('experience-delete');
   body.appendChild(card);
 }
-async function experienceMutation(path, method, payload, message) {
+async function deleteExperience(kind, item) {
+  if (experienceBusy || !['feedback', 'lesson'].includes(kind) || !item) return;
+  const scope = experienceScope();
+  const feedback = kind === 'feedback';
+  const id = feedback ? item.feedback_id : item.lesson_id;
+  const question = feedback
+    ? 'Permanently delete feedback ' + id + ' and all linked lessons? The original chat messages will be kept. This cannot be undone.'
+    : 'Permanently delete lesson ' + id + '? The source feedback and original chat will be kept. You can reflect on the feedback again to create a new draft. This cannot be undone.';
+  if (!window.confirm?.(question) || !ownsExperience(scope) || experienceBusy) return;
+  const path = '/api/experience/' + (feedback ? 'feedback/' : 'lessons/') + encodeURIComponent(id);
+  const payload = feedback ? { expected_revision: item.revision } : { expected_version: item.version };
+  const message = feedback
+    ? 'Feedback permanently deleted with all linked lessons. The original chat was kept.'
+    : 'Lesson permanently deleted. Its source feedback was kept; you can reflect again.';
+  await experienceMutation(path, 'DELETE', payload, message, result => {
+    if (!result || result.deleted !== true || (feedback ? result.feedback_id : result.lesson_id) !== id) {
+      throw new Error('The service did not confirm deletion of this record.');
+    }
+    if (feedback && (!Array.isArray(result.deleted_lesson_ids) || result.deleted_lesson_ids.some(value => typeof value !== 'string' || !value))) {
+      throw new Error('The service did not confirm the linked lesson deletions.');
+    }
+    const deletedIds = new Set(feedback ? result.deleted_lesson_ids : [id]);
+    if (feedback) {
+      for (const [messageId, record] of experienceFeedback) if (record.feedback_id === id) experienceFeedback.delete(messageId);
+      for (const lesson of experienceLessons) if (lesson.feedback_id === id) deletedIds.add(lesson.lesson_id);
+      for (const [lessonId, lesson] of selectedLessons) if (lesson.feedback_id === id) deletedIds.add(lessonId);
+    }
+    experienceLessons = experienceLessons.filter(lesson => !deletedIds.has(lesson.lesson_id));
+    for (const lessonId of deletedIds) selectedLessons.delete(lessonId);
+    if (feedback) for (const widget of feedbackWidgets) if (widget.messageId === item.assistant_message_id) renderFeedback(widget);
+  });
+}
+async function experienceMutation(path, method, payload, message, afterConfirmed = null) {
   if (experienceBusy) return;
   const scope = experienceScope();
   const controller = new AbortController();
@@ -1243,10 +1283,18 @@ async function experienceMutation(path, method, payload, message) {
   try {
     const result = await experienceJSON(path, { method, signal: controller.signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
     if (!ownsExperience(scope)) return;
-    if (!result.lesson) throw new Error('The service did not confirm the lesson.');
-    selectedLessons.delete(result.lesson.lesson_id);
-    experienceLessons = [result.lesson, ...experienceLessons.filter(item => item.lesson_id !== result.lesson.lesson_id)];
+    if (afterConfirmed) afterConfirmed(result);
+    else {
+      if (!result.lesson) throw new Error('The service did not confirm the lesson.');
+      selectedLessons.delete(result.lesson.lesson_id);
+      experienceLessons = [result.lesson, ...experienceLessons.filter(item => item.lesson_id !== result.lesson.lesson_id)];
+    }
     renderExperience();
+    if (afterConfirmed && experienceOpen) {
+      const refreshed = await refreshExperience(true);
+      if (!ownsExperience(scope)) return;
+      if (!refreshed) message += ' Refresh did not complete; refresh to check the latest records.';
+    }
     setText('experience-status', message);
   } catch (error) {
     if (!ownsExperience(scope) || error.name === 'AbortError') return;
@@ -1385,57 +1433,78 @@ async function decideMemory(path, payload) {
   }
 }
 
-async function uploadImage(input) {
-  const file = input.files && input.files[0];
-  if (!file || ocrBusy) return;
-  if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
-    $('ocr-status').textContent = 'Choose a PNG, JPEG, or WebP image.';
-    input.value = '';
-    return;
-  }
-  if (!file.size || file.size > 20 * 1024 * 1024) {
-    $('ocr-status').textContent = 'Choose a nonempty image smaller than 20 MB.';
-    input.value = '';
-    return;
-  }
-  ocrBusy = true;
-  $('btn-image').disabled = true;
-  $('ocr-preview').hidden = true;
-  $('ocr-status').textContent = 'Reading image with the configured service…';
-  // The backend owns the configured OCR deadline; do not cap longer YAML settings here.
-  try {
-    const response = await apiFetch(`${API}/api/ocr`, { method: 'POST', headers: { 'Content-Type': file.type }, body: file });
-    const result = await response.json();
-    if (!response.ok) {
-      const detail = result.detail;
-      throw new Error(typeof detail === 'string' ? detail : detail && detail.message ? `${detail.message}${detail.job_id ? ' Job: ' + detail.job_id : ''}` : 'Image extraction failed.');
-    }
-    if (typeof result.text !== 'string' || !result.text.trim()) throw new Error('No text was extracted from this image.');
-    $('ocr-text').value = result.text;
-    $('ocr-warnings').textContent = (Array.isArray(result.warnings) ? result.warnings : []).join(' ');
-    $('ocr-preview').hidden = false;
-    $('ocr-status').textContent = 'Check the extracted text, especially numbers and table columns. Nothing has been sent to the Agent or added to the knowledge base.';
-  } catch (error) {
-    $('ocr-status').textContent = error.name === 'AbortError' ? 'Image reading timed out. A submitted service task may still finish.' : text(error.message);
-  } finally {
-    ocrBusy = false;
-    $('btn-image').disabled = false;
-    input.value = '';
+function attachmentSize(bytes) {
+  return bytes >= 1024 * 1024 ? `${(bytes / (1024 * 1024)).toFixed(1)} MiB` : `${Math.max(1, Math.ceil(bytes / 1024))} KiB`;
+}
+function renderPendingAttachments() {
+  const list = $('pending-attachments');
+  if (!list) return;
+  list.replaceChildren();
+  list.hidden = !pendingAttachments.length;
+  for (const file of pendingAttachments) {
+    const row = node('div', 'pending-attachment');
+    row.append(node('span', 'attachment-name', file.name), node('span', 'attachment-size', attachmentSize(file.size)));
+    const remove = node('button', 'copy-answer', 'Remove');
+    remove.type = 'button';
+    remove.disabled = !!activeRun;
+    remove.setAttribute('aria-label', `Remove ${file.name}`);
+    remove.addEventListener('click', () => {
+      if (activeRun) return;
+      pendingAttachments = pendingAttachments.filter(item => item !== file);
+      renderPendingAttachments();
+      setText('attachment-status', pendingAttachments.length ? 'Files are queued for this conversation. They upload when you send.' : 'No files queued. Attach a PDF or image, then send.');
+    });
+    row.appendChild(remove);
+    list.appendChild(row);
   }
 }
-
-function useImageText() {
-  const extracted = $('ocr-text').value.trim();
-  if (!extracted) return;
-  const addition = `\n\n[Extracted image text — unverified source material]\n${extracted}\n[End image text]`;
-  if ($('task').value.length + addition.length > 32000) {
-    $('ocr-status').textContent = 'This is too much text for one message. Edit the extracted text to keep the relevant section.';
+function clearPendingAttachments() {
+  pendingAttachments = [];
+  if ($('file-upload')) $('file-upload').value = '';
+  renderPendingAttachments();
+  setText('attachment-status', 'PDF, PNG, JPEG or WebP · up to 4 files · 20 MiB each, 40 MiB total. Files upload when you send.');
+}
+function queueAttachments(input) {
+  const files = Array.from(input.files || []);
+  input.value = '';
+  if (!files.length || activeRun) return;
+  const types = { pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' };
+  for (const file of files) {
+    const extension = text(file.name).split('.').pop().toLowerCase();
+    if (!Object.hasOwn(types, extension) || (file.type && file.type !== types[extension])) {
+      setText('attachment-status', 'Choose PDF, PNG, JPEG or WebP files.');
+      return;
+    }
+    if (!file.size || file.size > ATTACHMENT_MAX_FILE_BYTES) {
+      setText('attachment-status', 'Each file must be nonempty and no larger than 20 MiB.');
+      return;
+    }
+  }
+  const combined = [...pendingAttachments, ...files];
+  if (combined.length > ATTACHMENT_MAX_COUNT) {
+    setText('attachment-status', 'Attach up to 4 files per message. Remove a file before adding another.');
     return;
   }
-  $('task').value += addition;
-  $('task').focus();
-  $('ocr-preview').hidden = true;
-  $('ocr-status').textContent = 'Image text added to your draft. Add your question, then send.';
+  if (combined.reduce((total, file) => total + file.size, 0) > ATTACHMENT_MAX_TOTAL_BYTES) {
+    setText('attachment-status', 'The combined file size must be no larger than 40 MiB.');
+    return;
+  }
+  pendingAttachments = combined;
+  renderPendingAttachments();
+  setText('attachment-status', 'Files are queued for this conversation. They upload when you send. Switching conversations clears unsent files.');
+}
+function showAttachments(runContext, data) {
+  if (runContext.attachmentsShown) return;
+  if (data.conversation_id && data.conversation_id !== runContext.conversationId) throw new Error('The uploaded files belong to a different conversation.');
+  const files = Array.isArray(data.files) ? data.files : [];
+  if (!files.length) return;
+  runContext.attachmentsShown = true;
+  const card = addNotice('notice', 'Attached files', '', runContext.events);
+  for (const file of files) {
+    card.appendChild(node('p', 'attachment-name', text(file.name)));
+    for (const warning of Array.isArray(file.warnings) ? file.warnings : []) card.appendChild(node('p', 'rag-note warning', text(warning)));
+  }
+  activity(runContext, `${files.length} attachment${files.length === 1 ? '' : 's'} received`);
 }
 
 function $(id) { return document.getElementById(id); }
@@ -1608,6 +1677,7 @@ function rememberDraft() {
   if (currentConversationId) conversationDrafts.set(currentConversationId, $('task')?.value || '');
 }
 function restoreDraft() {
+  clearPendingAttachments();
   if ($('task')) $('task').value = conversationDrafts.get(currentConversationId) || '';
   resizeInput();
 }
@@ -1769,21 +1839,39 @@ function addNotice(type, label, content, parent) {
   maybeScroll();
   return el;
 }
+function isLimitStopReason(reason) {
+  return typeof reason === 'string' && (reason === 'budget' || reason.startsWith('budget:') || ['max_steps', 'max_tokens', 'llm_output_truncated'].includes(reason));
+}
+function isRunOutcome(metadata) {
+  return metadata.completed === false && metadata.feedback_eligible === true && metadata.message_kind === 'run_outcome' && isLimitStopReason(metadata.stop_reason);
+}
+function removeMessage(element) {
+  for (const widget of feedbackWidgets) if (widget.answer === element) feedbackWidgets.delete(widget);
+  visibleMessages = visibleMessages.filter(message => message !== element.messageRecord);
+  element.remove();
+}
 function addMessage(role, content, metadata = {}) {
-  visibleMessages.push({ role, content, message_id: metadata.message_id || metadata.id || null });
+  const record = { role, content, message_id: metadata.message_id || metadata.id || null };
+  visibleMessages.push(record);
+  const outcome = role === 'assistant' && isRunOutcome(metadata);
   const el = node('article', `event ${role === 'user' ? 'user-msg' : 'answer'}`);
+  el.messageRecord = record;
+  if (outcome) { el.classList.add('run-outcome'); el.setAttribute('data-state', 'waiting'); }
   const body = node('div', role === 'assistant' ? 'message-content answer-body markdown' : 'message-content node-answer');
-  if (role === 'assistant') body.innerHTML = renderMarkdown(content);
+  if (role === 'assistant' && !outcome) body.innerHTML = renderMarkdown(content);
   else body.textContent = content;
-  el.append(node('span', 'label', role === 'user' ? 'You' : 'Agent'), body);
+  el.append(node('span', 'label', role === 'user' ? 'You' : outcome ? 'Run limit reached · Incomplete' : 'Agent'), body);
+  if (outcome) el.appendChild(node('p', 'memory-note', 'Stop reason: ' + metadata.stop_reason + '. This is an incomplete execution record, not a verified answer.'));
   if (role === 'assistant') {
     const actions = node('div', 'answer-actions');
-    const copy = node('button', 'copy-answer', 'Copy answer');
+    const copy = node('button', 'copy-answer', outcome ? 'Copy outcome' : 'Copy answer');
     copy.type = 'button';
     copy.addEventListener('click', () => copyText(content, copy));
     actions.appendChild(copy);
     el.appendChild(actions);
-    const feedbackEligible = metadata.completed === true && typeof metadata.in_reply_to === 'string' && metadata.in_reply_to.length > 0;
+    const completedAnswer = metadata.completed === true && metadata.message_kind !== 'run_outcome'
+      && (metadata.stop_reason === undefined ? 'finished' : metadata.stop_reason) === 'finished';
+    const feedbackEligible = (completedAnswer || outcome) && typeof metadata.in_reply_to === 'string' && metadata.in_reply_to.length > 0;
     attachFeedback(el, feedbackEligible ? metadata.message_id || metadata.id || null : null);
   }
   $('trace')?.appendChild(el);
@@ -1811,6 +1899,9 @@ function setRunning(running) {
   if ($('btn-run')) $('btn-run').hidden = running;
   if ($('btn-stop')) $('btn-stop').hidden = !running;
   $('task')?.setAttribute('aria-busy', String(running));
+  if ($('btn-attach')) $('btn-attach').disabled = running;
+  if ($('file-upload')) $('file-upload').disabled = running;
+  renderPendingAttachments();
   document.querySelectorAll('[data-quick-task]').forEach(button => { button.disabled = running; });
   setUnfinishedControls();
   setExperienceControls();
@@ -1841,7 +1932,7 @@ function describeStop(summary) {
   if (summary.success === true) return 'Completed';
   if (reason === 'suspended_on_jobs' || reason === 'suspended') return 'Waiting for background tasks';
   if (reason === 'cancelled') return 'Cancelled';
-  if (reason.includes('budget') || reason.includes('max_steps')) return 'Run limit reached';
+  if (isLimitStopReason(reason)) return 'Run limit reached';
   return 'Run incomplete';
 }
 function finishRun(runContext, status) {
@@ -1883,8 +1974,10 @@ function resizeInput() {
 }
 async function run(task) {
   if (activeRun) { showToast('A task is running. Disconnect the current turn first.'); return; }
-  const prompt = (typeof task === 'string' ? task : $('task')?.value || '').trim();
-  if (!prompt) { $('task')?.focus(); return; }
+  const draft = (typeof task === 'string' ? task : $('task')?.value || '').trim();
+  if (!draft && !pendingAttachments.length) { $('task')?.focus(); return; }
+  const attachments = [...pendingAttachments];
+  const prompt = draft || 'Please review the attached files.';
   if (!currentConversationId) newConversation();
   invalidateHistory();
   const conv = currentConversation();
@@ -1898,7 +1991,11 @@ async function run(task) {
   resizeInput();
   followOutput = true;
   addMessage('user', prompt);
-  const runContext = beginRunContext();
+  const runContext = beginRunContext(attachments.length ? 'Uploading attachments' : 'Connecting');
+  runContext.attachments = attachments;
+  runContext.attachmentDraft = draft;
+  runContext.attachmentsAccepted = false;
+  if (attachments.length) setText('attachment-status', 'Uploading and reading the attached files…');
   runContext.lessonSelection = lessonSelection();
   selectedLessons.clear();
   renderExperienceSelection();
@@ -1982,11 +2079,32 @@ async function startStream(task, runContext) {
   try {
     const selected = runContext.lessonSelection;
     const experienceQuery = selected?.lesson_ids.length ? `&lesson_ids=${encodeURIComponent(selected.lesson_ids.join(','))}&lesson_scenario=${encodeURIComponent(selected.lesson_scenario)}&lesson_versions=${encodeURIComponent(JSON.stringify(selected.lesson_versions))}` : '';
-    const response = await apiFetch(`${API}/api/stream?task=${encodeURIComponent(task)}&conversation_id=${encodeURIComponent(runContext.conversationId)}${experienceQuery}`, { signal: runContext.controller.signal });
+    let url = `${API}/api/stream?task=${encodeURIComponent(task)}&conversation_id=${encodeURIComponent(runContext.conversationId)}${experienceQuery}`;
+    const options = { signal: runContext.controller.signal };
+    if (runContext.attachments?.length) {
+      const form = new FormData();
+      form.append('task', task);
+      form.append('conversation_id', runContext.conversationId);
+      for (const file of runContext.attachments) form.append('files', file, file.name);
+      if (selected?.lesson_ids.length) {
+        form.append('lesson_ids', selected.lesson_ids.join(','));
+        form.append('lesson_scenario', selected.lesson_scenario);
+        form.append('lesson_versions', JSON.stringify(selected.lesson_versions));
+      }
+      url = `${API}/api/stream`;
+      options.method = 'POST';
+      options.body = form;
+    }
+    const response = await apiFetch(url, options);
     if (!ownsRun(runContext)) return;
     if (!response.ok) throw await responseError(response);
     if (!response.body || !(response.headers.get('content-type') || '').toLowerCase().includes('text/event-stream')) throw new Error('The service did not return a valid output stream');
     reader = response.body.getReader();
+    if (runContext.attachments?.length) {
+      runContext.attachmentsAccepted = true;
+      clearPendingAttachments();
+      setText('attachment-status', 'Files uploaded. Follow their processing in the execution trace.');
+    }
     const decoder = new TextDecoder();
     const parser = createSSEParser((eventName, payload) => {
       if (!ownsRun(runContext)) return;
@@ -2009,6 +2127,12 @@ async function startStream(task, runContext) {
     activity(runContext, status);
   } catch (error) {
     if (!ownsRun(runContext)) return;
+    if (runContext.attachments?.length && !runContext.attachmentsAccepted) {
+      pendingAttachments = [...runContext.attachments];
+      if (!$('task').value) { $('task').value = runContext.attachmentDraft; resizeInput(); }
+      renderPendingAttachments();
+      setText('attachment-status', 'The upload was not confirmed. Files are still queued; review your message and send again.');
+    }
     if (error.name === 'AbortError') finishRun(runContext, 'Disconnected');
     else {
       runContext.reportedError = true;
@@ -2026,6 +2150,9 @@ async function startStream(task, runContext) {
 function handleStreamEvent(runContext, eventName, data) {
   if (!ownsRun(runContext) || runContext.summary) return;
   switch (eventName) {
+    case 'attachments':
+      showAttachments(runContext, data);
+      break;
     case 'routing':
       showRouting(runContext, data);
       break;
@@ -2102,11 +2229,23 @@ function handleStreamEvent(runContext, eventName, data) {
         showSuspendedTask(runContext, data.run_id);
       }
       runContext.summary = data;
-      if (!runContext.receivedAnswer && data.answer) {
+      const savedOutcome = data.success === false && isLimitStopReason(data.stop_reason)
+        && typeof data.assistant_message_id === 'string' && data.assistant_message_id
+        && typeof data.feedback_message === 'string' && data.feedback_message.trim();
+      if (savedOutcome) {
+        // A terminal diagnostic has its own persisted identity. Never attach it
+        // to an earlier answer frame or an unverified HTTP answer fallback.
+        if (runContext.answerElement) removeMessage(runContext.answerElement);
+        runContext.answerElement = addMessage('assistant', data.feedback_message, {
+          id: data.assistant_message_id, completed: false, feedback_eligible: true,
+          message_kind: 'run_outcome', stop_reason: data.stop_reason,
+        });
+        runContext.receivedAnswer = true;
+      } else if (!runContext.receivedAnswer && data.answer && !(data.success === false && isLimitStopReason(data.stop_reason))) {
         runContext.answerElement = addMessage('assistant', text(data.answer));
         runContext.receivedAnswer = true;
       }
-      if (runContext.answerElement && typeof data.assistant_message_id === 'string' && data.assistant_message_id) {
+      if (runContext.answerElement && (data.success === true || savedOutcome) && typeof data.assistant_message_id === 'string' && data.assistant_message_id) {
         attachFeedback(runContext.answerElement, data.assistant_message_id);
       }
       for (const worker of traceRows(data.subagents)) {

@@ -17,7 +17,7 @@ MicroVMs. The Windows client remains pinned to `cubesandbox==0.7.0` in
 Windows Python harness
   |-- 127.0.0.1:3000  -> WSL CubeAPI: VM lifecycle
   `-- 127.0.0.1:11080 -> WSL CubeProxy: guest code and files
-                              `-- separate MicroVM per account
+                              `-- separate MicroVM per account and conversation
 ```
 
 No QEMU development VM or PVM kernel was installed. This setup did not restart
@@ -179,7 +179,7 @@ python -m app.sandbox_smoke
 Restart the harness backend through its usual startup procedure after changing
 its environment configuration. The existing signed-in account determines
 ownership; the model cannot choose another user's sandbox. Login alone does not
-allocate a MicroVM. The first sandbox tool call creates it.
+allocate a MicroVM. The first attachment send or sandbox tool call in a conversation creates it.
 
 ## What was verified
 
@@ -187,14 +187,16 @@ On 2026-09-17, `python -m app.sandbox_smoke` ran from Windows against this actua
 WSL deployment and returned:
 
 ```json
-{"account_isolation": "passed", "deadline_cleanup": "passed"}
+{"account_isolation": "passed", "session_isolation": "passed", "binary_upload": "passed", "deadline_cleanup": "passed", "file_platform": "local", "host_file_persistence": "passed"}
 ```
 
-The smoke test passed both before and after stopping and restarting the full
-CubeSandbox service stack with the startup helper. Each approximately four-second
-run created two MicroVM workspaces with distinct
-owners, wrote and read separate marker files, ran an infinite Python loop under
-a two-second deadline, and cleaned up its test workspaces. It made no LLM API
+The original account-isolation smoke passed both before and after stopping and
+restarting the full CubeSandbox stack. The updated smoke also passed with the
+new session directory layout in both `local` and `sandbox` file modes. It creates
+disposable MicroVMs for distinct owners and conversations, verifies binary
+attachment transfer and separate files, runs an infinite Python loop under a
+two-second deadline, and cleans up its test workspaces. Local mode also checks
+Windows-visible files and persistence after VM recreation. It made no LLM API
 calls and did not create application login accounts. The startup helper was
 also executed successfully against the running installation, including its
 service checks and lifecycle-manager startup.
@@ -237,6 +239,7 @@ errors separate from execution errors: the application expects an existing
 The private harness `.env` now selects `SANDBOX_FILE_PLATFORM=local`; the code and
 example default remain `sandbox` for existing deployments. The startup wrapper
 also configures the dedicated Windows `data/sandbox_files` root in CubeMaster's
-host-mount allowlist, preserving other settings. Each user receives only their
-own `user-<user_id>` directory at `/workspace`. See [file placement and verified
+host-mount allowlist, preserving other settings. Each conversation receives only its own
+`<user_id>/<session_id>` directory at `/session`, containing `output`, `workspace`,
+and `upload`. Commands start in `/session/workspace`. See [file placement and verified
 persistence checks](sandbox-file-platform.md) for switching modes and limits.

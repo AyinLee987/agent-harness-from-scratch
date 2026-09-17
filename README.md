@@ -691,8 +691,9 @@ The API does not automatically wake the original request when a Job finishes; th
 
 ### Feedback and reviewed experience
 
-The playground can save feedback on completed, persisted answers and manually
-turn a case into an unverified lesson draft. Review the source and scope, record
+The playground can save feedback on completed, persisted answers and explicitly
+recorded run/output-limit outcomes, then manually turn a case into an unverified
+lesson draft. Limit outcomes stay marked incomplete. Review the source and scope, record
 verification, then explicitly publish; a vote never triggers automatic learning.
 This layer is independent of user-fact memory, uses no semantic dictionary or
 vector search, and defaults to ENABLE_EXPERIENCE_MEMORY=1 with

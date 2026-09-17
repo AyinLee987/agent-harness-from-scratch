@@ -68,7 +68,7 @@ class _NoStreamingCall(_NoModelCall):
 
 
 @pytest.mark.parametrize("driver", ["sync", "async_chat", "async_stream"])
-@pytest.mark.parametrize("change", ["withdraw", "republish"])
+@pytest.mark.parametrize("change", ["withdraw", "republish", "delete_feedback", "delete_lesson"])
 def test_experience_changed_after_think_started_stops_before_actual_model_call(driver, change):
     service, feedback, lesson = _seed()
     llm = _NoStreamingCall() if driver == "async_stream" else _NoModelCall()
@@ -86,6 +86,14 @@ def test_experience_changed_after_think_started_stops_before_actual_model_call(d
                     **SCOPE, conversation_id=feedback.conversation_id,
                     user_message_id=feedback.user_message_id, assistant_message_id=feedback.assistant_message_id,
                     task=feedback.task, answer=feedback.answer, vote="withdrawn", expected_revision=feedback.revision,
+                )
+            elif change == "delete_feedback":
+                service.delete_feedback(
+                    feedback.feedback_id, **SCOPE, expected_revision=feedback.revision,
+                )
+            elif change == "delete_lesson":
+                service.delete_lesson(
+                    lesson.lesson_id, **SCOPE, expected_version=lesson.version,
                 )
             else:
                 edited = service.edit_lesson(

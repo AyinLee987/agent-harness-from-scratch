@@ -136,3 +136,29 @@ def test_provider_builder_loads_file_storage_environment(monkeypatch, tmp_path, 
     assert captured["file_platform"] == ("local" if configured else "sandbox")
     assert Path(captured["file_root"]) == (tmp_path if configured else Path(server.__file__).resolve().parent.parent / "data/sandbox_files")
     assert captured["host_file_root"] == ("/data/shared/harness" if configured else None)
+
+def test_sandbox_http_routes_scope_status_execution_and_delete_to_conversation(sandbox_service):
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://test",
+                                     headers={"X-Requested-With": "AgentPlayground"}) as client:
+            assert (await client.post("/api/auth/login", json={"username": "alice", "password": "sandbox-test-password"})).status_code == 200
+            sandbox_ids = []
+            for session_id in ("first", "second"):
+                result = await client.post("/api/sandbox/execute", json={
+                    "session_id": session_id, "operation": "write_file",
+                    "arguments": {"path": "output/result.txt", "content": session_id},
+                })
+                assert result.status_code == 200
+                sandbox_ids.append(result.json()["sandbox_id"])
+                status = await client.get("/api/sandbox", params={"session_id": session_id})
+                assert status.json()["sandbox"]["session_id"] == session_id
+            assert sandbox_ids[0] != sandbox_ids[1]
+            assert (await client.get("/api/sandbox")).json()["sandbox"] is None
+            assert (await client.delete("/api/sandbox", params={"session_id": "first"})).json()["deleted"]
+            remaining = await client.post("/api/sandbox/execute", json={
+                "session_id": "second", "operation": "read_file", "arguments": {"path": "output/result.txt"},
+            })
+            assert remaining.json()["stdout"] == "second"
+            assert (await client.get("/api/sandbox", params={"session_id": "../other"})).status_code == 400
+            assert (await client.delete("/api/sandbox", params={"session_id": "CON"})).status_code == 400
+    asyncio.run(scenario())

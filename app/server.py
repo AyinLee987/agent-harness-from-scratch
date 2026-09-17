@@ -55,6 +55,8 @@ load_dotenv()
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from app.ocr import upload_image
+from app.attachments import UploadedMessage, prepare_upload_message
+from app.attachment_context import AttachmentContextProvider, attachment_task, SANDBOX_FILE_INSTRUCTIONS
 from app.auth import install_auth
 from app.tenancy import UserJobRunner, conversation_key, memory_subject
 from app.experience import install_experience
@@ -136,6 +138,7 @@ from agent import (
 from agent.async_utils import run_in_thread
 from agent.execution_control import get_execution_control
 from agent.experience.context import ExperienceContextProvider
+from agent.experience.outcomes import is_limit_stop, limit_feedback_message
 from agent.experience.repository import SQLiteExperienceRepository
 from agent.experience.service import ExperienceService
 from agent.memory.dictionary import SemanticDictionary, SQLiteSemanticDictionaryStore
@@ -816,6 +819,7 @@ def _build_leader_runtime(
     extra_context_providers: Optional[Sequence[ContextProvider]] = None,
     attach_rag: bool = True,
     skill_names: Optional[Sequence[str]] = None,
+    conversation_id: Optional[str] = None,
 ):
     """Create a request-scoped Leader whose delegation ability is a tool set.
 
@@ -851,7 +855,8 @@ def _build_leader_runtime(
 
     workers = AgentRegistry()
     user = current_user.get()
-    sandbox_tools = create_sandbox_tools(SANDBOX_MANAGER, user.user_id) if user and SANDBOX_MANAGER else []
+    sandbox_tools = create_sandbox_tools(SANDBOX_MANAGER, user.user_id, conversation_id or "default") if user and SANDBOX_MANAGER else []
+    sandbox_instructions = SANDBOX_FILE_INSTRUCTIONS if sandbox_tools else ""
     research_base_tools = _copy_tools("fetch__fetch")
     analyst_base_tools = _copy_tools("calculator", "datetime")
     analyst_base_tools.register_many(sandbox_tools)
@@ -958,7 +963,7 @@ def _build_leader_runtime(
             system_prompt=(
                 "You are an analysis Worker. Solve only the delegated task, "
                 "return a focused report, and do not delegate further."
-            ),
+            ) + sandbox_instructions,
             output_guard=OUTPUT_GUARD,
             max_steps=worker_max_steps,
             max_tool_retries=CONFIG.react_loop.max_tool_retries,
@@ -999,7 +1004,7 @@ def _build_leader_runtime(
         return ReActAgent(
             llm=_build_worker_llm(), tools=worker_tools,
             tool_execution=SkillToolExecution(execution) if skill_provider is not None else execution,
-            system_prompt=GENERALIST_SYSTEM_PROMPT,
+            system_prompt=GENERALIST_SYSTEM_PROMPT + sandbox_instructions,
             output_guard=OUTPUT_GUARD,
             max_steps=worker_max_steps,
             max_tool_retries=CONFIG.react_loop.max_tool_retries,
@@ -1128,7 +1133,7 @@ def _build_leader_runtime(
         llm=_build_llm(),
         tools=leader_registry,
         tool_execution=SkillToolExecution(leader_execution) if skill_provider is not None else leader_execution,
-        system_prompt=LEADER_SYSTEM_PROMPT,
+        system_prompt=LEADER_SYSTEM_PROMPT + sandbox_instructions,
         output_guard=OUTPUT_GUARD,
         max_steps=leader_max_steps,
         max_tokens=CONFIG.leader.max_tokens,
@@ -1659,6 +1664,7 @@ class RunResponse(BaseModel):
     trajectory: list[dict[str, Any]]
     user_message_id: Optional[str] = None
     assistant_message_id: Optional[str] = None
+    feedback_message: Optional[str] = None
     routing: Optional[Dict[str, Any]] = None
     rag_results: List[Dict[str, Any]] = Field(default_factory=list)
     rag_trace_truncated: bool = False
@@ -1699,6 +1705,7 @@ class RunResponse(BaseModel):
         routing: Optional[Dict[str, Any]] = None,
         user_message_id: Optional[str] = None,
         assistant_message_id: Optional[str] = None,
+        feedback_message: Optional[str] = None,
     ) -> "RunResponse":
         return cls(
             answer=r.answer,
@@ -1709,6 +1716,7 @@ class RunResponse(BaseModel):
             trajectory=r.trajectory,
             user_message_id=user_message_id,
             assistant_message_id=assistant_message_id,
+            feedback_message=feedback_message,
             routing=routing,
             rag_results=list(getattr(r, "rag_results", [])),
             rag_trace_truncated=getattr(r, "rag_trace_truncated", False),
@@ -2072,6 +2080,7 @@ async def _run_request(req: RunRequest, recovery: RequestRun):
                 extra_context_providers=extra_providers,
                 attach_rag=plan.needs_retrieval,
                 skill_names=plan.skill_names,
+                conversation_id=req.conversation_id,
             )
             try:
                 result = orchestrator.run_leader(leader, plan.task)
@@ -2104,18 +2113,41 @@ async def _run_request(req: RunRequest, recovery: RequestRun):
             subagents=subagents, routing=routing,
         )
 
-    user_message_id = assistant_message_id = None
+    user_message_id = assistant_message_id = feedback_message = None
     if session_provider is not None:
-        user_message_id, stored_assistant_id = await run_in_thread(
-            session_provider.record_turn, req.task, result.answer,
-            completed=result.stop_reason == "finished", request_run_id=recovery.record.run_id,
-        )
-        if result.stop_reason == "finished":
-            assistant_message_id = stored_assistant_id
+        if is_limit_stop(result.stop_reason):
+            user_message_id = await run_in_thread(
+                session_provider.record_user_message, req.task, request_run_id=recovery.record.run_id,
+            )
+            assistant_message_id, feedback_message = await run_in_thread(
+                _record_limit_feedback, session_provider, user_message_id, result.stop_reason,
+            )
+        else:
+            user_message_id, stored_assistant_id = await run_in_thread(
+                session_provider.record_turn, req.task, result.answer,
+                completed=result.stop_reason == "finished", request_run_id=recovery.record.run_id,
+            )
+            if result.stop_reason == "finished":
+                assistant_message_id = stored_assistant_id
     return RunResponse.from_result(
         result, conversation_id=req.conversation_id, subagents=subagents, routing=routing,
         user_message_id=user_message_id, assistant_message_id=assistant_message_id,
+        feedback_message=feedback_message,
     )
+
+
+def _record_limit_feedback(
+    provider: SessionContextProvider, user_message_id: Optional[str], stop_reason: str,
+) -> Tuple[Optional[str], Optional[str]]:
+    """Persist only a bounded runtime receipt, never partial model reasoning."""
+    if not user_message_id or not is_limit_stop(stop_reason):
+        return None, None
+    message = limit_feedback_message(stop_reason)
+    message_id = provider.record_assistant_message(
+        message, in_reply_to=user_message_id, completed=False,
+        feedback_eligible=True, stop_reason=stop_reason, message_kind="run_outcome",
+    )
+    return message_id, message
 
 
 def _save_checkpoint(
@@ -2290,6 +2322,7 @@ async def resume_run(run_id: str):
         try:
             with _admission():
                 build_options = {"max_steps": stored.max_steps} if stored.max_steps is not None else {}
+                build_options["conversation_id"] = stored.conversation_id
                 restored_providers = _restored_experience_providers(stored.checkpoint)
                 if restored_providers:
                     build_options["extra_context_providers"] = restored_providers
@@ -2347,7 +2380,7 @@ async def resume_run(run_id: str):
                     )
                 return RunResponse.from_result(result, conversation_id=stored.conversation_id, subagents=subagents)
 
-            user_message_id = assistant_message_id = None
+            user_message_id = assistant_message_id = feedback_message = None
             if stored.conversation_id:
                 provider = SessionContextProvider(
                     SESSION_STORE,
@@ -2361,22 +2394,25 @@ async def resume_run(run_id: str):
                               if message.get("role") == "user" and message.get("request_run_id") == run_id]
                     if len(linked) == 1:
                         user_message_id = linked[0]["id"]
+                else:
+                    user_message_id = provider.record_user_message(stored.task, request_run_id=run_id)
+                if is_limit_stop(result.stop_reason):
+                    assistant_message_id, feedback_message = _record_limit_feedback(
+                        provider, user_message_id, result.stop_reason,
+                    )
+                else:
                     stored_assistant_id = provider.record_assistant_message(
                         result.answer, in_reply_to=user_message_id,
                         completed=result.stop_reason == "finished",
                     )
-                else:
-                    user_message_id, stored_assistant_id = provider.record_turn(
-                        stored.task, result.answer, completed=result.stop_reason == "finished",
-                        request_run_id=run_id,
-                    )
-                if result.stop_reason == "finished" and user_message_id is not None:
-                    assistant_message_id = stored_assistant_id
+                    if result.stop_reason == "finished" and user_message_id is not None:
+                        assistant_message_id = stored_assistant_id
             if not checkpoint_store.complete_claim(run_id, owner_id, stored.revision):
                 raise RuntimeError("Lost checkpoint ownership while completing.")
             return RunResponse.from_result(
                 result, conversation_id=stored.conversation_id, subagents=subagents,
                 user_message_id=user_message_id, assistant_message_id=assistant_message_id,
+                feedback_message=feedback_message,
             )
         except BaseException:
             if not execution_started:
@@ -2448,6 +2484,30 @@ async def conversation_title(conversation_id: str):
     return {"conversation_id": conversation_id, "title": title}
 
 
+def _stream_message_fields(
+    task: str, conversation_id: Optional[str], lesson_ids: str,
+    lesson_scenario: str, lesson_versions: Optional[str],
+) -> Tuple[List[str], List[ContextProvider]]:
+    """Validate request semantics before uploads, model setup, or run admission."""
+    if not task.strip() or len(task) > 65536:
+        raise HTTPException(422, "Task must contain between 1 and 65536 characters.")
+    conversation_key(conversation_id)
+    selected_ids = [item.strip() for item in lesson_ids.split(",") if item.strip()]
+    providers = _experience_providers(
+        selected_ids, lesson_scenario, _parse_lesson_versions(lesson_versions),
+    )
+    return selected_ids, providers
+
+
+def _validate_upload_fields(fields: Dict[str, str]) -> None:
+    task = fields.get("task", "")
+    _stream_message_fields(
+        task if task.strip() else "Please review the attached files.",
+        fields.get("conversation_id"), fields.get("lesson_ids", ""),
+        fields.get("lesson_scenario", ""), fields.get("lesson_versions"),
+    )
+
+
 @app.get("/api/stream")
 async def stream(
     task: str = Query(..., description="Task for the agent"),
@@ -2455,6 +2515,35 @@ async def stream(
     lesson_ids: str = "",
     lesson_scenario: str = "",
     lesson_versions: Optional[str] = None,
+):
+    """Stream a text-only request; multipart attachments use POST on this path."""
+    return await _stream_response(task, conversation_id, lesson_ids, lesson_scenario, lesson_versions)
+
+
+@app.post("/api/stream")
+async def stream_uploads(request: Request):
+    """Accept the user's message and selected files in one authenticated request."""
+    if current_user.get() is None:
+        raise HTTPException(401, "Sign in to upload files.")
+    if SANDBOX_MANAGER is None:
+        raise HTTPException(503, "File uploads require a configured sandbox.")
+    uploaded = await prepare_upload_message(
+        request, SANDBOX_MANAGER, ocr_config=CONFIG.ocr, validate_fields=_validate_upload_fields,
+    )
+    return await _stream_response(
+        attachment_task(uploaded.task, uploaded.files), uploaded.conversation_id,
+        uploaded.lesson_ids, uploaded.lesson_scenario, uploaded.lesson_versions,
+        uploaded=uploaded,
+    )
+
+
+async def _stream_response(
+    task: str,
+    conversation_id: Optional[str] = None,
+    lesson_ids: str = "",
+    lesson_scenario: str = "",
+    lesson_versions: Optional[str] = None,
+    *, uploaded: Optional[UploadedMessage] = None,
 ):
     """SSE streaming endpoint — real-time think / tool_call / tool_result / answer.
 
@@ -2471,10 +2560,11 @@ async def stream(
     ``None`` when the caller omits it.
     """
 
-    selected_ids = [item.strip() for item in lesson_ids.split(",") if item.strip()]
-    extra_providers = _experience_providers(
-        selected_ids, lesson_scenario, _parse_lesson_versions(lesson_versions),
+    selected_ids, extra_providers = _stream_message_fields(
+        task, conversation_id, lesson_ids, lesson_scenario, lesson_versions,
     )
+    if uploaded is not None:
+        extra_providers.append(AttachmentContextProvider(uploaded.context_messages))
     session_provider: Optional[SessionContextProvider] = None
     if conversation_id:
         session_provider = SessionContextProvider(
@@ -2494,11 +2584,12 @@ async def stream(
         await run_in_thread(recovery.begin)
         await lifetime.acquire(_admission)
         plan = await run_in_thread(_plan_run, task)
-        take_direct = plan.route is Route.DIRECT and CONFIG.router.act_on_direct and not selected_ids
+        take_direct = plan.route is Route.DIRECT and CONFIG.router.act_on_direct and not selected_ids and uploaded is None
         orchestrator, agent = _build_leader_runtime(
             extra_context_providers=extra_providers or None,
             attach_rag=plan.needs_retrieval,
             skill_names=plan.skill_names,
+            conversation_id=conversation_id,
         )
         runtime_closed = False
         def close_runtime() -> None:
@@ -2535,7 +2626,7 @@ async def stream(
         root_run_id = ""
         final_answer: Optional[str] = None
         suspended_run_id: Optional[str] = None
-        user_message_id = assistant_message_id = None
+        user_message_id = assistant_message_id = feedback_message = None
         result = None
 
         # Persist the question the moment the run starts, not after it
@@ -2551,7 +2642,14 @@ async def stream(
                     request_run_id=recovery.record.run_id,
                 )
                 recovery.mark_user_message_recorded()
+            if uploaded is not None:
+                yield _sse("attachments", {"files": uploaded.files, "conversation_id": conversation_id})
             routing = _routing_payload(plan)
+            if uploaded is not None:
+                routing["reason"] = "Uploaded files require the standard context-aware route."
+                routing["phase"] = "attachment_context"
+                if plan.route is Route.DIRECT:
+                    routing["execution_route"] = Route.REACT.value
             if selected_ids:
                 routing["reason"] = "Selected lessons require the standard context-aware route."
                 routing["phase"] = "experience_context"
@@ -2567,13 +2665,13 @@ async def stream(
                 # event to handle -- and costs nothing worth having, since
                 # the direct route is by definition the short answer.
                 buffered: List[tuple] = []
-                stats = {"steps": 0, "tokens": 0}
+                stats: Optional[Dict[str, Any]] = None
                 async for event, data in _stream_direct_answer(plan):
                     if event == "__stats__":
                         stats = data
                     else:
                         buffered.append((event, data))
-                if buffered:
+                if stats is not None:
                     yield _sse("start", {
                         "task": task,
                         "tools": [],
@@ -2587,23 +2685,27 @@ async def stream(
                             final_answer = data["text"]
                         yield _sse(event, data)
                     await run_in_thread(close_runtime)
-                    if session_provider is not None and final_answer is not None:
+                    direct_stop = stats["stop_reason"]
+                    if session_provider is not None and is_limit_stop(direct_stop):
+                        assistant_message_id, feedback_message = await run_in_thread(
+                            _record_limit_feedback, session_provider, user_message_id, direct_stop,
+                        )
+                    elif session_provider is not None and final_answer is not None and stats["success"]:
                         assistant_message_id = await run_in_thread(
                             session_provider.record_assistant_message, final_answer,
                             in_reply_to=user_message_id,
                         )
-                    if final_answer is not None:
+                    if stats["success"]:
                         await run_in_thread(recovery.complete)
                     yield _sse("done", {
                         **stats,
-                        "success": True,
-                        "stop_reason": "finished",
                         "root_run_id": "",
                         "subagents": [],
                         "conversation_id": conversation_id,
                         "route": plan.route.value,
                         "user_message_id": user_message_id,
                         "assistant_message_id": assistant_message_id,
+                        "feedback_message": feedback_message,
                     })
                     return
                 yield _sse("routing", _routing_payload(plan, phase="escalated"))
@@ -2665,12 +2767,13 @@ async def stream(
                     "resume_url": f"/api/runs/{suspended_run_id}/resume",
                 })
 
-            # The question was already persisted as soon as the run started
-            # (see above). Only a run that actually produced a final answer
-            # has anything coherent to add for the assistant's side — a
-            # cancelled/budget/fatal-error stop just leaves the question
-            # standing alone, which is an honest record of what happened.
-            if session_provider is not None and final_answer is not None:
+            # Limit stops retain a runtime receipt for feedback, not a partial
+            # model answer. Other incomplete executions remain ineligible.
+            if session_provider is not None and is_limit_stop(stop_reason):
+                assistant_message_id, feedback_message = await run_in_thread(
+                    _record_limit_feedback, session_provider, user_message_id, stop_reason,
+                )
+            elif session_provider is not None and final_answer is not None:
                 stored_assistant_id = await run_in_thread(
                     session_provider.record_assistant_message, final_answer,
                     in_reply_to=user_message_id, completed=stop_reason == "finished",
@@ -2713,6 +2816,7 @@ async def stream(
                 "rag_trace_truncated": getattr(result, "rag_trace_truncated", False),
                 "user_message_id": user_message_id,
                 "assistant_message_id": assistant_message_id,
+                "feedback_message": feedback_message,
             })
         finally:
             await lifetime.aclose()
@@ -2751,10 +2855,13 @@ async def _stream_direct_answer(plan: RunPlan):
 
     collected: List[tuple] = []
     answer: Optional[str] = None
-    stats = {"steps": 0, "tokens": 0}
+    stats = {"steps": 0, "tokens": 0, "success": False, "stop_reason": "no_answer"}
     async for event, data in _stream_leader_steps(task=plan.task, agent=direct_agent):
         if event == "__stop__":
-            stats = {"steps": data["steps"], "tokens": data["tokens"]}
+            stats = {
+                "steps": data["steps"], "tokens": data["tokens"],
+                "success": data["success"], "stop_reason": data["stop_reason"],
+            }
             continue
         if event == "answer":
             answer = data["text"]

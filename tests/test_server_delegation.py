@@ -48,7 +48,9 @@ class _DelegatingLeaderLLM(MockLLM):
                         name="wait_subagents",
                         arguments={
                             "task_ids": [spawn_result["task_id"]],
-                            "timeout_seconds": 2.0,
+                            # Windows process startup imports the application before calculation.
+                            # This test checks delegation, not a two-second cold-start budget.
+                            "timeout_seconds": 10.0,
                         },
                     )
                 ],

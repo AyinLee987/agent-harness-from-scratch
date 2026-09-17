@@ -1,17 +1,17 @@
 # Sandbox file location
 
-`SANDBOX_FILE_PLATFORM` selects where a user's sandbox workspace lives. Code
+`SANDBOX_FILE_PLATFORM` selects where a conversation's sandbox files live. Code
 execution remains inside CubeSandbox in both modes; this setting does not run
 Python or shell commands directly on the application host.
 
 | Setting | Behavior |
 | --- | --- |
-| `sandbox` (default) | `/workspace` belongs to the MicroVM's temporary disk. Destroying the sandbox removes its workspace. |
-| `local` | A dedicated directory on the application host is mounted read-write at `/workspace`. Files survive sandbox destruction. |
+| `sandbox` (default) | `/session` belongs to the MicroVM's temporary disk. Destroying the sandbox removes its workspace. |
+| `local` | A dedicated directory on the application host is mounted read-write at `/session`. Files survive sandbox destruction. |
 
-This setting covers files created or read through sandbox tools. It does not
-relocate authentication databases, conversation storage, RAG indexes, or the
-separate OCR upload pipeline.
+This setting covers message attachments and files created or read through sandbox
+tools. It does not relocate authentication databases, conversation storage, RAG
+indexes, or files submitted to the separate `/api/ocr` endpoint.
 
 ## Environment variables
 
@@ -23,8 +23,8 @@ SANDBOX_FILE_ROOT=data/sandbox_files
 ```
 
 - `SANDBOX_FILE_ROOT` defaults to `data/sandbox_files`. Relative paths are resolved
-  from the repository root. Each authenticated account gets a distinct
-  `user-<user_id>` subdirectory. The application chooses the user ID; tool callers
+  from the repository root. Each authenticated account and conversation gets a distinct
+  `<user_id>/<session_id>` subdirectory. The application chooses the user ID; tool callers
   cannot select another user's host directory.
 - `CUBE_HOST_FILE_ROOT` is optional. On Windows, a normal drive path is translated
   to the corresponding WSL path, such as `C:\work\agent\data\sandbox_files` to
@@ -38,23 +38,84 @@ the Cubelet host to see the directory; the setting does not transfer files to a
 remote cluster. For a remote deployment, arrange shared storage at both roots
 before using `local`.
 
+## Session directory layout
+
+The session ID is the conversation ID already used by the chat API. Each session
+has its own MicroVM and these three directories:
+
+```text
+<SANDBOX_FILE_ROOT>/<user_id>/<session_id>/
+|-- output/       # Final deliverables
+|-- workspace/    # Scripts, intermediate files, extracted text
+`-- upload/       # Original uploaded PDFs and images
+```
+
+The session root is mounted at `/session`. Python and shell commands start in
+`/session/workspace`. File tools accept `workspace/...`, `output/...`, and
+`upload/...` relative to `/session`; a bare filename resolves under `workspace`.
+Agent prompts direct final deliverables to `output` and preserve upload originals.
+These categories are conventions within the VM, not separate security boundaries.
+
+The authenticated account determines `user_id`; clients and tools cannot override
+it. Session IDs allow 1-128 ASCII letters, digits, underscores, and hyphens;
+Windows reserved names are rejected. Standalone sandbox API calls without a
+session ID use `default`. Existing SQLite reservations migrate to that default
+session. Old `user-<user_id>` directories are preserved and are not automatically
+moved into the new layout. Existing VMs with incompatible mounts must finish and
+be explicitly deleted before the new layout is used.
+
+`max_active` counts sessions across all users. With the current limit of 2, two
+allocated sessions can exhaust capacity until deletion or idle expiry. Different
+sessions do not share a lease; overlapping operations within one session return a
+retryable busy response.
+
+## Attachments sent with a message
+
+In the playground, selecting files only queues them in browser memory. Clicking
+Send submits text and queued files together as one `POST /api/stream` multipart
+request. The accepted fields are `task`, `conversation_id`, repeated `files`, and
+the optional `lesson_ids`, `lesson_scenario`, and `lesson_versions` fields used by
+ordinary messages. The response uses the existing SSE protocol, with an initial
+`attachments` event containing saved paths and extraction warnings. Text-only
+messages continue to use `GET /api/stream`.
+
+Supported formats are PDF, PNG, JPEG, and WebP. The server checks extension, MIME
+type, and signature before saving any file. Each send allows up to 4 files,
+20 MiB per file, and 40 MiB combined; body receipt times out after 60 seconds.
+Multipart spools and processing concurrency are bounded. Login and the existing
+`X-Requested-With: AgentPlayground` CSRF header are required.
+
+Original files get server-generated names in `upload`. The existing PDF parser
+or configured image OCR extracts text, with available text saved as
+`workspace/<file-id>.extracted.txt` and provided separately as untrusted model
+context. Image parsing uses the existing OCR settings, including the configured
+OCR timeout in `config/agent.yaml`. Disabled or failed extraction produces an
+explicit warning while retaining the original. Storage failures fail the request.
+Extraction is bounded to 12,000 characters per file and 32,000 combined context
+characters. Attachments are not automatically published to the RAG corpus.
+
+Switching conversations or signing out clears unsent attachments. A failed send
+keeps the queue for retry while the user remains in the same conversation. Upload
+and model execution are not a database transaction: files already accepted can
+remain after later execution fails, and a retry receives new file IDs.
+
 ## Windows backend with a WSL CubeSandbox node
 
 In the current single-machine setup, a local file is visible in three places:
 
 ```text
 Windows application host
-  <repository>/data/sandbox_files/user-<user_id>/report.txt
+  <repository>/data/sandbox_files/<user_id>/<session_id>/output/report.txt
             |
 WSL Cubelet host
-  /mnt/c/.../<repository>/data/sandbox_files/user-<user_id>/report.txt
+  /mnt/c/.../<repository>/data/sandbox_files/<user_id>/<session_id>/output/report.txt
             |
-That user's MicroVM
-  /workspace/report.txt
+That conversation's MicroVM
+  /session/output/report.txt
 ```
 
 These are views of the same file, not copies synchronized at task completion.
-Files written under `/workspace` by Python, shell, and sandbox file tools persist
+Files written under `/session` by Python, shell, and sandbox file tools persist
 on the host. Files written elsewhere in the guest remain temporary.
 
 With `.env` set to `local`, run the project's normal startup helper:
@@ -100,18 +161,18 @@ wsl -d Ubuntu-24.04 -u root -- systemctl restart cube-sandbox-cubemaster.service
 ```
 
 Do not allowlist an entire Windows drive, home directory, or repository. Only the
-dedicated file root should be eligible, and each sandbox mounts only its own user
+dedicated file root should be eligible, and each sandbox mounts only its own user/session
 subdirectory. Keep Windows junctions and symbolic links out of these roots.
 
-## Switching an existing user's mode or root
+## Switching an existing session's mode or root
 
 A running sandbox retains the mounts with which it was created. Changing an
 environment variable does not remount it or migrate existing files.
 
-1. Stop submitting work for the affected user and wait for the current operation
+1. Stop submitting work for the affected session and wait for the current operation
    to finish.
 2. Export any needed files before deleting a sandbox that uses temporary storage.
-3. Delete the user's existing sandbox through the authenticated sandbox endpoint.
+3. Delete that session's sandbox with `DELETE /api/sandbox?session_id=<session_id>`.
 4. Apply the new environment and restart the backend. Its next sandbox operation
    creates a new sandbox with the selected workspace.
 5. Import any files you exported into the new workspace.
@@ -132,7 +193,7 @@ implement per-user disk quotas. Apply host storage limits or monitoring before
 opening the service to untrusted users. Windows-backed WSL mounts also have
 different filesystem semantics and I/O costs from a native Linux filesystem.
 
-The application's per-user sandbox lease serializes tool operations. It does not
+The application's per-session sandbox lease serializes tool operations. It does not
 lock files against a person or another host program editing the same directory.
 Applications that need coordinated external edits should write to temporary files
 and publish results with an atomic rename supported by the backing filesystem.
@@ -148,7 +209,8 @@ and publish results with an atomic rename supported by the backing filesystem.
 On 2026-09-17, both `local` and `sandbox` passed `python -m app.sandbox_smoke`
 against the installed WSL v0.7.1 service. Local mode additionally verified:
 
-- Different users' same-named files map to separate Windows directories.
+- Different users and different sessions of one user map to separate directories.
+- PDF/image bytes transfer through the SDK without text encoding or corruption.
 - Python-generated binary bytes are readable from the Windows host.
 - Deleting and recreating a sandbox retains and remounts its files.
 - A Windows-side edit is visible inside the same sandbox.

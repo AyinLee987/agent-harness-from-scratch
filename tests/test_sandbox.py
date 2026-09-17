@@ -249,8 +249,8 @@ def test_cancellation_during_reservation_does_not_create_a_remote_after_budget_i
     cancel = threading.Event()
 
     class CancelDuringReserve(InMemorySandboxStore):
-        def reserve(self, user_id, capacity, duration):
-            record = super().reserve(user_id, capacity, duration)
+        def reserve(self, user_id, capacity, duration, *, session_id="default"):
+            record = super().reserve(user_id, capacity, duration, session_id=session_id)
             cancel.set()
             return record
 
@@ -309,7 +309,7 @@ def test_expired_idle_workspaces_are_removed_by_reaper():
         manager.execute("alice", "python", {"code": "pass"})
         assert manager.store.get("alice").state == SandboxState.IDLE
         with manager.store._lock:
-            manager.store._records["alice"].expires_at = time.time() - 1
+            manager.store._records[("alice", "default")].expires_at = time.time() - 1
         manager.reap()
         assert manager.store.get("alice") is None
         assert not manager.provider.sandboxes

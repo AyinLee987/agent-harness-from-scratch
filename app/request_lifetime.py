@@ -51,7 +51,7 @@ class RequestCancellationMiddleware:
         )
         owned = (
             (method == "POST" and path == "/api/run")
-            or (method == "GET" and path == "/api/stream")
+            or (method in {"GET", "POST"} and path == "/api/stream")
             or (method == "POST" and len(parts) == 4
                 and parts[:2] == ["api", "runs"] and parts[3] == "resume")
             or reflects_feedback
@@ -89,9 +89,10 @@ class RequestCancellationMiddleware:
                             disconnected = True
                             cancel("client_disconnected")
                         return
-                    # Stream/resume/reflection routes never read a body. Buffering their
-                    # unused chunks would hide the disconnect behind a full queue.
-                    if path == "/api/run" or message["type"] != "http.request":
+                    # Forward multipart stream bodies with backpressure, but discard
+                    # unused GET/resume/reflection chunks so they cannot hide disconnects.
+                    reads_body = path == "/api/run" or (method == "POST" and path == "/api/stream")
+                    if reads_body or message["type"] != "http.request":
                         await messages.put(message)
             except asyncio.CancelledError:
                 raise

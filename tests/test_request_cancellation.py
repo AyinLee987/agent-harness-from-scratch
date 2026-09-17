@@ -576,3 +576,39 @@ def test_real_leader_runtime_isolates_and_cancels_registered_process_safe_tool(m
                 server.close_worker_runtime(orchestrator, execution_policy=leader.tool_execution)
 
     asyncio.run(exercise())
+
+
+def test_post_stream_forwards_body_and_cancels_owned_work_on_disconnect():
+    work = _BlockedWork()
+    chunks = []
+
+    async def app(scope, receive, send):
+        while True:
+            message = await receive()
+            assert message["type"] == "http.request"
+            chunks.append(message["body"])
+            if not message.get("more_body", False):
+                break
+        await run_in_thread(work)
+
+    async def exercise():
+        connection = _Connection("/api/stream")
+        connection.scope["method"] = "POST"
+        connection.incoming.get_nowait()
+        connection.incoming.put_nowait({"type": "http.request", "body": b"multipart-start", "more_body": True})
+        connection.incoming.put_nowait({"type": "http.request", "body": b"multipart-end", "more_body": False})
+        request = connection.start(RequestCancellationMiddleware(app))
+        try:
+            await _wait_until(work.entered.is_set)
+            assert chunks == [b"multipart-start", b"multipart-end"]
+            connection.disconnect()
+            await _wait_until(work.cancel_observed.is_set)
+            assert not request.done()
+        finally:
+            work.release_cleanup.set()
+            connection.disconnect()
+            await asyncio.wait_for(request, 5)
+        assert work.exited.is_set()
+        assert not connection.sent
+
+    asyncio.run(exercise())

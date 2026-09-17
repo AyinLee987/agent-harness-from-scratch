@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 import time
 from pathlib import PurePosixPath
@@ -13,6 +14,7 @@ from ..errors import ControlSignal, RecoverableToolError
 from ..execution_control import DeadlineExceeded, ExecutionControl, get_execution_control
 from ..observability import get_logger, log_event
 from ..tools import BaseTool, tool
+from .files import validate_scope_id
 from .provider import SandboxCreationRejected, SandboxProvider
 from .store import SandboxRecord, SandboxState, SandboxStore
 
@@ -40,15 +42,38 @@ class SandboxManager:
             self._reaper = threading.Thread(target=self._reap_loop, name="sandbox-reaper", daemon=True)
             self._reaper.start()
 
-    def status(self, user_id: str) -> Optional[Dict[str, Any]]:
-        item = self.store.get(user_id)
+    def status(self, user_id: str, *, session_id: str = "default") -> Optional[Dict[str, Any]]:
+        self._validate_scope(user_id, session_id)
+        item = self.store.get(user_id, session_id=session_id)
         return item.public() if item else None
 
+    @staticmethod
+    def _validate_scope(user_id: str, session_id: str) -> None:
+        try:
+            validate_scope_id(user_id, "user")
+            validate_scope_id(session_id, "session")
+        except ValueError as exc:
+            raise RecoverableToolError(str(exc)) from None
+
     def execute(self, user_id: str, operation: str, payload: Dict[str, str],
-                control: Optional[ExecutionControl] = None) -> Dict[str, Any]:
-        if not user_id:
-            raise RecoverableToolError("Sandbox execution requires an authenticated account.")
+                control: Optional[ExecutionControl] = None, *, session_id: str = "default") -> Dict[str, Any]:
         self._validate(operation, payload)
+        return self._execute(user_id, session_id, operation, payload, control)
+
+    def write_upload(self, user_id: str, session_id: str, filename: str, data: bytes,
+                     control: Optional[ExecutionControl] = None) -> Dict[str, Any]:
+        """Store a server-named attachment without exposing binary data as a model tool."""
+        if (not isinstance(filename, str)
+                or re.fullmatch(r"[a-f0-9]{12,32}\.(pdf|png|jpg|jpeg|webp)", filename) is None):
+            raise RecoverableToolError("Upload filename must be a generated identifier with a supported extension.")
+        if not isinstance(data, bytes) or not data or len(data) > 20 * 1024 * 1024:
+            raise RecoverableToolError("Upload must contain between 1 byte and 20 MiB.")
+        result = self._execute(user_id, session_id, "upload_file", {"path": filename, "data": data}, control)
+        return {"path": "upload/" + filename, "size": len(data), "sandbox_id": result["sandbox_id"]}
+
+    def _execute(self, user_id: str, session_id: str, operation: str, payload: Dict[str, Any],
+                 control: Optional[ExecutionControl]) -> Dict[str, Any]:
+        self._validate_scope(user_id, session_id)
         parent = control or get_execution_control()
         deadline = time.monotonic() + self.execution_seconds
         if parent:
@@ -62,7 +87,8 @@ class SandboxManager:
                 raise RecoverableToolError("Sandbox execution capacity is unavailable.")
             # Include transport cleanup slack when another process inspects a lease.
             record = self.store.reserve(user_id, self.max_active,
-                                        max(0.01, deadline - time.monotonic()) + self.request_timeout * 4)
+                                        max(0.01, deadline - time.monotonic()) + self.request_timeout * 4,
+                                        session_id=session_id)
 
             try:
                 self.provider.validate_workspace(record)
@@ -89,7 +115,7 @@ class SandboxManager:
                         if not self.store.attach(record, remote):
                             self.provider.kill(remote)
                             raise RecoverableToolError("Sandbox lease changed during creation.")
-                    latest = self.store.get(user_id)
+                    latest = self.store.get(user_id, session_id=session_id)
                     if (stopped.is_set() or self._closed.is_set() or time.monotonic() >= deadline
                             or latest is None or latest.lease_id != record.lease_id
                             or latest.state == SandboxState.STOPPING):
@@ -98,6 +124,8 @@ class SandboxManager:
                                                   max(0.01, deadline - time.monotonic()))
                     if len(json.dumps(value, ensure_ascii=False).encode("utf-8")) > self.max_output_bytes:
                         raise ValueError("Sandbox output exceeded the configured limit.")
+                    if operation == "upload_file" and value.get("error"):
+                        raise ValueError("Sandbox attachment could not be saved.")
                     outcome["result"] = value
                 except BaseException as exc:
                     creation_rejected = isinstance(exc, SandboxCreationRejected)
@@ -169,15 +197,16 @@ class SandboxManager:
             if not value or path.is_absolute() or ".." in path.parts or "\\" in value or "\x00" in value:
                 raise RecoverableToolError("Use a relative path inside the sandbox workspace.")
 
-    def delete(self, user_id: str) -> bool:
-        item = self.store.get(user_id)
+    def delete(self, user_id: str, *, session_id: str = "default") -> bool:
+        self._validate_scope(user_id, session_id)
+        item = self.store.get(user_id, session_id=session_id)
         return True if item is None else self._stop(item)
 
     def _stop(self, record: SandboxRecord) -> bool:
         try:
             if not self.store.stop(record):
                 return True
-            latest = self.store.get(record.user_id)
+            latest = self.store.get(record.user_id, session_id=record.session_id)
             if latest is None or latest.lease_id != record.lease_id:
                 return True
             remotes = [latest.remote] if latest.remote else self.provider.find(latest)
@@ -223,7 +252,7 @@ class SandboxManager:
     def _event(name: str, record: SandboxRecord, **fields: Any) -> None:
         try:
             log_event(logger, logging.INFO, name, sandbox_id=record.sandbox_id,
-                      user_id=record.user_id, lease_id=record.lease_id, **fields)
+                      user_id=record.user_id, session_id=record.session_id, lease_id=record.lease_id, **fields)
         except Exception:
             pass
 
@@ -231,30 +260,31 @@ class SandboxManager:
 SANDBOX_TOOL_NAMES = ("sandbox_python", "sandbox_shell", "sandbox_read_file", "sandbox_write_file")
 
 
-def create_sandbox_tools(manager: SandboxManager, user_id: str) -> List[BaseTool]:
+def create_sandbox_tools(manager: SandboxManager, user_id: str,
+                         session_id: str = "default") -> List[BaseTool]:
     """Capture server-authenticated identity before a Worker enters another thread."""
 
     def run(operation: str, **payload: str) -> str:
-        return json.dumps(manager.execute(user_id, operation, payload), ensure_ascii=False)
+        return json.dumps(manager.execute(user_id, operation, payload, session_id=session_id), ensure_ascii=False)
 
     @tool
     def sandbox_python(code: str) -> str:
-        """Execute Python in this user's isolated CubeSandbox workspace."""
+        """Execute Python for this conversation. Cwd: /session/workspace; inputs: /session/upload; final results: /session/output."""
         return run("python", code=code)
 
     @tool
     def sandbox_shell(command: str) -> str:
-        """Run a Linux shell command inside this user's isolated sandbox."""
+        """Run Linux commands for this conversation. Cwd: /session/workspace; read uploads in /session/upload; save final results in /session/output."""
         return run("shell", command=command)
 
     @tool
     def sandbox_read_file(path: str) -> str:
-        """Read a UTF-8 file by relative path from this user's sandbox workspace."""
+        """Read UTF-8 from upload/..., output/..., or workspace/... in this conversation. Bare paths use workspace/."""
         return run("read_file", path=path)
 
     @tool
     def sandbox_write_file(path: str, content: str) -> str:
-        """Write a UTF-8 file by relative path inside this user's sandbox workspace."""
+        """Write UTF-8 to output/... for final results or workspace/... for temporary work. Bare paths use workspace/."""
         return run("write_file", path=path, content=content)
 
     return [sandbox_python, sandbox_shell, sandbox_read_file, sandbox_write_file]

@@ -66,6 +66,8 @@ from .experience import (
     LessonVerifier,
     SQLiteExperienceRepository,
     VerificationVerdict,
+    is_limit_stop,
+    limit_feedback_message,
 )
 from .jobs import (
     InMemoryJobStore,
@@ -414,6 +416,8 @@ __all__ = [
     "LessonVerifier",
     "SQLiteExperienceRepository",
     "VerificationVerdict",
+    "is_limit_stop",
+    "limit_feedback_message",
     # RAG
     "AssetStore", "ContentBlock", "DocumentParser", "HTTPDocumentParser",
     "InMemoryAssetStore", "InMemoryDocumentParser", "LocalAssetStore", "LocalTextParser",

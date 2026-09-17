@@ -19,7 +19,10 @@ from agent.state.checkpoints import RunCheckpoint
 from agent.trigger.router import Route, RunPlan
 from app import server
 from app.config import AgentConfig, RouterConfig
-from app.experience import FeedbackRequest, LessonPublishRequest, LessonVerifyRequest
+from app.experience import (
+    FeedbackDeleteRequest, FeedbackRequest, LessonDeleteRequest,
+    LessonPublishRequest, LessonVerifyRequest,
+)
 
 
 class _AnswerLLM(MockLLM):
@@ -385,3 +388,153 @@ def test_startup_opens_durable_experience_store_and_honors_disable(monkeypatch, 
         service.repository.close()
     monkeypatch.setenv("ENABLE_EXPERIENCE_MEMORY", "0")
     assert server._start_experience() is None
+
+
+@pytest.mark.parametrize("status", ["draft", "published", "retired"])
+def test_delete_lesson_keeps_feedback_and_original_conversation(experience_server, status):
+    service, api = experience_server
+    created = _lesson(service, api, publish=status == "published")
+    lesson = created if isinstance(created, dict) else created.to_dict()
+    if status == "retired":
+        lesson = service.retire_lesson(
+            lesson["lesson_id"], namespace=lesson["namespace"], subject_id=lesson["subject_id"],
+            expected_version=lesson["version"],
+        ).to_dict()
+    messages = server.SESSION_STORE.load_messages("conversation")
+    feedback = asyncio.run(api.list_feedback())["feedback"]
+    result = asyncio.run(api.delete_lesson(
+        lesson["lesson_id"], LessonDeleteRequest(expected_version=lesson["version"]),
+    ))
+    assert result == {"deleted": True, "lesson_id": lesson["lesson_id"]}
+    assert asyncio.run(api.list_lessons())["lessons"] == []
+    assert asyncio.run(api.list_feedback())["feedback"] == feedback
+    assert server.SESSION_STORE.load_messages("conversation") == messages
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(api.delete_lesson(
+            lesson["lesson_id"], LessonDeleteRequest(expected_version=lesson["version"]),
+        ))
+    assert error.value.status_code == 404
+
+
+def test_delete_feedback_cascades_its_lessons_but_keeps_other_cases_and_chat(experience_server):
+    service, api = experience_server
+    lesson = _lesson(service, api)
+    other = _lesson(service, api)
+    feedback = service.repository.get_feedback(
+        lesson["feedback_id"], namespace=lesson["namespace"], subject_id=lesson["subject_id"],
+    )
+    messages = server.SESSION_STORE.load_messages("conversation")
+    result = asyncio.run(api.delete_feedback(
+        feedback.feedback_id, FeedbackDeleteRequest(expected_revision=feedback.revision),
+    ))
+    assert result == {
+        "deleted": True, "feedback_id": feedback.feedback_id,
+        "deleted_lesson_ids": [lesson["lesson_id"]],
+    }
+    assert [row["feedback_id"] for row in asyncio.run(api.list_feedback())["feedback"]] == [other["feedback_id"]]
+    assert [row["lesson_id"] for row in asyncio.run(api.list_lessons())["lessons"]] == [other["lesson_id"]]
+    assert server.SESSION_STORE.load_messages("conversation") == messages
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(api.delete_feedback(
+            feedback.feedback_id, FeedbackDeleteRequest(expected_revision=feedback.revision),
+        ))
+    assert error.value.status_code == 404
+
+
+@pytest.mark.parametrize("kind", ["feedback", "lesson"])
+def test_deletion_rejects_other_accounts_without_removing_records(experience_server, kind):
+    service, api = experience_server
+    lesson = _lesson(service, api)
+    feedback = asyncio.run(api.list_feedback())["feedback"][0]
+    token = current_user.set(User("other-user", "other", "unused"))
+    try:
+        with pytest.raises(HTTPException) as error:
+            if kind == "feedback":
+                asyncio.run(api.delete_feedback(
+                    feedback["feedback_id"], FeedbackDeleteRequest(expected_revision=feedback["revision"]),
+                ))
+            else:
+                asyncio.run(api.delete_lesson(
+                    lesson["lesson_id"], LessonDeleteRequest(expected_version=lesson["version"]),
+                ))
+        assert error.value.status_code == 404
+    finally:
+        current_user.reset(token)
+    assert asyncio.run(api.list_feedback())["feedback"] == [feedback]
+    assert asyncio.run(api.list_lessons())["lessons"] == [lesson]
+
+
+@pytest.mark.parametrize("kind", ["feedback", "lesson"])
+def test_deletion_requires_the_observed_current_version(experience_server, kind):
+    service, api = experience_server
+    lesson = _lesson(service, api)
+    feedback = asyncio.run(api.list_feedback())["feedback"][0]
+    with pytest.raises(HTTPException) as error:
+        if kind == "feedback":
+            asyncio.run(api.delete_feedback(
+                feedback["feedback_id"], FeedbackDeleteRequest(expected_revision=feedback["revision"] + 1),
+            ))
+        else:
+            asyncio.run(api.delete_lesson(
+                lesson["lesson_id"], LessonDeleteRequest(expected_version=lesson["version"] + 1),
+            ))
+    assert error.value.status_code == 409
+    assert asyncio.run(api.list_feedback())["feedback"] == [feedback]
+    assert asyncio.run(api.list_lessons())["lessons"] == [lesson]
+
+
+@pytest.mark.parametrize("kind", ["feedback", "lesson"])
+def test_deleted_experience_cannot_reach_a_new_model_call(experience_server, monkeypatch, kind):
+    service, api = experience_server
+    lesson = _lesson(service, api)
+    feedback = asyncio.run(api.list_feedback())["feedback"][0]
+    if kind == "feedback":
+        asyncio.run(api.delete_feedback(
+            feedback["feedback_id"], FeedbackDeleteRequest(expected_revision=feedback["revision"]),
+        ))
+    else:
+        asyncio.run(api.delete_lesson(
+            lesson["lesson_id"], LessonDeleteRequest(expected_version=lesson["version"]),
+        ))
+
+    class NoModelCall(MockLLM):
+        def chat(self, messages, tools=None):
+            raise AssertionError("Deleted experience must be rejected before calling a model.")
+
+    monkeypatch.setattr(server, "_build_llm", NoModelCall)
+    result = asyncio.run(server.run(server.RunRequest(
+        task="Question", lesson_ids=[lesson["lesson_id"]], lesson_scenario="json_output",
+        lesson_versions={lesson["lesson_id"]: lesson["version"]},
+    )))
+    assert not result.success
+    assert result.stop_reason == "context_integrity"
+
+
+def test_deletion_is_unavailable_when_experience_is_disabled(experience_server, monkeypatch):
+    _, api = experience_server
+    monkeypatch.setattr(server, "EXPERIENCE_SERVICE", None)
+    for operation in (
+        lambda: api.delete_feedback("feedback", FeedbackDeleteRequest(expected_revision=1)),
+        lambda: api.delete_lesson("lesson", LessonDeleteRequest(expected_version=1)),
+    ):
+        with pytest.raises(HTTPException) as error:
+            asyncio.run(operation())
+        assert error.value.status_code == 503
+
+
+@pytest.mark.parametrize("request_class, field", [
+    (FeedbackDeleteRequest, "expected_revision"),
+    (LessonDeleteRequest, "expected_version"),
+])
+@pytest.mark.parametrize("value", [None, 0, -1, True, "1", 1.0])
+def test_delete_request_requires_a_strict_positive_integer(request_class, field, value):
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        request_class(**{field: value})
+
+
+def test_delete_routes_are_registered():
+    routes = {(route.path, method) for route in server.app.routes for method in getattr(route, "methods", ())}
+    assert ("/api/experience/feedback/{feedback_id}", "DELETE") in routes
+    assert ("/api/experience/lessons/{lesson_id}", "DELETE") in routes

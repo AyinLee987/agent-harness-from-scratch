@@ -12,6 +12,7 @@ from agent import LLMResponse, MockLLM, ToolCall, Usage
 from agent.experience import (
     ExperienceConflictError, ExperienceNotFoundError, ExperienceService,
     ExperienceValidationError, InMemoryExperienceRepository, LessonStatus,
+    SQLiteExperienceRepository,
 )
 from agent.experience.service import redact_excerpt
 
@@ -312,3 +313,86 @@ def test_provider_close_releases_the_underlying_sync_client():
     llm._client = Client()
     llm.close()
     assert llm._client.closed
+
+
+@pytest.fixture(params=["memory", "sqlite"])
+def deleting_service(request, tmp_path):
+    repository = (
+        InMemoryExperienceRepository() if request.param == "memory"
+        else SQLiteExperienceRepository(str(tmp_path / "service-delete.db"))
+    )
+    yield ExperienceService(repository)
+    repository.close()
+
+
+@pytest.mark.parametrize("status", [LessonStatus.DRAFT, LessonStatus.PUBLISHED, LessonStatus.RETIRED])
+def test_deleting_a_lesson_allows_explicit_reflection_to_create_a_new_draft(deleting_service, status):
+    service = deleting_service
+    feedback, lesson = draft(service)
+    if status is LessonStatus.PUBLISHED:
+        approve(service, lesson)
+        lesson = service.publish_lesson(
+            lesson.lesson_id, **SCOPE, expected_version=1, review_note="Publish the scoped lesson.",
+        )
+    elif status is LessonStatus.RETIRED:
+        lesson = service.retire_lesson(lesson.lesson_id, **SCOPE, expected_version=1)
+    assert service.delete_lesson(lesson.lesson_id, **SCOPE, expected_version=lesson.version) is None
+    assert service.repository.get_feedback(feedback.feedback_id, **SCOPE) == feedback
+    model = DraftLLM()
+    recreated = service.reflect(feedback.feedback_id, **SCOPE, llm=model)
+    assert len(model.calls) == 1
+    assert recreated.lesson_id != lesson.lesson_id
+    assert recreated.version == 1
+    assert recreated.status is LessonStatus.DRAFT
+    assert recreated.verification["verdict"] == "UNVERIFIED"
+    with pytest.raises(ExperienceNotFoundError):
+        service.verify_lesson(lesson.lesson_id, **SCOPE, expected_version=lesson.version, mode="json")
+
+
+def test_service_feedback_deletion_removes_all_derived_revisions(deleting_service):
+    service = deleting_service
+    feedback, first = draft(service)
+    changed = case(service, reason="More precise feedback", expected_revision=1)
+    second = service.reflect(feedback.feedback_id, **SCOPE, llm=DraftLLM())
+    assert service.delete_feedback(feedback.feedback_id, **SCOPE, expected_revision=changed.revision) == sorted([
+        first.lesson_id, second.lesson_id,
+    ])
+    assert service.repository.list_feedback(**SCOPE) == []
+    assert service.repository.list_lessons(**SCOPE) == []
+
+
+@pytest.mark.parametrize("replace_feedback", [False, True])
+def test_feedback_deleted_during_reflection_cannot_commit_its_generated_lesson(deleting_service, replace_feedback):
+    service = deleting_service
+    feedback = case(service)
+    replacements = []
+
+    def delete_source():
+        assert service.delete_feedback(feedback.feedback_id, **SCOPE, expected_revision=1) == []
+        if replace_feedback:
+            replacements.append(case(service))
+
+    with pytest.raises(ExperienceNotFoundError):
+        service.reflect(feedback.feedback_id, **SCOPE, llm=DraftLLM(hook=delete_source))
+    assert service.repository.list_lessons(**SCOPE) == []
+    replacement = replacements[0] if replacements else case(service)
+    assert replacement.feedback_id != feedback.feedback_id
+    recreated = service.reflect(replacement.feedback_id, **SCOPE, llm=DraftLLM())
+    assert recreated.feedback_id == replacement.feedback_id
+    assert recreated.status is LessonStatus.DRAFT
+
+
+def test_service_delete_enforces_scope_and_revision(deleting_service):
+    service = deleting_service
+    feedback, lesson = draft(service)
+    foreign = {**SCOPE, "subject_id": "user:bob"}
+    with pytest.raises(ExperienceNotFoundError):
+        service.delete_feedback(feedback.feedback_id, **foreign, expected_revision=1)
+    with pytest.raises(ExperienceNotFoundError):
+        service.delete_lesson(lesson.lesson_id, **foreign, expected_version=1)
+    with pytest.raises(ExperienceConflictError):
+        service.delete_feedback(feedback.feedback_id, **SCOPE, expected_revision=2)
+    with pytest.raises(ExperienceConflictError):
+        service.delete_lesson(lesson.lesson_id, **SCOPE, expected_version=2)
+    assert service.repository.get_feedback(feedback.feedback_id, **SCOPE) == feedback
+    assert service.repository.get_lesson(lesson.lesson_id, **SCOPE) == lesson

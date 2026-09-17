@@ -39,14 +39,15 @@ class DefaultLessonVerifier:
             "lesson_version": lesson.version,
             "feedback_revision": feedback.revision,
             "source_digest": feedback.source_digest,
+            "stop_reason": feedback.stop_reason,
             "validated_scope": lesson.conditions,
             "reviewed_by": lesson.subject_id if mode == "manual" else "json_parser",
             "checks": [], "note": note.strip(),
         }
         if mode == "json":
             case_verdict = "UNVERIFIED"
-            detail = "The source excerpt is incomplete or redacted; parsing it cannot grade the original answer."
-            if feedback.source_complete:
+            detail = "The source is an unfinished run or incomplete/redacted excerpt; parsing it cannot grade a final answer."
+            if feedback.source_complete and feedback.stop_reason == "finished":
                 try:
                     json.loads(
                         feedback.answer,

@@ -104,6 +104,24 @@ def test_no_selection_does_not_inject_published_or_raw_feedback(repository):
     provider.restore_run(context)
 
 
+@pytest.mark.parametrize("kind", ["feedback", "lesson"])
+def test_deleted_experience_invalidates_existing_snapshot_on_refresh_and_resume(repository, kind):
+    feedback, lesson = _case(repository)
+    provider = _provider(repository, [lesson])
+    context, _ = _prepare(provider)
+    if kind == "feedback":
+        repository.delete_feedback(
+            feedback.feedback_id, **SCOPE, expected_revision=feedback.revision,
+        )
+    else:
+        repository.delete_lesson(
+            lesson.lesson_id, **SCOPE, expected_version=lesson.version,
+        )
+    for validate in (provider.refresh_context, provider.restore_run):
+        with pytest.raises(ContextIntegrityError, match="unavailable"):
+            validate(context)
+
+
 def test_selected_published_lesson_is_scoped_and_preserves_conditions(repository):
     feedback, lesson = _case(repository)
     provider = _provider(repository, [lesson])

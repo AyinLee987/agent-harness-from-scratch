@@ -49,7 +49,7 @@ def test_create_sends_api_network_names_and_template_resource_contract():
     assert payload["network"] == {"allowPublicTraffic": False, "denyOut": ["0.0.0.0/0", "::/0"]}
     assert payload["allow_internet_access"] is False
     assert payload["lifecycle"] == {"onTimeout": "kill", "autoResume": False}
-    assert payload["metadata"] == {"harness_slot": "slot", "harness_owner": "owner"}
+    assert payload["metadata"] == {"harness_slot": "slot", "harness_owner": "owner", "harness_session": "default"}
     assert "cpuCount" not in payload and "memoryMB" not in payload
     assert 0 < request.extensions["timeout"]["read"] <= 5
 
@@ -274,14 +274,14 @@ def test_local_creation_mounts_only_the_authenticated_owners_persistent_director
     mounts = [json.loads(json.loads(request.content)["metadata"]["host-mount"])
               for request in requests]
     assert mounts == [
-        [{"hostPath": "/data/shared/harness/user-alice", "mountPath": "/workspace", "readOnly": False}],
-        [{"hostPath": "/data/shared/harness/user-bob", "mountPath": "/workspace", "readOnly": False}],
+        [{"hostPath": "/data/shared/harness/alice/default", "mountPath": "/session", "readOnly": False}],
+        [{"hostPath": "/data/shared/harness/bob/default", "mountPath": "/session", "readOnly": False}],
     ]
     assert alice["_harness_workspace"]["key"] != bob["_harness_workspace"]["key"]
     for user_id, actual in (("alice", alice), ("bob", bob)):
         workspace = actual["_harness_workspace"]
-        assert (tmp_path / ("user-" + user_id) / ".harness-workspace").read_text().strip() == workspace["marker"]
-        assert workspace["host_path"] == "/data/shared/harness/user-" + user_id
+        assert (tmp_path / user_id / "default" / ".harness-workspace").read_text().strip() == workspace["marker"]
+        assert workspace["host_path"] == "/data/shared/harness/" + user_id + "/default"
 
 
 def test_deleting_local_sandbox_preserves_its_persistent_files(tmp_path):
@@ -291,7 +291,7 @@ def test_deleting_local_sandbox_preserves_its_persistent_files(tmp_path):
     backend = provider(handler, file_platform="local", file_root=str(tmp_path),
                        host_file_root="/data/shared/harness")
     actual = backend.create(record())
-    saved = tmp_path / "user-owner" / "saved.txt"
+    saved = tmp_path / "owner" / "default" / "workspace" / "saved.txt"
     saved.write_text("persistent contents", encoding="utf-8")
     backend.kill(actual)
     assert saved.read_text(encoding="utf-8") == "persistent contents"
@@ -299,7 +299,7 @@ def test_deleting_local_sandbox_preserves_its_persistent_files(tmp_path):
     assert replacement["_harness_workspace"] == actual["_harness_workspace"]
 
 
-@pytest.mark.parametrize("change", ["platform", "file_root", "host_file_root", "owner"])
+@pytest.mark.parametrize("change", ["platform", "file_root", "host_file_root", "owner", "session"])
 def test_existing_workspace_rejects_storage_or_owner_change(tmp_path, change):
     from dataclasses import replace
     from agent.errors import RecoverableToolError
@@ -316,6 +316,8 @@ def test_existing_workspace_rejects_storage_or_owner_change(tmp_path, change):
         settings["file_root"] = str(tmp_path / "replacement")
     elif change == "host_file_root":
         settings["host_file_root"] = "/data/shared/other"
+    elif change == "session":
+        saved = replace(saved, session_id="different-session")
     else:
         saved = replace(saved, user_id="different-owner")
     with pytest.raises(RecoverableToolError, match="configuration changed"):
@@ -361,3 +363,44 @@ def test_local_execution_without_mount_identity_never_dispatches_guest_user_code
                        host_file_root="/data/shared/harness")
     with pytest.raises(ValueError, match="workspace identity is missing"):
         backend.execute(remote(), "python", {"code": "pass"}, 2)
+
+def test_binary_upload_uses_file_api_without_embedding_bytes_in_guest_code():
+    requests = []
+    binary = bytes(range(256)) * 512
+    filename = "b" * 12 + ".png"
+
+    def data_handler(request):
+        requests.append(request)
+        if request.url.path == "/files":
+            assert request.content == binary
+            assert request.headers["content-type"] == "application/octet-stream"
+            assert request.url.params["path"].startswith("/tmp/harness-upload-")
+            assert request.headers["e2b-traffic-access-token"] == "private-token"
+            assert all(0 < value <= 2 for value in request.extensions["timeout"].values())
+            return httpx.Response(200, json={})
+        assert request.url.path == "/execute"
+        assert len(request.content) < 10000
+        return httpx.Response(200, json={"type": "stdout", "text": "saved"})
+
+    backend = provider(execution_handler(data_handler))
+    result = backend.execute(remote(), "upload_file", {"path": filename, "data": binary}, 2)
+    assert result["error"] is None
+    assert [request.url.path for request in requests] == ["/execute", "/files", "/execute"]
+    published = json.loads(requests[-1].content)["code"]
+    encoded = re.search(r"b64decode\('([^']+)'\)", published).group(1)
+    payload = json.loads(base64.b64decode(encoded))
+    assert payload["path"] == "upload/" + filename
+    assert payload["size"] == len(binary)
+    assert "data" not in payload
+
+
+def test_failed_guest_mount_check_prevents_binary_upload():
+    paths = []
+
+    def data_handler(request):
+        paths.append(request.url.path)
+        return httpx.Response(200, json={"type": "error", "name": "ValueError", "value": "unavailable"})
+
+    with pytest.raises(ValueError, match="attachment directory"):
+        provider(execution_handler(data_handler)).execute(remote(), "upload_file", {"path": "a" * 12 + ".pdf", "data": b"pdf"}, 2)
+    assert paths == ["/execute"]

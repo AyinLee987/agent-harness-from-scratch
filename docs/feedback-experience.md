@@ -26,7 +26,8 @@ credential.
 
 ## Playground workflow
 
-1. Finish a conversation turn. Helpful, Not helpful, Feedback details, and
+1. Complete a conversation turn or reach a recorded run/output limit. Helpful,
+   Not helpful, Feedback details, and
    Withdraw operate on the server-issued assistant message ID, not the latest
    message or its screen position. Optional reason and correction fields are
    limited to 2,000 characters each.
@@ -59,11 +60,19 @@ conversation and refresh to review a draft from elsewhere. Server-side checks
 also enforce scope and version validity; UI checks are not an authorization
 boundary.
 
-Only completed assistant messages with a persisted in_reply_to link to their
-original user message can receive feedback. Partial answers and legacy records
-without this linkage cannot be evaluated through this feature. History may still
-display such answers; a message ID alone does not make an old record eligible.
-The API does not guess which preceding question an old answer belongs to.
+Completed answers and explicitly recorded terminal limit outcomes can receive
+feedback, both with a persisted in_reply_to link to the original user message.
+For budget, step, and model-output limits, the server saves a short execution
+status notice with completed=false, feedback_eligible=true, message_kind=run_outcome,
+and the exact stop_reason. The UI renders it as an unfinished result with feedback
+controls, including after reloading history. Ordinary, SSE, and resumed requests
+return its assistant_message_id and feedback_message only after saving it.
+
+This does not relabel the run as successful or retain private thoughts, tool
+observations, or an unconfirmed partial answer as an answer. Cancelled, suspended,
+unlinked, or arbitrary partial records remain ineligible. Legacy failed runs
+without a saved outcome are not backfilled by guessing a question or stop reason;
+restart the updated service and run a new test.
 
 ## What is stored
 
@@ -72,7 +81,7 @@ The separate experience database has two business tables:
 | Record | Important fields | Meaning |
 | --- | --- | --- |
 | Feedback | feedback_id, revision, conversation_id, user_message_id, assistant_message_id, vote, reason, correction | One current evaluation of a persisted answer within its user and namespace scope |
-| Source evidence on feedback | task, answer, source_digest, source_complete | Minimized, redacted excerpts plus an integrity binding to the original question and answer |
+| Source evidence on feedback | task, answer, stop_reason, source_digest, source_complete | Minimized excerpts or a limit-status notice, bound to the original question and execution outcome |
 | Lesson | lesson_id, version, status, content, conditions, scenario, feedback_id, feedback_revision, source_digest | A scoped, versioned claim derived from one feedback revision |
 | Review on lesson | verification, review_note, reviewed_by | The evidence checks and explicit publication decision |
 
@@ -88,12 +97,46 @@ be published through this implementation. Human PASS does not bypass that gate.
 The original session store remains separate and is not rewritten by this
 redaction step.
 
+Feedback on an unfinished limit outcome also has source_complete=false.
+Its answer field contains the server's status notice, not the missing final
+answer; stop_reason is taken from stored server metadata, never a voting client.
+Reflection receives this distinction explicitly. A limit confirms why execution
+stopped, not the root cause of excessive work or the effectiveness of a proposed
+repair. Such cases may be voted on and reflected into drafts, but cannot be
+published as validated experience using only that incomplete evidence.
+Older feedback JSON without stop_reason remains readable as a finished answer.
+
 Changing a vote, reason, or correction increments the feedback
 revision and atomically retires lessons derived from the prior revision. An
 identical resubmission is idempotent; the original source snapshot is immutable.
 Withdrawal records vote=withdrawn and
 invalidates dependent lessons; it is **not erasure** of the feedback, source
 excerpt, original conversation, or prior lesson data.
+
+### Deleting feedback or lessons
+
+The **Feedback & experience** panel also provides two permanent actions, each
+with a confirmation dialog:
+
+- **Delete feedback** removes that feedback record and all lessons derived from
+  it, including previous revisions and published or retired lessons, in one
+  transaction. The original conversation is kept.
+- **Delete lesson** removes only that lesson, regardless of its state. Its source
+  feedback is kept, so **Reflect into draft** can generate a new, unverified
+  draft for the same feedback revision. Deletion does not transfer any previous
+  verification or publication approval to the replacement.
+
+Both actions require the displayed current revision/version and the current
+account's scope. A stale page cannot delete a newer record. After confirmed
+success, the panel removes affected next-task selections and refreshes its
+lists; cancelling the dialog sends no deletion request.
+
+These are application-record deletions, not secure erasure of SQLite pages,
+backups, original messages, or previously stored run/checkpoint snapshots.
+Already transmitted model context cannot be recalled. Deleted included lessons
+are rejected by the existing context-integrity checks on subsequent validation
+or resume. Use **Withdraw** or **Retire lesson** instead when records should be
+retained but no longer used.
 
 ## Manual reflection and verification
 
@@ -115,7 +158,8 @@ The repository rechecks the feedback revision when saving a draft, including a
 withdrawal that occurred while the model was running. Repeating reflection for
 a revision with an existing lesson returns that lesson rather than generating
 another one. Retiring that lesson does not reset the revision or automatically
-create a replacement.
+create a replacement. Explicitly deleting the lesson removes that existing
+record and allows a later reflection to create a fresh draft.
 
 Concurrent reflections of the same revision are rejected within one process
 before constructing a model client. SQLite still makes draft creation idempotent
@@ -181,6 +225,8 @@ table are server-issued, and all operations are scoped to the current identity.
 | PUT /api/conversations/{conversation_id}/messages/{message_id}/feedback | vote, optional reason/correction, expected_revision | feedback |
 | GET /api/experience/feedback | optional conversation_id | feedback list |
 | GET /api/experience/lessons | none | lessons list |
+| DELETE /api/experience/feedback/{feedback_id} | expected_revision | deleted, feedback_id, deleted_lesson_ids |
+| DELETE /api/experience/lessons/{lesson_id} | expected_version | deleted, lesson_id |
 | POST /api/experience/feedback/{feedback_id}/reflect | none | lesson |
 | PATCH /api/experience/lessons/{lesson_id} | expected_version, content, conditions, scenario | lesson |
 | POST /api/experience/lessons/{lesson_id}/verify | expected_version, mode, verdict, note, confirm_source, confirm_scope | lesson |
@@ -193,6 +239,10 @@ operations. A stale source/version produces a 409; reload and review instead
 of blindly replaying the mutation. Invalid input is 422, unavailable records
 are 404, and a disabled feature is 503. A reflection deadline can return 504;
 this does not approve a draft.
+
+Deletion bodies require a positive integer revision/version. Missing, already
+deleted, or out-of-scope records return 404; a stale deletion returns 409 and
+removes nothing. Deleting feedback and its dependent lessons is atomic.
 
 For POST /api/run, optional explicit selection looks like:
 
@@ -224,8 +274,9 @@ when no experience is selected. Merely knowing an ID grants no access to it.
   or private chain-of-thought. The original conversation still follows its own
   storage and provider policies.
 - Both list endpoints return at most 100 records. This MVP has no pagination,
-  automatic archival/garbage collection, or feedback-erasure endpoint. A bounded
-  prompt is not a bounded database; plan retention and backups separately.
+  or automatic archival/garbage collection. Manual deletion does not replace a
+  retention policy. A bounded prompt is not a bounded database; plan retention
+  and backups separately.
 - Manual reflection is request-driven, not a durable scheduled job. There is no
   automatic restart/retry queue after a process failure. Refresh authoritative
   state before retrying an uncertain operation.
@@ -247,7 +298,7 @@ Run the dedicated experience tests for storage, service, API, context, and
 execution-boundary behavior, and the offline playground tests:
 
 ~~~shell
-python -m pytest tests/test_experience_repository.py tests/test_experience_service.py tests/test_experience_context.py tests/test_experience_execution.py tests/test_server_experience.py
+python -m pytest tests/test_experience_repository.py tests/test_experience_service.py tests/test_experience_context.py tests/test_experience_execution.py tests/test_experience_failure_feedback.py tests/test_server_experience.py
 node --test web/tests/playground.test.cjs
 ~~~
 

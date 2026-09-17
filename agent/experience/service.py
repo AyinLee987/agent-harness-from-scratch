@@ -8,7 +8,7 @@ import logging
 import re
 import threading
 import time
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..execution_control import (
     ExecutionControl, check_execution_control, get_execution_control, use_execution_control,
@@ -21,6 +21,7 @@ from .models import (
     LessonRecord,
 )
 from .repository import ExperienceRepository
+from .outcomes import is_limit_stop
 from .verification import DefaultLessonVerifier, LessonVerifier, _unique_object
 
 
@@ -37,7 +38,10 @@ _PROPOSER_PROMPT = (
     "content (max 1500 characters), conditions (max 1000 characters), and scenario "
     "(a short lowercase ASCII label, max 80 characters). The result is an unverified "
     "draft for human review, not approved memory. If the cause is unknown, describe "
-    "only the supported observation and what would need checking."
+    "only the supported observation and what would need checking. A non-finished "
+    "stop_reason means the answer field is an execution-status notice, not a "
+    "completed model answer. It establishes a limit was hit, not why the task "
+    "required that budget or whether any proposed repair works."
 )
 _REDACTIONS = (
     re.compile(r"-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?-----END [^-]*PRIVATE KEY-----", re.I),
@@ -86,7 +90,13 @@ class ExperienceService:
         user_message_id: str, assistant_message_id: str, task: str, answer: str,
         vote: str, reason: str = "", correction: str = "",
         expected_revision: Optional[int] = None,
+        stop_reason: str = "finished",
     ) -> FeedbackRecord:
+        if (
+            not isinstance(stop_reason, str) or len(stop_reason) > 2000
+            or (stop_reason != "finished" and not is_limit_stop(stop_reason))
+        ):
+            raise ExperienceValidationError("Feedback must identify a finished answer or a recorded limit outcome.")
         try:
             choice = FeedbackVote(vote)
         except ValueError as exc:
@@ -104,7 +114,7 @@ class ExperienceService:
         correction_excerpt, _ = redact_excerpt(correction, 2000)
         digest = hashlib.sha256(json.dumps(
             {"task": task, "answer": answer, "user_message_id": user_message_id,
-             "assistant_message_id": assistant_message_id},
+             "assistant_message_id": assistant_message_id, "stop_reason": stop_reason},
             ensure_ascii=False, sort_keys=True,
         ).encode("utf-8")).hexdigest()
         return self.repository.record_feedback(FeedbackRecord(
@@ -112,7 +122,8 @@ class ExperienceService:
             user_message_id=user_message_id, assistant_message_id=assistant_message_id,
             vote=choice, reason=reason_excerpt, correction=correction_excerpt,
             task=task_excerpt, answer=answer_excerpt, source_digest=digest,
-            source_complete=task_complete and answer_complete,
+            source_complete=task_complete and answer_complete and stop_reason == "finished",
+            stop_reason=stop_reason,
         ), expected_revision=expected_revision)
 
     def reflect(
@@ -164,6 +175,7 @@ class ExperienceService:
                 }
                 data = {
                     "task": feedback.task, "answer": feedback.answer,
+                    "stop_reason": feedback.stop_reason,
                     "vote": feedback.vote.value, "reason": feedback.reason,
                     "correction": feedback.correction,
                     "source_complete": feedback.source_complete,
@@ -290,4 +302,20 @@ class ExperienceService:
     ) -> LessonRecord:
         return self.repository.retire_lesson(
             lesson_id, namespace=namespace, subject_id=subject_id, expected_version=expected_version,
+        )
+
+    def delete_feedback(
+        self, feedback_id: str, *, namespace: str, subject_id: str, expected_revision: int,
+    ) -> List[str]:
+        return self.repository.delete_feedback(
+            feedback_id, namespace=namespace, subject_id=subject_id,
+            expected_revision=expected_revision,
+        )
+
+    def delete_lesson(
+        self, lesson_id: str, *, namespace: str, subject_id: str, expected_version: int,
+    ) -> None:
+        self.repository.delete_lesson(
+            lesson_id, namespace=namespace, subject_id=subject_id,
+            expected_version=expected_version,
         )

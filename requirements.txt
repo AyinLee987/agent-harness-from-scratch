@@ -19,6 +19,9 @@ mcp>=2.0,<3
 # do, via fastapi.testclient. Local runs passed only because fastapi
 # happened to be installed already.
 fastapi>=0.110
+# Bounded multipart message attachments (max_part_size argument requires Starlette 0.44+).
+starlette>=0.44
+python-multipart>=0.0.32,<1
 uvicorn>=0.27
 # fastapi.testclient requires httpx at runtime; it is not a fastapi dep.
 httpx>=0.27

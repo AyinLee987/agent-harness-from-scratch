@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from threading import Barrier
@@ -352,6 +353,205 @@ def test_two_sqlite_instances_share_feedback_and_lesson_idempotency(tmp_path):
         assert lessons[0].lesson_id == lessons[1].lesson_id
         assert len(first.list_feedback(**SCOPE)) == 1
         assert len(first.list_lessons(**SCOPE)) == 1
+    finally:
+        first.close()
+        second.close()
+
+
+@pytest.mark.parametrize("status", [LessonStatus.DRAFT, LessonStatus.PUBLISHED, LessonStatus.RETIRED])
+def test_delete_feedback_cascades_all_revisions_and_preserves_unrelated_records(repository, status):
+    feedback, first = _verified(repository)
+    _publish(repository, first)
+    second_feedback = repository.record_feedback(replace(feedback, reason="Second review"), expected_revision=1)
+    second = repository.create_lesson(_lesson(second_feedback))
+    repository.update_lesson(
+        second.lesson_id, **SCOPE, expected_version=1, content="A revised draft.",
+        conditions=second.conditions, scenario=second.scenario,
+    )
+    current = repository.record_feedback(replace(second_feedback, reason="Third review"), expected_revision=2)
+    third = repository.create_lesson(_lesson(current))
+    if status is LessonStatus.PUBLISHED:
+        repository.set_verification(third.lesson_id, **SCOPE, expected_version=1, report=_report(third))
+        third = _publish(repository, third)
+    elif status is LessonStatus.RETIRED:
+        third = repository.retire_lesson(third.lesson_id, **SCOPE, expected_version=1)
+    unrelated = repository.record_feedback(_feedback(assistant_message_id="another-answer"))
+    unrelated_lesson = repository.create_lesson(_lesson(unrelated))
+    foreign = repository.record_feedback(_feedback(subject_id="bob"))
+    foreign_lesson = repository.create_lesson(_lesson(foreign, subject_id="bob"))
+
+    deleted = repository.delete_feedback(feedback.feedback_id, **SCOPE, expected_revision=3)
+
+    assert deleted == sorted([first.lesson_id, second.lesson_id, third.lesson_id])
+    with pytest.raises(ExperienceNotFoundError):
+        repository.get_feedback(feedback.feedback_id, **SCOPE)
+    for lesson in (first, second, third):
+        with pytest.raises(ExperienceNotFoundError):
+            repository.get_lesson(lesson.lesson_id, **SCOPE)
+        assert repository.get_lesson_for_feedback(feedback.feedback_id, lesson.feedback_revision, **SCOPE) is None
+    assert repository.get_feedback(unrelated.feedback_id, **SCOPE) == unrelated
+    assert repository.get_lesson(unrelated_lesson.lesson_id, **SCOPE) == unrelated_lesson
+    assert repository.get_feedback(foreign.feedback_id, namespace="project", subject_id="bob") == foreign
+    assert repository.get_lesson(foreign_lesson.lesson_id, namespace="project", subject_id="bob") == foreign_lesson
+
+
+def test_delete_withdrawn_feedback_without_lessons_returns_an_empty_list(repository):
+    feedback = repository.record_feedback(_feedback(vote=FeedbackVote.WITHDRAWN))
+    assert repository.delete_feedback(feedback.feedback_id, **SCOPE, expected_revision=1) == []
+    assert repository.list_feedback(**SCOPE) == []
+
+
+@pytest.mark.parametrize("status", [LessonStatus.DRAFT, LessonStatus.PUBLISHED, LessonStatus.RETIRED])
+def test_delete_lesson_preserves_feedback_and_allows_a_new_unverified_draft(repository, status):
+    feedback, lesson = _verified(repository)
+    if status is LessonStatus.PUBLISHED:
+        lesson = _publish(repository, lesson)
+    elif status is LessonStatus.RETIRED:
+        lesson = repository.retire_lesson(lesson.lesson_id, **SCOPE, expected_version=lesson.version)
+
+    assert repository.delete_lesson(lesson.lesson_id, **SCOPE, expected_version=lesson.version) is None
+
+    assert repository.get_feedback(feedback.feedback_id, **SCOPE) == feedback
+    assert repository.get_lesson_for_feedback(feedback.feedback_id, feedback.revision, **SCOPE) is None
+    recreated = repository.create_lesson(_lesson(feedback))
+    assert recreated.lesson_id != lesson.lesson_id
+    assert recreated.version == 1
+    assert recreated.status is LessonStatus.DRAFT
+    assert recreated.verification["verdict"] == "UNVERIFIED"
+    with pytest.raises(ExperienceNotFoundError):
+        repository.get_lesson(lesson.lesson_id, **SCOPE)
+
+
+@pytest.mark.parametrize("foreign", [
+    {"namespace": "other", "subject_id": "alice"},
+    {"namespace": "project", "subject_id": "bob"},
+])
+def test_deletion_hides_foreign_and_missing_ids_without_changing_records(repository, foreign):
+    feedback, lesson = _verified(repository)
+    for scope in (foreign, SCOPE):
+        feedback_id = feedback.feedback_id if scope is foreign else "unknown"
+        lesson_id = lesson.lesson_id if scope is foreign else "unknown"
+        with pytest.raises(ExperienceNotFoundError):
+            repository.delete_feedback(feedback_id, **scope, expected_revision=1)
+        with pytest.raises(ExperienceNotFoundError):
+            repository.delete_lesson(lesson_id, **scope, expected_version=1)
+    assert repository.get_feedback(feedback.feedback_id, **SCOPE) == feedback
+    assert repository.get_lesson(lesson.lesson_id, **SCOPE) == lesson
+
+
+@pytest.mark.parametrize("version", [0, -1, True, "1", 1.0, None])
+def test_deletion_requires_strict_positive_integer_revisions(repository, version):
+    feedback, lesson = _verified(repository)
+    with pytest.raises(ExperienceValidationError):
+        repository.delete_feedback(feedback.feedback_id, **SCOPE, expected_revision=version)
+    with pytest.raises(ExperienceValidationError):
+        repository.delete_lesson(lesson.lesson_id, **SCOPE, expected_version=version)
+    assert repository.get_feedback(feedback.feedback_id, **SCOPE) == feedback
+    assert repository.get_lesson(lesson.lesson_id, **SCOPE) == lesson
+
+
+def test_stale_deletion_does_not_remove_newer_feedback_or_lesson(repository):
+    feedback, lesson = _verified(repository)
+    current = repository.record_feedback(replace(feedback, reason="New evidence"), expected_revision=1)
+    current_lesson = repository.get_lesson(lesson.lesson_id, **SCOPE)
+    with pytest.raises(ExperienceConflictError):
+        repository.delete_feedback(feedback.feedback_id, **SCOPE, expected_revision=1)
+    with pytest.raises(ExperienceConflictError):
+        repository.delete_lesson(lesson.lesson_id, **SCOPE, expected_version=1)
+    assert repository.get_feedback(feedback.feedback_id, **SCOPE) == current
+    assert repository.get_lesson(lesson.lesson_id, **SCOPE) == current_lesson
+
+
+@pytest.mark.parametrize("delete_source", [False, True])
+def test_deleted_lesson_cannot_be_resurrected_by_old_edits_or_reviews(repository, delete_source):
+    feedback, lesson = _verified(repository)
+    if delete_source:
+        repository.delete_feedback(feedback.feedback_id, **SCOPE, expected_revision=1)
+    else:
+        repository.delete_lesson(lesson.lesson_id, **SCOPE, expected_version=1)
+    with pytest.raises(ExperienceNotFoundError):
+        repository.update_lesson(
+            lesson.lesson_id, **SCOPE, expected_version=1, content=lesson.content,
+            conditions=lesson.conditions, scenario=lesson.scenario,
+        )
+    with pytest.raises(ExperienceNotFoundError):
+        repository.set_verification(lesson.lesson_id, **SCOPE, expected_version=1, report=_report(lesson))
+    with pytest.raises(ExperienceNotFoundError):
+        _publish(repository, lesson)
+    with pytest.raises(ExperienceNotFoundError):
+        repository.retire_lesson(lesson.lesson_id, **SCOPE, expected_version=1)
+    assert repository.list_lessons(**SCOPE) == []
+
+
+def test_deleted_feedback_rejects_a_late_draft_and_stale_feedback_update(repository):
+    feedback = repository.record_feedback(_feedback())
+    repository.delete_feedback(feedback.feedback_id, **SCOPE, expected_revision=1)
+    with pytest.raises(ExperienceNotFoundError):
+        repository.create_lesson(_lesson(feedback))
+    with pytest.raises(ExperienceConflictError):
+        repository.record_feedback(replace(feedback, reason="Late update"), expected_revision=1)
+    assert repository.list_feedback(**SCOPE) == []
+    assert repository.list_lessons(**SCOPE) == []
+
+
+def test_sqlite_deleted_feedback_and_lessons_stay_deleted_after_restart(tmp_path):
+    path = str(tmp_path / "delete-restart.db")
+    repository = SQLiteExperienceRepository(path)
+    try:
+        feedback, lesson = _verified(repository)
+        repository.delete_feedback(feedback.feedback_id, **SCOPE, expected_revision=1)
+    finally:
+        repository.close()
+    restored = SQLiteExperienceRepository(path)
+    try:
+        assert restored.list_feedback(**SCOPE) == []
+        assert restored.list_lessons(**SCOPE) == []
+        with pytest.raises(ExperienceNotFoundError):
+            restored.get_lesson(lesson.lesson_id, **SCOPE)
+    finally:
+        restored.close()
+
+
+def test_sqlite_cascade_rolls_back_if_parent_deletion_fails(tmp_path):
+    repository = SQLiteExperienceRepository(str(tmp_path / "delete-rollback.db"))
+    try:
+        feedback, lesson = _verified(repository)
+        repository._connection.execute(
+            "CREATE TRIGGER block_feedback_delete BEFORE DELETE ON experience_feedback "
+            "BEGIN SELECT RAISE(ABORT, 'Deletion blocked by test'); END"
+        )
+        with pytest.raises(sqlite3.IntegrityError, match="Deletion blocked"):
+            repository.delete_feedback(feedback.feedback_id, **SCOPE, expected_revision=1)
+        assert repository.get_feedback(feedback.feedback_id, **SCOPE) == feedback
+        assert repository.get_lesson(lesson.lesson_id, **SCOPE) == lesson
+    finally:
+        repository.close()
+
+
+def test_two_sqlite_instances_cannot_publish_a_deleted_source(tmp_path):
+    path = str(tmp_path / "delete-publish-race.db")
+    first, second = SQLiteExperienceRepository(path), SQLiteExperienceRepository(path)
+    try:
+        feedback, lesson = _verified(first)
+        barrier = Barrier(2)
+
+        def publish():
+            barrier.wait()
+            try:
+                return _publish(first, lesson)
+            except ExperienceNotFoundError:
+                return None
+
+        def delete():
+            barrier.wait()
+            return second.delete_feedback(feedback.feedback_id, **SCOPE, expected_revision=1)
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [executor.submit(publish), executor.submit(delete)]
+            results = [future.result(timeout=15) for future in futures]
+        assert results[1] == [lesson.lesson_id]
+        assert first.list_feedback(**SCOPE) == []
+        assert second.list_lessons(**SCOPE) == []
     finally:
         first.close()
         second.close()

@@ -22,6 +22,7 @@ from .models import (
     unverified_report,
     utc_timestamp,
 )
+from .outcomes import is_limit_stop
 
 
 class ExperienceRepository(Protocol):
@@ -30,6 +31,10 @@ class ExperienceRepository(Protocol):
     def get_feedback(self, feedback_id: str, *, namespace: str, subject_id: str) -> FeedbackRecord: ...
 
     def list_feedback(self, *, namespace: str, subject_id: str, conversation_id: Optional[str] = None, limit: int = 100) -> List[FeedbackRecord]: ...
+
+    def delete_feedback(
+        self, feedback_id: str, *, namespace: str, subject_id: str, expected_revision: int,
+    ) -> List[str]: ...
 
     def create_lesson(self, record: LessonRecord) -> LessonRecord: ...
 
@@ -46,6 +51,10 @@ class ExperienceRepository(Protocol):
     def publish_lesson(self, lesson_id: str, *, namespace: str, subject_id: str, expected_version: int, review_note: str, reviewed_by: str) -> LessonRecord: ...
 
     def retire_lesson(self, lesson_id: str, *, namespace: str, subject_id: str, expected_version: int) -> LessonRecord: ...
+
+    def delete_lesson(
+        self, lesson_id: str, *, namespace: str, subject_id: str, expected_version: int,
+    ) -> None: ...
 
     def close(self) -> None: ...
 
@@ -81,6 +90,10 @@ def _validate_feedback(record: FeedbackRecord) -> None:
     _text(record.answer, "answer", 100000)
     if type(record.source_complete) is not bool:
         raise ExperienceValidationError("source_complete must be a boolean.")
+    _text(record.stop_reason, "stop_reason", 2000, required=True)
+    if record.stop_reason != "finished":
+        if not is_limit_stop(record.stop_reason) or record.source_complete:
+            raise ExperienceValidationError("Limit feedback must retain its incomplete execution status.")
     try:
         record.vote = FeedbackVote(record.vote)
     except (TypeError, ValueError) as exc:
@@ -212,7 +225,8 @@ def _publish(lesson: LessonRecord, feedback: FeedbackRecord, expected_version: i
     report = lesson.verification
     checks = report.get("checks", [])
     required = [item for item in checks if item.get("required") is True]
-    if (not feedback.source_complete or report.get("verdict") != VerificationVerdict.PASS.value
+    if (not feedback.source_complete or feedback.stop_reason != "finished"
+            or report.get("verdict") != VerificationVerdict.PASS.value
             or report.get("lesson_version") != lesson.version
             or report.get("feedback_revision") != feedback.revision
             or report.get("source_digest") != feedback.source_digest
@@ -285,6 +299,24 @@ class InMemoryExperienceRepository:
             self._lessons[draft.lesson_id] = draft
             return copy.deepcopy(draft)
 
+    def delete_feedback(
+        self, feedback_id: str, *, namespace: str, subject_id: str, expected_revision: int,
+    ) -> List[str]:
+        with self._lock:
+            feedback = self.get_feedback(feedback_id, namespace=namespace, subject_id=subject_id)
+            _positive_version(expected_revision, "expected_revision")
+            if feedback.revision != expected_revision:
+                raise ExperienceConflictError("Feedback changed; reload before deleting it.")
+            lesson_ids = sorted(
+                lesson.lesson_id for lesson in self._lessons.values()
+                if (lesson.namespace, lesson.subject_id, lesson.feedback_id)
+                == (namespace, subject_id, feedback_id)
+            )
+            for lesson_id in lesson_ids:
+                del self._lessons[lesson_id]
+            del self._feedback[feedback_id]
+            return lesson_ids
+
     def get_lesson(self, lesson_id: str, *, namespace: str, subject_id: str) -> LessonRecord:
         _scope(namespace, subject_id)
         with self._lock:
@@ -342,6 +374,16 @@ class InMemoryExperienceRepository:
     def _pair(self, lesson_id: str, namespace: str, subject_id: str) -> Tuple[LessonRecord, FeedbackRecord]:
         lesson = self.get_lesson(lesson_id, namespace=namespace, subject_id=subject_id)
         return lesson, self.get_feedback(lesson.feedback_id, namespace=namespace, subject_id=subject_id)
+
+    def delete_lesson(
+        self, lesson_id: str, *, namespace: str, subject_id: str, expected_version: int,
+    ) -> None:
+        with self._lock:
+            lesson = self.get_lesson(lesson_id, namespace=namespace, subject_id=subject_id)
+            _positive_version(expected_version, "expected_version")
+            if lesson.version != expected_version:
+                raise ExperienceConflictError("The lesson changed; reload before deleting it.")
+            del self._lessons[lesson_id]
 
     def close(self) -> None:
         pass
@@ -449,6 +491,30 @@ class SQLiteExperienceRepository:
                 raise ExperienceConflictError("Lesson ID already exists.") from exc
             return draft
 
+    def delete_feedback(
+        self, feedback_id: str, *, namespace: str, subject_id: str, expected_revision: int,
+    ) -> List[str]:
+        with self._transaction():
+            feedback = self.get_feedback(feedback_id, namespace=namespace, subject_id=subject_id)
+            _positive_version(expected_revision, "expected_revision")
+            if feedback.revision != expected_revision:
+                raise ExperienceConflictError("Feedback changed; reload before deleting it.")
+            scope = (namespace, subject_id, feedback_id)
+            rows = self._connection.execute(
+                "SELECT lesson_id FROM experience_lessons "
+                "WHERE namespace=? AND subject_id=? AND feedback_id=? ORDER BY lesson_id",
+                scope,
+            ).fetchall()
+            self._connection.execute(
+                "DELETE FROM experience_lessons WHERE namespace=? AND subject_id=? AND feedback_id=?",
+                scope,
+            )
+            self._connection.execute(
+                "DELETE FROM experience_feedback WHERE namespace=? AND subject_id=? AND feedback_id=?",
+                scope,
+            )
+            return [row[0] for row in rows]
+
     def get_lesson(self, lesson_id: str, *, namespace: str, subject_id: str) -> LessonRecord:
         _scope(namespace, subject_id)
         with self._lock:
@@ -510,6 +576,19 @@ class SQLiteExperienceRepository:
 
     def _save_lesson(self, lesson: LessonRecord) -> None:
         self._connection.execute("UPDATE experience_lessons SET version=?, status=?, updated_at=?, payload=? WHERE lesson_id=?", (lesson.version, lesson.status.value, lesson.updated_at, json.dumps(lesson.to_dict(), ensure_ascii=False), lesson.lesson_id))
+
+    def delete_lesson(
+        self, lesson_id: str, *, namespace: str, subject_id: str, expected_version: int,
+    ) -> None:
+        with self._transaction():
+            lesson = self.get_lesson(lesson_id, namespace=namespace, subject_id=subject_id)
+            _positive_version(expected_version, "expected_version")
+            if lesson.version != expected_version:
+                raise ExperienceConflictError("The lesson changed; reload before deleting it.")
+            self._connection.execute(
+                "DELETE FROM experience_lessons WHERE lesson_id=? AND namespace=? AND subject_id=?",
+                (lesson_id, namespace, subject_id),
+            )
 
     def close(self) -> None:
         with self._lock:

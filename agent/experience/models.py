@@ -62,6 +62,7 @@ class FeedbackRecord:
     answer: str = ""
     source_digest: str = ""
     source_complete: bool = False
+    stop_reason: str = "finished"
     feedback_id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
     revision: int = 1
     created_at: str = field(default_factory=utc_timestamp)

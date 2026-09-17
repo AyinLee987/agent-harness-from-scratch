@@ -33,6 +33,426 @@ function seedExperience(harness, lessons = [lessonRecord()], feedback = [feedbac
   harness.evaluate('experienceLessons = experienceLessonsForTest; renderExperience()');
 }
 
+test('feedback and lesson deletion require explicit permanent-delete confirmation and cancel sends nothing', async () => {
+  const calls = [];
+  const confirmations = [];
+  const harness = createHarness(async (url, options) => { calls.push({ url, options }); return jsonResponse({}); });
+  harness.context.window.confirm = message => { confirmations.push(message); return false; };
+  seedExperience(harness, [lessonRecord({ status: 'retired' })]);
+  const deleteFeedback = experienceButton(harness, 'Delete feedback');
+  const deleteLesson = experienceButton(harness, 'Delete lesson');
+  assert.ok(deleteFeedback);
+  assert.ok(deleteLesson);
+  deleteFeedback.dispatchEvent({ type: 'click' });
+  deleteLesson.dispatchEvent({ type: 'click' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 0);
+  assert.equal(harness.evaluate('experienceFeedback.size'), 1);
+  assert.equal(harness.evaluate('experienceLessons.length'), 1);
+  assert.match(confirmations[0], /permanently/i);
+  assert.match(confirmations[0], /all linked lessons/i);
+  assert.match(confirmations[0], /chat.*kept/i);
+  assert.match(confirmations[1], /permanently/i);
+  assert.match(confirmations[1], /feedback.*kept/i);
+  assert.match(confirmations[1], /reflect.*again/i);
+  assert.equal(harness.evaluate('experienceBusy'), false);
+});
+
+test('confirmed feedback deletion cascades lesson and selection state only after the server acknowledges', async () => {
+  const pending = deferred();
+  const calls = [];
+  const feedback = feedbackRecord({ revision: 4 });
+  const otherFeedback = feedbackRecord({ feedback_id: 'feedback-2', assistant_message_id: 'answer-2' });
+  const linked = lessonRecord({ status: 'published', feedback_revision: 4 });
+  const retired = lessonRecord({ lesson_id: 'retired-lesson', status: 'retired', feedback_revision: 4 });
+  const unrelated = lessonRecord({ lesson_id: 'unrelated-lesson', feedback_id: 'feedback-2', status: 'published' });
+  const harness = createHarness(async (url, options) => {
+    calls.push({ url, options });
+    if (options.method === 'DELETE') return pending.promise;
+    return jsonResponse(url.includes('/feedback?') ? { feedback: [otherFeedback] } : { lessons: [unrelated] });
+  });
+  harness.context.window.confirm = () => true;
+  harness.evaluate("authUser = {user_id:'alice'}");
+  seedExperience(harness, [linked, retired, unrelated], [feedback, otherFeedback]);
+  const answer = harness.context.addMessage('assistant', 'Keep the original chat answer', { id: 'answer-1', completed: true, in_reply_to: 'question-1' });
+  harness.context.selectExperienceLesson(linked, true);
+  harness.context.selectExperienceLesson(unrelated, true);
+  const deleting = harness.context.deleteExperience('feedback', feedback);
+  await harness.context.deleteExperience('feedback', feedback);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].options.method, 'DELETE');
+  assert.match(calls[0].url, /\/api\/experience\/feedback\/feedback-1$/);
+  assert.deepEqual(JSON.parse(calls[0].options.body), { expected_revision: 4 });
+  assert.equal(calls[0].options.headers['X-Account-ID'], 'alice');
+  assert.equal(harness.evaluate('experienceFeedback.size'), 2);
+  assert.equal(harness.evaluate('experienceLessons.length'), 3);
+  assert.equal(harness.evaluate('selectedLessons.size'), 2);
+  assert.ok(harness.document.getElementById('experience-body').querySelectorAll('button').every(button => button.disabled));
+  pending.resolve(jsonResponse({ deleted: true, feedback_id: 'feedback-1', deleted_lesson_ids: ['lesson-1', 'retired-lesson'] }));
+  await deleting;
+  assert.equal(calls.length, 3);
+  assert.equal(harness.evaluate("experienceFeedback.has('answer-1')"), false);
+  assert.equal(harness.evaluate("experienceFeedback.has('answer-2')"), true);
+  assert.equal(harness.evaluate('experienceLessons.length'), 1);
+  assert.equal(harness.evaluate('selectedLessons.size'), 1);
+  assert.equal(harness.evaluate("selectedLessons.has('unrelated-lesson')"), true);
+  assert.equal(answer.querySelectorAll('button').find(button => button.textContent === 'Withdraw').disabled, true);
+  assert.equal(answer.querySelectorAll('button').find(button => button.textContent === '👎 Not helpful').getAttribute('aria-pressed'), 'false');
+  assert.equal(harness.evaluate("visibleMessages.find(message => message.message_id === 'answer-1').content"), 'Keep the original chat answer');
+  assert.equal(answer.parentNode, harness.document.getElementById('trace'));
+  assert.match(harness.document.getElementById('experience-status').textContent, /deleted/i);
+  assert.equal(harness.evaluate('experienceBusy'), false);
+});
+
+test('draft published and retired lessons can be deleted without deleting their source feedback', async () => {
+  for (const status of ['draft', 'published', 'retired']) {
+    const lesson = lessonRecord({ status, version: 6 });
+    const calls = [];
+    const harness = createHarness(async (url, options) => {
+      calls.push({ url, options });
+      if (options.method === 'DELETE') return jsonResponse({ deleted: true, lesson_id: lesson.lesson_id });
+      return jsonResponse(url.includes('/feedback?') ? { feedback: [feedbackRecord()] } : { lessons: [] });
+    });
+    harness.context.window.confirm = () => true;
+    seedExperience(harness, [lesson]);
+    if (status === 'published') harness.context.selectExperienceLesson(lesson, true);
+    const button = experienceButton(harness, 'Delete lesson');
+    assert.ok(button, status);
+    assert.equal(button.disabled, false);
+    button.dispatchEvent({ type: 'click' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(calls[0].url, /\/api\/experience\/lessons\/lesson-1$/);
+    assert.deepEqual(JSON.parse(calls[0].options.body), { expected_version: 6 });
+    assert.equal(harness.evaluate('experienceLessons.length'), 0);
+    assert.equal(harness.evaluate('experienceFeedback.size'), 1);
+    assert.equal(harness.evaluate('selectedLessons.size'), 0);
+    assert.equal(experienceButton(harness, 'Reflect into draft').disabled, false);
+    assert.match(harness.document.getElementById('experience-status').textContent, /feedback.*kept/i);
+  }
+});
+
+test('failed or unconfirmed deletes retain records and selected lessons without reporting success', async () => {
+  const failures = [
+    { ok: false, status: 409, json: async () => ({ detail: 'Feedback changed; review the new revision.' }) },
+    jsonResponse({ deleted: false, feedback_id: 'feedback-1', deleted_lesson_ids: [] }),
+    jsonResponse({ deleted: true, feedback_id: 'wrong-feedback', deleted_lesson_ids: ['lesson-1'] }),
+    jsonResponse({ deleted: true, feedback_id: 'feedback-1', deleted_lesson_ids: [null] }),
+  ];
+  for (const response of failures) {
+    const calls = [];
+    const harness = createHarness(async (url, options) => { calls.push({ url, options }); return response; });
+    harness.context.window.confirm = () => true;
+    seedExperience(harness, [lessonRecord({ status: 'published' })]);
+    harness.context.selectExperienceLesson(lessonRecord({ status: 'published' }), true);
+    await harness.context.deleteExperience('feedback', feedbackRecord());
+    assert.equal(calls.length, 1);
+    assert.equal(harness.evaluate('experienceFeedback.size'), 1);
+    assert.equal(harness.evaluate('experienceLessons.length'), 1);
+    assert.equal(harness.evaluate('selectedLessons.size'), 1);
+    assert.match(harness.document.getElementById('experience-status').textContent, /changed|confirm/i);
+    assert.equal(harness.evaluate('experienceBusy'), false);
+  }
+});
+
+test('a mismatched lesson-delete acknowledgement cannot remove another lesson', async () => {
+  const harness = createHarness(async () => jsonResponse({ deleted: true, lesson_id: 'different-lesson' }));
+  harness.context.window.confirm = () => true;
+  seedExperience(harness);
+  await harness.context.deleteExperience('lesson', lessonRecord());
+  assert.equal(harness.evaluate('experienceLessons.length'), 1);
+  assert.equal(harness.evaluate('experienceLessons[0].lesson_id'), 'lesson-1');
+  assert.match(harness.document.getElementById('experience-status').textContent, /confirm/i);
+});
+
+test('late confirmed deletions cannot remove records from a new account or conversation', async () => {
+  for (const changeAccount of [true, false]) {
+    const pending = deferred();
+    let signal;
+    const harness = createHarness(async (_url, options) => {
+      if (options.method === 'DELETE') { signal = options.signal; return pending.promise; }
+      return jsonResponse({ messages: [] });
+    });
+    harness.context.window.confirm = () => true;
+    seedExperience(harness);
+    const deleting = harness.context.deleteExperience('feedback', feedbackRecord());
+    if (changeAccount) {
+      harness.context.showLogin();
+      harness.evaluate("currentConversationId = 'new-account-conversation'");
+    } else await harness.context.selectConversation('other-conversation');
+    seedExperience(harness, [lessonRecord({ content: 'Keep the new view lesson' })]);
+    pending.resolve(jsonResponse({ deleted: true, feedback_id: 'feedback-1', deleted_lesson_ids: ['lesson-1'] }));
+    await deleting;
+    assert.equal(signal.aborted, true);
+    assert.equal(harness.evaluate('experienceFeedback.size'), 1);
+    assert.equal(harness.evaluate('experienceLessons[0].content'), 'Keep the new view lesson');
+    assert.equal(harness.evaluate('experienceBusy'), false);
+  }
+});
+
+test('old delete controls and account changes during confirmation cannot send a deletion', async () => {
+  const calls = [];
+  const harness = createHarness(async (url, options) => { calls.push({ url, options }); return jsonResponse({}); });
+  let confirmations = 0;
+  harness.context.window.confirm = () => { confirmations++; return true; };
+  seedExperience(harness);
+  const oldButton = experienceButton(harness, 'Delete feedback');
+  harness.context.showLogin();
+  oldButton.dispatchEvent({ type: 'click' });
+  assert.equal(confirmations, 0);
+  seedExperience(harness);
+  harness.context.window.confirm = () => { harness.context.showLogin(); return true; };
+  await harness.context.deleteExperience('feedback', feedbackRecord());
+  assert.equal(calls.length, 0);
+});
+
+test('a confirmed deletion remains removed when the follow-up refresh fails', async () => {
+  const harness = createHarness(async (_url, options) => options.method === 'DELETE'
+    ? jsonResponse({ deleted: true, lesson_id: 'lesson-1' })
+    : { ok: false, status: 503, json: async () => ({ detail: 'Refresh unavailable' }) });
+  harness.context.window.confirm = () => true;
+  seedExperience(harness, [lessonRecord({ status: 'published' })]);
+  harness.context.selectExperienceLesson(lessonRecord({ status: 'published' }), true);
+  await harness.context.deleteExperience('lesson', lessonRecord({ status: 'published' }));
+  assert.equal(harness.evaluate('experienceLessons.length'), 0);
+  assert.equal(harness.evaluate('selectedLessons.size'), 0);
+  assert.match(harness.document.getElementById('experience-status').textContent, /deleted/i);
+  assert.match(harness.document.getElementById('experience-status').textContent, /refresh/i);
+  assert.equal(harness.evaluate('experienceBusy'), false);
+});
+
+test('deletion keeps mutation controls disabled until its authoritative refresh completes', async () => {
+  const refresh = deferred();
+  const calls = [];
+  const lesson = lessonRecord();
+  const harness = createHarness(async (url, options) => {
+    calls.push({ url, options });
+    if (options.method === 'DELETE') return jsonResponse({ deleted: true, lesson_id: 'lesson-1' });
+    return refresh.promise;
+  });
+  harness.context.window.confirm = () => true;
+  seedExperience(harness);
+  const deleting = harness.context.deleteExperience('lesson', lesson);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(harness.evaluate('experienceBusy'), true);
+  assert.equal(harness.evaluate('experienceLessons.length'), 0);
+  await harness.context.deleteExperience('feedback', feedbackRecord());
+  await harness.context.experienceMutation('/api/experience/feedback/feedback-1/reflect', 'POST', {}, 'Reflected');
+  assert.equal(calls.filter(call => call.options.method).length, 1);
+  refresh.resolve(jsonResponse({ feedback: [feedbackRecord()], lessons: [] }));
+  await deleting;
+  assert.equal(harness.evaluate('experienceBusy'), false);
+});
+
+test('deletion invalidates earlier list requests so stale results cannot restore removed data', async () => {
+  const earlier = deferred();
+  let gets = 0;
+  const harness = createHarness(async (_url, options) => {
+    if (options.method === 'DELETE') return jsonResponse({ deleted: true, feedback_id: 'feedback-1', deleted_lesson_ids: ['lesson-1'] });
+    gets++;
+    return gets <= 2 ? earlier.promise : jsonResponse({ feedback: [], lessons: [] });
+  });
+  harness.context.window.confirm = () => true;
+  seedExperience(harness);
+  const loading = harness.context.refreshExperience();
+  await harness.context.deleteExperience('feedback', feedbackRecord());
+  earlier.resolve(jsonResponse({ feedback: [feedbackRecord()], lessons: [lessonRecord()] }));
+  await loading;
+  assert.equal(harness.evaluate('experienceFeedback.size'), 0);
+  assert.equal(harness.evaluate('experienceLessons.length'), 0);
+  assert.match(harness.document.getElementById('experience-status').textContent, /deleted/i);
+});
+
+test('limit done without an answer exposes saved outcome feedback while retaining its failure status', async () => {
+  for (const reason of ['budget', 'budget: completion reserve', 'max_steps', 'max_tokens', 'llm_output_truncated']) {
+    const diagnostic = 'The run stopped before completing the task: ' + reason;
+    const harness = createHarness(async () => doneStream({
+      success: false, stop_reason: reason, steps: 5, tokens: 40,
+      assistant_message_id: 'outcome-1', feedback_message: diagnostic,
+    }));
+    await harness.context.run('Long task');
+    const messages = harness.evaluate("visibleMessages.filter(item => item.role === 'assistant')");
+    assert.equal(messages.length, 1);
+    assert.equal(messages[0].content, diagnostic);
+    const widgets = harness.evaluate('[...feedbackWidgets]');
+    assert.equal(widgets.length, 1);
+    assert.equal(widgets[0].messageId, 'outcome-1');
+    assert.equal(widgets[0].root.querySelectorAll('button')[0].disabled, false);
+    assert.ok(widgets[0].answer.classList.contains('run-outcome'));
+    assert.match(widgets[0].answer.querySelector('.label').textContent, /Incomplete/);
+    assert.equal(harness.document.getElementById('metric-status').textContent, 'Run limit reached');
+    assert.equal(harness.document.getElementById('metric-status').getAttribute('data-state'), 'waiting');
+    assert.match(harness.document.getElementById('trace').textContent, /Run limit reached/);
+  }
+});
+
+test('limit eligibility recognizes only exact supported reasons and the budget colon prefix', () => {
+  const harness = createHarness();
+  for (const reason of ['budget', 'budget:', 'budget: reserve exhausted', 'max_steps', 'max_tokens', 'llm_output_truncated']) {
+    assert.equal(harness.context.isLimitStopReason(reason), true, reason);
+  }
+  for (const reason of ['budgeted_limit', 'budget_exceeded', 'budget-limit', 'max_steps_extra', 'other max_steps', 'cancelled', '', null, 123]) {
+    assert.equal(harness.context.isLimitStopReason(reason), false, String(reason));
+  }
+});
+
+test('a limit diagnostic replaces an earlier answer card once without giving its ID to partial text', () => {
+  const harness = createHarness();
+  const run = harness.context.beginRunContext();
+  harness.context.handleStreamEvent(run, 'answer', { text: 'Unverified partial content' });
+  const outcome = { success: false, stop_reason: 'max_steps', assistant_message_id: 'outcome-1', feedback_message: 'Task incomplete: maximum steps reached.' };
+  harness.context.handleStreamEvent(run, 'done', outcome);
+  harness.context.handleStreamEvent(run, 'done', outcome);
+  const messages = harness.evaluate("visibleMessages.filter(item => item.role === 'assistant')");
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].content, outcome.feedback_message);
+  assert.equal(harness.evaluate('feedbackWidgets.size'), 1);
+  assert.equal(harness.evaluate('[...feedbackWidgets][0].messageId'), 'outcome-1');
+  assert.doesNotMatch(harness.document.getElementById('trace').textContent, /Unverified partial content/);
+  assert.equal(run.summary.success, false);
+  harness.context.stop();
+});
+
+test('HTTP resume limits render the saved diagnostic instead of an answer fallback or thought', async () => {
+  const diagnostic = 'Execution incomplete: the budget was exhausted.';
+  const harness = createHarness(async url => jsonResponse(url.includes('/api/conversations/') ? { messages: [] } : {
+    success: false, stop_reason: 'budget', answer: 'Private intermediate reasoning fallback',
+    feedback_message: diagnostic, assistant_message_id: 'resumed-outcome', conversation_id: 'saved-conversation',
+  }));
+  seedUnfinished(harness);
+  await harness.context.recoverUnfinished('saved-run');
+  const messages = harness.evaluate("visibleMessages.filter(item => item.role === 'assistant')");
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].content, diagnostic);
+  assert.equal(harness.evaluate('[...feedbackWidgets][0].messageId'), 'resumed-outcome');
+  assert.doesNotMatch(harness.document.getElementById('trace').textContent, /Private intermediate/);
+  assert.equal(harness.document.getElementById('metric-status').textContent, 'Run limit reached');
+});
+
+test('history enables only explicitly eligible linked limit outcomes and keeps them visually incomplete', async () => {
+  const valid = { role: 'assistant', content: 'Saved incomplete result', id: 'outcome-1', completed: false, feedback_eligible: true, message_kind: 'run_outcome', stop_reason: 'max_steps', in_reply_to: 'question-1' };
+  const history = [valid,
+    { ...valid, id: 'arbitrary-partial', feedback_eligible: false },
+    { ...valid, id: 'wrong-kind', message_kind: 'answer' },
+    { ...valid, id: 'wrong-reason', stop_reason: 'cancelled' },
+    { ...valid, id: 'no-link', in_reply_to: '' },
+    { ...valid, id: 'missing-completion', completed: undefined },
+    { ...valid, id: 'contradictory-completion', completed: true },
+    { ...valid, id: 'truthy-instead-of-flag', feedback_eligible: 'true' },
+    { ...valid, id: 'unknown-budget-prefix', stop_reason: 'budgeted_limit' },
+  ];
+  const harness = createHarness(async () => jsonResponse({ messages: history }));
+  await harness.context.selectConversation('saved');
+  const widgets = harness.evaluate('[...feedbackWidgets]');
+  assert.equal(widgets[0].messageId, 'outcome-1');
+  assert.ok(widgets[0].answer.classList.contains('run-outcome'));
+  assert.match(widgets[0].answer.textContent, /max_steps/);
+  assert.equal(widgets[0].root.querySelectorAll('button')[0].disabled, false);
+  for (const widget of widgets.slice(1)) {
+    assert.equal(widget.messageId, null);
+    assert.ok(widget.root.querySelectorAll('button').every(button => button.disabled));
+  }
+});
+
+test('completed history feedback requires a finished stop reason or a truly absent legacy reason', async () => {
+  const base = { role: 'assistant', content: 'Saved answer', completed: true, in_reply_to: 'question-1' };
+  const messages = [
+    { ...base, id: 'legacy-completed' },
+    { ...base, id: 'finished', stop_reason: 'finished' },
+    ...['cancelled', 'budget', 'budget: reserve', 'max_steps', 'max_tokens', 'llm_output_truncated', '', null].map((reason, index) => ({ ...base, id: 'conflict-' + index, stop_reason: reason })),
+  ];
+  const harness = createHarness(async () => jsonResponse({ messages }));
+  await harness.context.selectConversation('saved');
+  const widgets = harness.evaluate('[...feedbackWidgets]');
+  assert.equal(widgets[0].messageId, 'legacy-completed');
+  assert.equal(widgets[1].messageId, 'finished');
+  for (const widget of widgets.slice(2)) {
+    assert.equal(widget.messageId, null);
+    assert.ok(widget.root.querySelectorAll('button').every(button => button.disabled));
+  }
+});
+
+test('an incomplete done cannot authorize partial feedback without both a saved ID and limit diagnostic', () => {
+  for (const extra of [
+    { assistant_message_id: 'partial-id' },
+    { feedback_message: 'Missing persistence' },
+    { assistant_message_id: 'partial-id', feedback_message: '' },
+    { assistant_message_id: 'partial-id', feedback_message: 'Not a limit', stop_reason: 'cancelled' },
+    { assistant_message_id: 'partial-id', feedback_message: 'Unrecognized limit label', stop_reason: 'budgeted_limit' },
+  ]) {
+    const harness = createHarness();
+    const run = harness.context.beginRunContext();
+    harness.context.handleStreamEvent(run, 'answer', { text: 'Partial content' });
+    harness.context.handleStreamEvent(run, 'done', { success: false, stop_reason: 'max_steps', ...extra });
+    const widgets = harness.evaluate('[...feedbackWidgets]');
+    assert.ok(widgets.every(widget => widget.messageId === null));
+    assert.ok(widgets.every(widget => widget.root.querySelectorAll('button')[0].disabled));
+    harness.context.stop();
+  }
+});
+
+test('limit feedback shows its stop reason and cannot be reviewed as a successful published lesson', () => {
+  const harness = createHarness();
+  seedExperience(harness, [lessonRecord({ verification: { verdict: 'PASS' } })], [feedbackRecord({ stop_reason: 'llm_output_truncated', source_complete: false })]);
+  const body = harness.document.getElementById('experience-body');
+  assert.match(body.textContent, /llm_output_truncated/);
+  assert.match(body.textContent, /Incomplete execution/);
+  assert.match(body.textContent, /unverified draft/);
+  assert.equal(experienceButton(harness, 'Record PASS').disabled, true);
+  assert.equal(experienceButton(harness, 'Publish reviewed lesson').disabled, true);
+  assert.equal(experienceButton(harness, 'Reflect into draft').disabled, false);
+});
+
+test('late limit outcomes cannot appear after disconnection or in another account', () => {
+  for (const changeAccount of [false, true]) {
+    const harness = createHarness();
+    const old = harness.context.beginRunContext();
+    if (changeAccount) harness.context.showLogin();
+    else harness.context.stop();
+    harness.context.handleStreamEvent(old, 'done', { success: false, stop_reason: 'max_steps', assistant_message_id: 'old-outcome', feedback_message: 'Private old result' });
+    assert.equal(harness.evaluate('feedbackWidgets.size'), 0);
+    assert.doesNotMatch(harness.document.getElementById('trace').textContent, /Private old result/);
+  }
+});
+
+test('persisted limit diagnostics stay literal and their votes use only the diagnostic ID', async () => {
+  const calls = [];
+  const harness = createHarness(async (url, options) => {
+    calls.push({ url, options });
+    const payload = JSON.parse(options.body);
+    return jsonResponse({ feedback: feedbackRecord({ ...payload, assistant_message_id: 'limit-id', revision: calls.length, stop_reason: 'max_steps', source_complete: false }) });
+  });
+  harness.context.cacheFeedback([]);
+  const run = harness.context.beginRunContext();
+  const diagnostic = '<img src=x onerror=alert(1)> execution incomplete';
+  harness.context.handleStreamEvent(run, 'done', { success: false, stop_reason: 'max_steps', assistant_message_id: 'limit-id', feedback_message: diagnostic });
+  const widget = harness.evaluate('[...feedbackWidgets][0]');
+  assert.equal(widget.answer.querySelector('.answer-body').textContent, diagnostic);
+  assert.equal(widget.answer.querySelectorAll('img').length, 0);
+  assert.match(widget.answer.querySelector('.answer-body').innerHTML, /&lt;img/);
+  await harness.context.saveFeedback(widget, 'down');
+  await harness.context.saveFeedback(widget, 'up');
+  await harness.context.saveFeedback(widget, 'withdrawn');
+  assert.equal(calls.length, 3);
+  assert.ok(calls.every(call => call.url.endsWith('/messages/limit-id/feedback') && call.options.method === 'PUT'));
+  assert.deepEqual(calls.map(call => JSON.parse(call.options.body).expected_revision), [0, 1, 2]);
+  assert.equal(widget.root.querySelectorAll('button').find(button => button.textContent === 'Withdraw').disabled, true);
+  assert.equal(run.summary.success, false);
+  harness.context.stop();
+});
+
+test('a limit HTTP fallback is not displayed when no saved diagnostic was returned', async () => {
+  const harness = createHarness(async url => jsonResponse(url.includes('/api/conversations/') ? { messages: [] } : {
+    success: false, stop_reason: 'llm_output_truncated', answer: 'Intermediate reasoning, not a final answer',
+    conversation_id: 'saved-conversation', assistant_message_id: null, feedback_message: '',
+  }));
+  seedUnfinished(harness);
+  await harness.context.recoverUnfinished('saved-run');
+  assert.equal(harness.evaluate('feedbackWidgets.size'), 0);
+  assert.equal(harness.evaluate("visibleMessages.filter(message => message.role === 'assistant').length"), 0);
+  assert.doesNotMatch(harness.document.getElementById('trace').textContent, /Intermediate reasoning/);
+  assert.equal(harness.document.getElementById('metric-status').textContent, 'Run limit reached');
+});
+
 test('feedback waits for a persisted assistant ID and never attaches to an unfinished answer', () => {
   const harness = createHarness();
   const run = harness.context.beginRunContext();
@@ -373,49 +793,19 @@ test('HTTP resume results bind their persisted assistant ID to the rendered answ
   assert.equal(harness.evaluate('[...feedbackWidgets][0].root.querySelectorAll("button")[0].disabled'), false);
 });
 
-test('image OCR uploads raw bytes and requires preview acceptance before changing the draft', async () => {
-  const calls = [];
-  const extracted = '| Task | Days |\n| --- | --- |\n| <script>alert(1)</script> | 2.5 |';
-  const harness = createHarness(async (url, options) => {
-    calls.push({ url, options });
-    return { ok: true, json: async () => ({ text: extracted, warnings: ['Verify numbers.'] }) };
-  });
-  const draft = harness.document.getElementById('task');
-  draft.value = 'Summarize the table.';
-  const input = { files: [{ type: 'image/png', size: 42 }], value: 'local-image' };
-  await harness.context.uploadImage(input);
-  assert.equal(calls.length, 1);
-  assert.match(calls[0].url, /\/api\/ocr$/);
-  assert.equal(calls[0].options.body, input.files[0]);
-  assert.equal(calls[0].options.headers['Content-Type'], 'image/png');
-  assert.equal(draft.value, 'Summarize the table.');
-  const preview = harness.document.getElementById('ocr-text');
-  assert.equal(preview.value, extracted);
-  assert.equal(preview.innerHTML, '');
-  assert.equal(harness.document.getElementById('ocr-preview').hidden, false);
-  preview.value = '| Corrected | 2.5 |';
-  harness.context.useImageText();
-  assert.match(draft.value, /Corrected/);
-  assert.match(draft.value, /unverified source material/);
-  assert.equal(calls.length, 1);
-  assert.equal(harness.events.length, 0);
-  assert.equal(input.value, '');
-  assert.equal(harness.evaluate('ocrBusy'), false);
-});
-
 test('account switch discards late private JSON and clears visible user data', async () => {
   const late = deferred();
   const harness = createHarness(async () => ({ ok: true, status: 200, json: () => late.promise }));
   harness.evaluate("authEnabled = true; authUser = {user_id: 'alice', username: 'alice'}");
   harness.document.getElementById('task').value = 'Alice private draft';
-  harness.document.getElementById('ocr-text').value = 'Alice private OCR';
+  queueFiles(harness, [attachmentFile('alice-private.pdf')]);
   const response = await harness.context.apiFetch('/api/memory');
   const reading = response.json();
   harness.context.showLogin('Account changed');
   late.resolve({ records: ['Alice private memory'] });
   await assert.rejects(reading, /Account changed/);
   assert.equal(harness.document.getElementById('task').value, '');
-  assert.equal(harness.document.getElementById('ocr-text').value, '');
+  assert.equal(harness.evaluate('pendingAttachments.length'), 0);
   assert.equal(harness.evaluate('conversations.length'), 0);
   assert.equal(harness.document.getElementById('auth-panel').hidden, false);
 });
@@ -444,47 +834,206 @@ test('conversation metadata storage is scoped to each signed-in user', () => {
   assert.equal(harness.context.loadConversations().length, 1);
 });
 
-test('OCR timeouts retain the job ID and do not change or send the draft', async () => {
-  const harness = createHarness(async () => ({ ok: false, json: async () => ({ detail: { message: 'Still pending.', job_id: 'job-123' } }) }));
-  harness.document.getElementById('task').value = 'Existing draft';
-  await harness.context.uploadImage({ files: [{ type: 'image/jpeg', size: 42 }], value: '' });
-  assert.match(harness.document.getElementById('ocr-status').textContent, /job-123/);
-  assert.equal(harness.document.getElementById('task').value, 'Existing draft');
-  assert.equal(harness.document.getElementById('ocr-preview').hidden, true);
-  assert.equal(harness.document.getElementById('btn-image').disabled, false);
-  assert.equal(harness.evaluate('ocrBusy'), false);
+function attachmentFile(name = 'report.pdf', type = 'application/pdf', content = 'document bytes') {
+  return new (require('node:buffer').File)([content], name, { type });
+}
+function queueFiles(harness, files) {
+  const input = { files, value: 'local-selection' };
+  harness.context.queueAttachments(input);
+  assert.equal(input.value, '');
+}
+
+test('PDF and image selections stay local until Send, and removal does not upload', async () => {
+  const calls = [];
+  const harness = createHarness(async (...args) => { calls.push(args); return doneStream(); });
+  harness.document.getElementById('task').value = 'Review these';
+  queueFiles(harness, [attachmentFile(), attachmentFile('scan.png', 'image/png')]);
+  assert.equal(calls.length, 0);
+  assert.equal(harness.evaluate('pendingAttachments.length'), 2);
+  assert.match(harness.document.getElementById('pending-attachments').textContent, /report.pdf.*scan.png/);
+  assert.equal(harness.document.getElementById('task').value, 'Review these');
+  harness.document.getElementById('pending-attachments').querySelector('button').dispatchEvent({ type: 'click' });
+  assert.equal(harness.evaluate('pendingAttachments.length'), 1);
+  assert.equal(harness.evaluate('pendingAttachments[0].name'), 'scan.png');
+  assert.equal(calls.length, 0);
+  assert.equal(harness.storage.size, 0);
 });
 
-test('OCR can finish beyond the former four-minute browser cutoff', async () => {
-  const pending = deferred();
-  const timers = [];
-  const harness = createHarness(async (url, options) => {
-    options.signal?.addEventListener('abort', () => pending.reject(new Error('Client cutoff')));
-    return pending.promise;
-  });
-  harness.context.setTimeout = (callback, delay) => {
-    timers.push({ callback, delay });
-    return 1;
-  };
-  const operation = harness.context.uploadImage({ files: [{ type: 'image/png', size: 42 }], value: '' });
-  for (const timer of timers) if (timer.delay <= 300000) timer.callback();
-  pending.resolve({ ok: true, json: async () => ({ text: 'Late OCR result', warnings: [] }) });
-  await operation;
-  assert.equal(harness.document.getElementById('ocr-text').value, 'Late OCR result');
-  assert.equal(harness.document.getElementById('ocr-preview').hidden, false);
+test('Send transmits message and PDF/image bytes in one multipart POST without setting its boundary', async () => {
+  const calls = [];
+  const harness = createHarness(async (url, options) => { calls.push({ url, options }); return doneStream(); });
+  queueFiles(harness, [attachmentFile(), attachmentFile('scan.jpg', 'image/jpeg', 'image bytes')]);
+  harness.document.getElementById('task').value = 'Compare these files';
+  await harness.context.run();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'http://playground.test/api/stream');
+  const options = calls[0].options;
+  assert.equal(options.method, 'POST');
+  assert.equal(options.headers['Content-Type'], undefined);
+  assert.equal(options.headers['X-Requested-With'], 'AgentPlayground');
+  assert.equal(options.body.get('task'), 'Compare these files');
+  assert.equal(options.body.get('conversation_id'), 'current');
+  const files = options.body.getAll('files');
+  assert.deepEqual(files.map(file => file.name), ['report.pdf', 'scan.jpg']);
+  assert.equal(await files[0].text(), 'document bytes');
+  assert.equal(await files[1].text(), 'image bytes');
+  assert.equal(harness.evaluate('pendingAttachments.length'), 0);
 });
 
-test('invalid images and oversized OCR draft additions are rejected without truncation', async () => {
+test('attachments-only messages use the review prompt and preserve selected lessons in multipart fields', async () => {
+  let options;
+  const harness = createHarness(async (_url, value) => { options = value; return doneStream(); });
+  harness.evaluate("lessonSelection = () => ({ lesson_ids: ['lesson-1'], lesson_scenario: 'review', lesson_versions: {'lesson-1': 2} })");
+  queueFiles(harness, [attachmentFile()]);
+  await harness.context.run();
+  assert.equal(options.body.get('task'), 'Please review the attached files.');
+  assert.equal(options.body.get('lesson_ids'), 'lesson-1');
+  assert.equal(options.body.get('lesson_scenario'), 'review');
+  assert.deepEqual(JSON.parse(options.body.get('lesson_versions')), { 'lesson-1': 2 });
+});
+
+test('file limits reject the whole new selection while keeping the existing queue', () => {
   const harness = createHarness();
-  for (const file of [{ type: 'application/pdf', size: 42 }, { type: 'image/png', size: 21 * 1024 * 1024 }, { type: 'image/png', size: 0 }]) {
-    await harness.context.uploadImage({ files: [file], value: '' });
+  queueFiles(harness, [attachmentFile()]);
+  for (const files of [
+    [attachmentFile('unsafe.html', 'text/html')],
+    [attachmentFile('wrong.pdf', 'image/png')],
+    [{ name: 'empty.pdf', type: 'application/pdf', size: 0 }],
+    [{ name: 'large.pdf', type: 'application/pdf', size: 20 * 1024 * 1024 + 1 }],
+    Array.from({ length: 4 }, (_, index) => attachmentFile(`file-${index}.pdf`)),
+    [{ name: 'a.pdf', type: 'application/pdf', size: 20 * 1024 * 1024 }, { name: 'b.pdf', type: 'application/pdf', size: 20 * 1024 * 1024 }],
+  ]) {
+    queueFiles(harness, files);
+    assert.equal(harness.evaluate('pendingAttachments.length'), 1);
   }
-  harness.document.getElementById('task').value = 'Keep this';
-  harness.document.getElementById('ocr-text').value = 'a'.repeat(32001);
-  harness.context.useImageText();
-  assert.equal(harness.document.getElementById('task').value, 'Keep this');
-  assert.equal(harness.document.getElementById('ocr-text').value.length, 32001);
-  assert.match(harness.document.getElementById('ocr-status').textContent, /too much text/);
+  assert.match(harness.document.getElementById('attachment-status').textContent, /40 MiB/);
+  queueFiles(harness, [attachmentFile('SCAN.PDF', '')]);
+  assert.equal(harness.evaluate('pendingAttachments.length'), 2);
+});
+
+test('prototype property names cannot bypass the attachment extension allowlist', () => {
+  const harness = createHarness();
+  for (const name of ['report.__proto__', 'report.constructor']) {
+    queueFiles(harness, [attachmentFile(name, '')]);
+    assert.equal(harness.evaluate('pendingAttachments.length'), 0);
+    assert.match(harness.document.getElementById('attachment-status').textContent, /Choose PDF/);
+  }
+});
+
+test('unaccepted upload failure keeps files and the message for a retry', async () => {
+  const calls = [];
+  const harness = createHarness(async (url, options) => {
+    calls.push({ url, options });
+    return calls.length === 1 ? { ok: false, status: 503, json: async () => ({ detail: 'Retry later' }) } : doneStream();
+  });
+  queueFiles(harness, [attachmentFile()]);
+  harness.document.getElementById('task').value = 'Review the PDF';
+  await harness.context.run();
+  assert.equal(harness.evaluate('pendingAttachments.length'), 1);
+  assert.equal(harness.document.getElementById('task').value, 'Review the PDF');
+  assert.match(harness.document.getElementById('attachment-status').textContent, /still queued/);
+  assert.equal(harness.document.getElementById('btn-attach').disabled, false);
+  await harness.context.run();
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].options.body.get('task'), 'Review the PDF');
+  assert.equal(calls[1].options.body.getAll('files')[0].name, 'report.pdf');
+  assert.equal(harness.evaluate('pendingAttachments.length'), 0);
+});
+
+test('upload failure preserves new draft edits made while awaiting the server', async () => {
+  const response = deferred();
+  const harness = createHarness(() => response.promise);
+  queueFiles(harness, [attachmentFile()]);
+  const sending = harness.context.run('Original task');
+  harness.document.getElementById('task').value = 'New draft';
+  response.reject(new Error('Network unavailable'));
+  await sending;
+  assert.equal(harness.document.getElementById('task').value, 'New draft');
+  assert.equal(harness.evaluate('pendingAttachments.length'), 1);
+});
+
+test('pending uploads are snapshotted and cannot trigger duplicate sends or additions', async () => {
+  const response = deferred();
+  const calls = [];
+  const harness = createHarness(async (url, options) => { calls.push({ url, options }); return response.promise; });
+  queueFiles(harness, [attachmentFile()]);
+  const sending = harness.context.run('Review');
+  assert.equal(harness.document.getElementById('btn-attach').disabled, true);
+  assert.equal(harness.document.getElementById('pending-attachments').querySelector('button').disabled, true);
+  queueFiles(harness, [attachmentFile('late.png', 'image/png')]);
+  harness.document.getElementById('pending-attachments').querySelector('button').dispatchEvent({ type: 'click' });
+  await harness.context.run('Duplicate');
+  assert.equal(calls.length, 1);
+  assert.equal(harness.evaluate('pendingAttachments.length'), 1);
+  assert.equal(calls[0].options.body.getAll('files').length, 1);
+  response.resolve(doneStream());
+  await sending;
+});
+
+test('switching or creating a conversation clears unsent attachments without uploading', async () => {
+  const calls = [];
+  const harness = createHarness(async (url, options) => { calls.push({ url, options }); return jsonResponse({ messages: [] }); });
+  queueFiles(harness, [attachmentFile()]);
+  await harness.context.selectConversation('other');
+  assert.equal(harness.evaluate('pendingAttachments.length'), 0);
+  queueFiles(harness, [attachmentFile()]);
+  harness.context.newConversation();
+  assert.equal(harness.evaluate('pendingAttachments.length'), 0);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].url, /\/api\/conversations\/other$/);
+});
+
+test('late upload failures cannot restore files after a conversation switch or logout', async () => {
+  for (const transition of ['switch', 'logout']) {
+    const pending = deferred();
+    const harness = createHarness(url => url.endsWith('/api/stream') ? pending.promise : Promise.resolve(jsonResponse({ messages: [] })));
+    queueFiles(harness, [attachmentFile('private.pdf')]);
+    const sending = harness.context.run('Private task');
+    if (transition === 'switch') await harness.context.selectConversation('other');
+    else harness.context.showLogin();
+    pending.reject(new Error('Late failure'));
+    await sending;
+    assert.equal(harness.evaluate('pendingAttachments.length'), 0);
+    assert.equal(harness.document.getElementById('task').value, '');
+    assert.doesNotMatch(harness.document.getElementById('pending-attachments').textContent, /private/);
+  }
+});
+
+test('activating another account discards queued files even when the conversation ID matches', async () => {
+  const harness = createHarness(async () => jsonResponse({ messages: [] }));
+  harness.evaluate('checkHealth = async () => {}');
+  queueFiles(harness, [attachmentFile('alice-private.pdf')]);
+  harness.storage.set('playground.conversations.bob', JSON.stringify([{ id: 'current', title: 'Bob', updatedAt: 1 }]));
+  harness.context.activateUser({ user_id: 'bob', username: 'Bob' });
+  assert.equal(harness.evaluate('pendingAttachments.length'), 0);
+});
+
+test('attachment names and parsing warnings are literal text, without exposing server paths', async () => {
+  const name = '<img src=x onerror=alert(1)>.png';
+  const warning = '<script>alert(2)</script>';
+  const harness = createHarness(async () => streamResponse(sseEvent('attachments', {
+    conversation_id: 'current', files: [{ name, warnings: [warning], path: '/session/upload/file.png', text_path: '/private/host/file.txt' }],
+  }) + sseEvent('done', { success: true, stop_reason: 'finished', steps: 1 })));
+  queueFiles(harness, [attachmentFile(name, 'image/png')]);
+  const label = harness.document.getElementById('pending-attachments').querySelector('.attachment-name');
+  assert.equal(label.textContent, name);
+  assert.match(label.innerHTML, /&lt;img/);
+  assert.equal(label.querySelector('img'), null);
+  await harness.context.run('Read this');
+  const card = harness.events.find(event => event.args[1] === 'Attached files').element;
+  assert.match(card.textContent, /<img/);
+  assert.match(card.textContent, /<script/);
+  assert.equal(card.querySelector('script'), null);
+  assert.equal(card.querySelector('img'), null);
+  assert.doesNotMatch(card.textContent, /private\/host|session\/upload/);
+});
+
+test('a confirmed upload is not queued again if the later execution stream fails', async () => {
+  const harness = createHarness(async () => streamResponse(sseEvent('attachments', { files: [{ name: 'report.pdf', warnings: [] }] })));
+  queueFiles(harness, [attachmentFile()]);
+  await harness.context.run('Read');
+  assert.equal(harness.evaluate('pendingAttachments.length'), 0);
+  assert.match(harness.eventText(), /before run completion/);
 });
 
 function escapeHTML(value) {
@@ -577,7 +1126,7 @@ function createHarness(fetchImplementation = async () => { throw new Error('Unex
   const context = vm.createContext({
     window, document, location: window.location, crypto: window.crypto,
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
-    fetch: fetchImplementation, AbortController, TextDecoder, TextEncoder, URLSearchParams, URL,
+    fetch: fetchImplementation, AbortController, TextDecoder, TextEncoder, URLSearchParams, URL, FormData,
     setTimeout: (...args) => setTimeout(...args).unref(), clearTimeout,
     setInterval: (...args) => setInterval(...args).unref(), clearInterval,
     requestAnimationFrame: callback => callback(), console,
@@ -1012,14 +1561,14 @@ test('malformed event JSON reports an error and aborts the connection', async ()
 test('failed completion uses backend step and token totals and shows its stop reason', async () => {
   const harness = createHarness(async () => streamResponse(
     'event: think_start\ndata: {"step":0}\n\n'
-    + 'event: done\ndata: {"success":false,"steps":5,"tokens":8765,"stop_reason":"budget_exceeded"}\n\n',
+    + 'event: done\ndata: {"success":false,"steps":5,"tokens":8765,"stop_reason":"budget"}\n\n',
   ));
   await harness.context.run('limited task');
   assert.equal(harness.document.getElementById('metric-status').textContent, 'Run limit reached');
   assert.equal(harness.document.getElementById('metric-status').getAttribute('data-state'), 'waiting');
   assert.equal(harness.document.getElementById('metric-steps').textContent, '5');
   assert.equal(harness.document.getElementById('metric-tokens').textContent.replace(/\D/g, ''), '8765');
-  assert.match(harness.eventText(), /budget_exceeded/);
+  assert.match(harness.eventText(), /budget/);
 });
 
 test('status colors reflect failure, waiting, cancellation and successful completion', () => {

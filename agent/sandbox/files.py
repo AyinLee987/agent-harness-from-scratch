@@ -15,6 +15,16 @@ from typing import Dict, Optional
 _USER_ID = re.compile(r"[A-Za-z0-9_-]{1,128}", re.ASCII)
 _MARKER = re.compile(r"[a-f0-9]{32}", re.ASCII)
 _MARKER_NAME = ".harness-workspace"
+_RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL", *("COM" + str(n) for n in range(1, 10)),
+                   *("LPT" + str(n) for n in range(1, 10))}
+
+
+def validate_scope_id(value: str, kind: str) -> str:
+    if (not isinstance(value, str) or _USER_ID.fullmatch(value) is None
+            or value.upper() in _RESERVED_NAMES):
+        raise ValueError("Sandbox " + kind + " ID must contain 1-128 ASCII letters, digits, '_' or '-' "
+                         "and must not be a reserved device name.")
+    return value
 
 
 def _resolved_path(path: Path) -> Path:
@@ -70,34 +80,43 @@ class SandboxFiles:
                 host_file_root = root.as_posix()
         self.host_file_root = str(_host_root(host_file_root))
 
-    def signature(self, user_id: str) -> str:
-        """Identify the owner and mapping so a VM cannot reuse another configuration."""
-        self._owner_name(user_id)
-        value = json.dumps([self.file_platform, str(self.file_root),
-                            str(self.host_file_root), user_id], separators=(",", ":"))
+    def signature(self, user_id: str, session_id: str = "default") -> str:
+        """Identify the owner, conversation, and mapping before reusing a VM."""
+        validate_scope_id(user_id, "user")
+        validate_scope_id(session_id, "session")
+        value = json.dumps(["session-v1", self.file_platform, str(self.file_root),
+                            str(self.host_file_root), user_id, session_id], separators=(",", ":"))
         return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
-    def local_path(self, user_id: str) -> Path:
-        name = self._owner_name(user_id)
-        if self.file_root is None:
-            raise ValueError("Sandbox-only files have no application host directory.")
-        path = self.file_root / name
+    @staticmethod
+    def _directory(parent: Path, name: str) -> Path:
+        path = parent / name
         _reject_links(path)
-        resolved = _resolved_path(path)
-        if resolved.parent != self.file_root:
-            raise ValueError("Sandbox user directory escaped the configured file root.")
-        # Case-insensitive host filesystems must reject aliases of another owner.
+        if _resolved_path(path).parent != parent:
+            raise ValueError("Sandbox directory escaped the configured file root.")
         if path.exists():
-            for existing in self.file_root.iterdir():
+            for existing in parent.iterdir():
                 if existing.name != name and existing.name.casefold() == name.casefold():
                     if existing.samefile(path):
-                        raise ValueError("Sandbox user directory aliases another owner.")
+                        raise ValueError("Sandbox directory aliases another owner or session.")
         return path
 
-    def prepare(self, user_id: str) -> Dict[str, str]:
-        path = self.local_path(user_id)
+    def local_path(self, user_id: str, session_id: str = "default") -> Path:
+        validate_scope_id(user_id, "user")
+        validate_scope_id(session_id, "session")
+        if self.file_root is None:
+            raise ValueError("Sandbox-only files have no application host directory.")
+        owner = self._directory(self.file_root, user_id)
+        return self._directory(owner, session_id)
+
+    def prepare(self, user_id: str, session_id: str = "default") -> Dict[str, str]:
+        path = self.local_path(user_id, session_id)
         path.mkdir(parents=True, exist_ok=True)
-        path = self.local_path(user_id)
+        path = self.local_path(user_id, session_id)
+        for name in ("output", "workspace", "upload"):
+            directory = self._directory(path, name)
+            directory.mkdir(exist_ok=True)
+            self._directory(path, name)
         marker = self._read_marker(path / _MARKER_NAME)
         if marker is None:
             marker = secrets.token_hex(16)
@@ -108,9 +127,9 @@ class SandboxFiles:
                     stream.write(marker)
                     stream.flush()
                     os.fsync(stream.fileno())
-                self.local_path(user_id)
+                self.local_path(user_id, session_id)
                 try:
-                    # Publishing a complete inode avoids a concurrent reader seeing an empty marker.
+                    # Publishing a complete inode prevents partially read concurrent markers.
                     os.link(temporary, path / _MARKER_NAME)
                 except FileExistsError:
                     pass
@@ -120,14 +139,8 @@ class SandboxFiles:
             if marker is None:
                 raise ValueError("Sandbox workspace marker disappeared during preparation.")
         assert self.host_file_root is not None
-        return {"key": self.signature(user_id), "marker": marker,
-                "host_path": str(PurePosixPath(self.host_file_root) / self._owner_name(user_id))}
-
-    @staticmethod
-    def _owner_name(user_id: str) -> str:
-        if not isinstance(user_id, str) or _USER_ID.fullmatch(user_id) is None:
-            raise ValueError("Sandbox user ID must contain 1-128 ASCII letters, digits, '_' or '-'.")
-        return "user-" + user_id
+        return {"key": self.signature(user_id, session_id), "marker": marker,
+                "host_path": str(PurePosixPath(self.host_file_root) / user_id / session_id)}
 
     @staticmethod
     def _read_marker(path: Path) -> Optional[str]:

@@ -291,3 +291,25 @@ def test_default_model_astream_waits_for_its_blocking_call_after_cancellation():
         asyncio.run(check())
     finally:
         allowed.set()
+
+
+def test_closing_stream_after_attachment_receipt_releases_admission(monkeypatch):
+    from app.attachments import UploadedMessage
+
+    gateway = _gateway(monkeypatch)
+    from agent.memory.session import InMemorySessionStore
+
+    monkeypatch.setattr(server, "SESSION_STORE", InMemorySessionStore())
+    uploaded = UploadedMessage("Read the file", "attachment-test", [], [])
+
+    async def check():
+        response = await server._stream_response(
+            uploaded.task, conversation_id=uploaded.conversation_id, uploaded=uploaded,
+        )
+        first = await response.body_iterator.__anext__()
+        assert "event: attachments" in first
+        assert gateway.concurrency_guard.available == 0
+        await response.body_iterator.aclose()
+        _assert_available(gateway)
+
+    asyncio.run(check())

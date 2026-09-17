@@ -28,14 +28,20 @@ def install_sandbox(app: FastAPI, manager: Callable[[], Optional[SandboxManager]
         return service, user.user_id
 
     @app.get("/api/sandbox")
-    async def status() -> Dict[str, Any]:
+    async def status(session_id: str = "default") -> Dict[str, Any]:
         service, user_id = owned()
-        return {"enabled": True, "sandbox": await asyncio.to_thread(service.status, user_id)}
+        try:
+            return {"enabled": True, "sandbox": await asyncio.to_thread(service.status, user_id, session_id=session_id)}
+        except RecoverableToolError as exc:
+            raise HTTPException(400, str(exc)) from None
 
     @app.delete("/api/sandbox")
-    async def delete() -> Dict[str, Any]:
+    async def delete(session_id: str = "default") -> Dict[str, Any]:
         service, user_id = owned()
-        deleted = await asyncio.to_thread(service.delete, user_id)
+        try:
+            deleted = await asyncio.to_thread(service.delete, user_id, session_id=session_id)
+        except RecoverableToolError as exc:
+            raise HTTPException(400, str(exc)) from None
         return {"deleted": deleted, "cleanup_pending": not deleted}
 
     @app.post("/api/sandbox/execute")
@@ -52,10 +58,15 @@ def install_sandbox(app: FastAPI, manager: Callable[[], Optional[SandboxManager]
                 value = json.loads(body)
             except (ValueError, UnicodeDecodeError):
                 raise HTTPException(400, "Invalid JSON body.") from None
-            if not isinstance(value, dict) or set(value) != {"operation", "arguments"} or not isinstance(value["arguments"], dict):
-                raise HTTPException(400, "Provide operation and arguments only.")
+            if (not isinstance(value, dict)
+                    or set(value) - {"operation", "arguments", "session_id"}
+                    or not {"operation", "arguments"} <= set(value)
+                    or not isinstance(value["arguments"], dict)):
+                raise HTTPException(400, "Provide operation, arguments, and an optional session_id only.")
             if not isinstance(value["operation"], str):
                 raise HTTPException(400, "Operation must be a string.")
+            if not isinstance(value.get("session_id", "default"), str):
+                raise HTTPException(400, "Session ID must be a string.")
             return value
 
         try:
@@ -66,6 +77,7 @@ def install_sandbox(app: FastAPI, manager: Callable[[], Optional[SandboxManager]
         control = ExecutionControl(time.monotonic() + service.execution_seconds, cancelled)
         task = asyncio.create_task(asyncio.to_thread(
             service.execute, user_id, payload["operation"], payload["arguments"], control,
+            session_id=payload.get("session_id", "default"),
         ))
         try:
             while not task.done():

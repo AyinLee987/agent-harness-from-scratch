@@ -1742,9 +1742,47 @@ contract that needed stating rather than behaviour that needed changing, and
 - **Regression tests**: test_experience_execution.py::test_reflection_disconnect_cancels_and_drains_worker_without_saving_a_draft checks real ASGI disconnect signalling, no late draft, and capacity reuse. test_experience_service.py covers cached calls, duplicate in-flight calls, malformed output, client closure, and shared ownership.
 - **Limits**: arbitrary synchronous providers remain cooperative and may need to reach their I/O timeout before the worker exits. Cancellation cannot refund a provider call or undo a draft committed before cancellation was observed. Cross-process idempotent storage does not prevent duplicate cross-process provider calls.
 
+## 88. Run-limit failures had no persisted source that feedback could evaluate
+
+- **Found**: 2026-09-16, the user reported missing feedback buttons after Run limit reached. Offline API tests reproduced HTTP 409 for incomplete outcome records; UI tests reproduced the missing card when an SSE run finished without an answer event.
+- **Root cause**: feedback eligibility was equated with successful completion. Non-finished requests did not return an evaluable assistant ID, SSE usually stored only the question, and the UI attached controls only to answer cards. The direct SSE wrapper additionally discarded the underlying failure status and reported finished.
+- **Fix**: persist a server-generated, linked execution-status message for budget, step, and model-output limits. Preserve completed=false, the original stop_reason, and failed run status; return its saved ID plus feedback_message on ordinary, SSE, and resumed paths. Render one visibly incomplete result with feedback controls, including history reloads. Keep arbitrary partial, cancelled, suspended, unlinked, and contradictory records ineligible. Bind the server's stop reason into feedback evidence, retain source_complete=false, and keep resulting drafts outside publication.
+- **Regression tests**: test_experience_failure_feedback.py covers eligibility, immutable outcome evidence, client spoofing, legacy JSON compatibility, and publication guards. test_server_limit_feedback.py covers all response routes, direct failure propagation, save-before-ID behavior, source pairing, and exclusion of private partial model output. Playground tests cover no-answer completion, reload, resumed fallback suppression, exact record IDs, account/disconnect isolation, and literal diagnostic rendering.
+- **Limits**: this collects a verified execution status, not a verified repair or full execution trace. Old failed runs without a persisted outcome are not guessed or backfilled. Existing runtime budgets and model limits are unchanged.
+
 ## 89. Concurrent Windows workspace creation could falsely fail its path boundary check
 
 - **Found**: 2026-09-17, concurrent preparation tests while implementing persistent local sandbox files; live PDB inspection confirmed the differing resolved path representations.
 - **Root cause**: Windows `Path.resolve()` could retain an extended-length path prefix when a directory appeared during resolution, making equivalent parent paths compare unequal. Publishing a marker through an empty exclusive file would also expose incomplete contents to concurrent readers.
 - **Fix**: normalize only Windows extended path prefixes before comparing resolved owner boundaries. Write and flush a complete marker to an exclusive temporary file, then publish it with a non-overwriting hard link. Continue rejecting junctions, symbolic links, and cross-owner case aliases.
 - **Regression tests**: `test_windows_extended_resolution_prefix_preserves_owner_identity` and `test_concurrent_preparation_publishes_one_complete_marker` in `tests/test_sandbox_files.py`.
+
+
+## 90. Attachment sidecar failure could return paths from an already deleted VM
+
+- **Found**: 2026-09-17, failure injection with the real SandboxManager and reference provider during multipart attachment review. The original upload succeeded, writing its extracted-text sidecar raised a transport error, and the manager deleted the VM while the route still returned an attachment receipt.
+- **Root cause**: a broad sidecar exception handler treated infrastructure failures like ordinary guest errors. In ephemeral mode this advertised an original file that no longer existed.
+- **Fix**: propagate storage and cancellation exceptions to abort the request. Only a returned guest error can degrade to an extraction warning without a sidecar path. Keep original-file persistence independent from whether the current request succeeded.
+- **Regression tests**: `tests/test_attachments.py` covers real-manager VM deletion, retained local bytes with a failed request, and cancellation propagation.
+
+## 91. Invalid multipart message options were validated after saving files
+
+- **Found**: 2026-09-17, actual multipart requests with malformed lesson versions or an oversized lesson scenario returned 422 after creating a workspace and writing the original file.
+- **Root cause**: multipart syntax and file types were checked before storage, but message-option semantics were only checked in the later stream setup.
+- **Fix**: run the shared stream field validation after bounded form parsing and before storage, text extraction, or worker submission. Keep dynamic experience approval checks at their existing execution boundary.
+- **Regression tests**: `tests/test_server_attachments.py` rejects malformed message options without creating a sandbox, extracting text, or calling a model.
+
+
+## 92. Attachment extension lookup could accept inherited object properties
+
+- **Found**: 2026-09-17, frontend upload review reproduced acceptance of a file named `report.__proto__` or `report.constructor` when its browser MIME type was empty.
+- **Root cause**: the extension allowlist used a normal JavaScript object and a truthiness lookup, which included inherited properties.
+- **Fix**: require an own property with `Object.hasOwn` before resolving the MIME type. The server's separate extension, MIME, and signature checks already rejected these files.
+- **Regression tests**: `web/tests/playground.test.cjs` checks both inherited-property names alongside the ordinary file limits and validation paths.
+
+
+## 93. Delegation smoke fixture left no margin for Windows process startup
+
+- **Found**: 2026-09-17, the full HTTP regression run intermittently timed out a calculator Worker before the delegation fixture's expected success response. PDB and existing process events measured 1.88-1.94 seconds of startup against a two-second wait.
+- **Fix**: allow ten seconds in this success-path test fixture while retaining the same child result assertions. Production timeouts and separate deadline/cancellation tests are unchanged.
+- **Regression tests**: all three cases in `tests/test_server_delegation.py` pass with actual process-backed tool execution.

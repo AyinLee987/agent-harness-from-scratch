@@ -199,6 +199,7 @@ class ExperienceContextProvider:
             or feedback.revision != lesson.feedback_revision
             or feedback.source_digest != lesson.source_digest
             or not feedback.source_complete
+            or feedback.stop_reason != "finished"
             or report.get("verdict") != "PASS"
             or report.get("lesson_version") != lesson.version
             or report.get("feedback_revision") != feedback.revision

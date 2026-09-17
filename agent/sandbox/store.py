@@ -14,7 +14,7 @@ import uuid
 from dataclasses import asdict, dataclass, field, replace
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Protocol
+from typing import Any, Dict, List, Optional, Protocol, Tuple
 
 from ..errors import RecoverableToolError
 
@@ -34,15 +34,17 @@ class SandboxRecord:
     state: SandboxState
     expires_at: float
     remote: Dict[str, Any] = field(default_factory=dict, repr=False)
+    session_id: str = "default"
 
     def public(self) -> Dict[str, Any]:
         return {"sandbox_id": self.sandbox_id, "state": self.state.value,
-                "expires_at": self.expires_at}
+                "expires_at": self.expires_at, "session_id": self.session_id}
 
 
 class SandboxStore(Protocol):
-    def reserve(self, user_id: str, capacity: int, duration: float) -> SandboxRecord: ...
-    def get(self, user_id: str) -> Optional[SandboxRecord]: ...
+    def reserve(self, user_id: str, capacity: int, duration: float, *,
+                session_id: str = "default") -> SandboxRecord: ...
+    def get(self, user_id: str, *, session_id: str = "default") -> Optional[SandboxRecord]: ...
     def attach(self, record: SandboxRecord, remote: Dict[str, Any]) -> bool: ...
     def idle(self, record: SandboxRecord, duration: float) -> bool: ...
     def stop(self, record: SandboxRecord) -> bool: ...
@@ -52,14 +54,14 @@ class SandboxStore(Protocol):
 
 
 def _reserve(existing: Optional[SandboxRecord], user_id: str, capacity: int,
-             count: int, duration: float) -> SandboxRecord:
+             count: int, duration: float, session_id: str = "default") -> SandboxRecord:
     if existing is not None and existing.state != SandboxState.IDLE:
         raise RecoverableToolError("Your sandbox is busy or awaiting cleanup. Try again later.")
     if existing is None and count >= capacity:
         raise RecoverableToolError("Sandbox capacity is full. Try again later.")
     return SandboxRecord(
         sandbox_id=existing.sandbox_id if existing else uuid.uuid4().hex[:12],
-        user_id=user_id, lease_id=uuid.uuid4().hex[:12],
+        user_id=user_id, session_id=session_id, lease_id=uuid.uuid4().hex[:12],
         state=SandboxState.RUNNING if existing else SandboxState.CREATING,
         expires_at=time.time() + duration,
         remote=dict(existing.remote) if existing else {},
@@ -68,24 +70,25 @@ def _reserve(existing: Optional[SandboxRecord], user_id: str, capacity: int,
 
 class InMemorySandboxStore:
     def __init__(self) -> None:
-        self._records: Dict[str, SandboxRecord] = {}
+        self._records: Dict[Tuple[str, str], SandboxRecord] = {}
         self._lock = threading.RLock()
 
-    def get(self, user_id: str) -> Optional[SandboxRecord]:
+    def get(self, user_id: str, *, session_id: str = "default") -> Optional[SandboxRecord]:
         with self._lock:
-            item = self._records.get(user_id)
+            item = self._records.get((user_id, session_id))
             return replace(item, remote=dict(item.remote)) if item else None
 
-    def reserve(self, user_id: str, capacity: int, duration: float) -> SandboxRecord:
+    def reserve(self, user_id: str, capacity: int, duration: float, *,
+                session_id: str = "default") -> SandboxRecord:
         with self._lock:
-            item = _reserve(self._records.get(user_id), user_id, capacity, len(self._records), duration)
-            self._records[user_id] = item
+            item = _reserve(self._records.get((user_id, session_id)), user_id, capacity, len(self._records), duration, session_id)
+            self._records[(user_id, session_id)] = item
             return replace(item, remote=dict(item.remote))
 
     def _change(self, record: SandboxRecord, action: str, remote: Optional[Dict[str, Any]] = None,
                 duration: float = 0) -> bool:
         with self._lock:
-            item = self._records.get(record.user_id)
+            item = self._records.get((record.user_id, record.session_id))
             if item is None or (item.sandbox_id, item.lease_id) != (record.sandbox_id, record.lease_id):
                 return False
             if action == "attach":
@@ -100,7 +103,7 @@ class InMemorySandboxStore:
             elif action == "stop":
                 item.state = SandboxState.STOPPING
             elif action == "remove":
-                del self._records[record.user_id]
+                del self._records[(record.user_id, record.session_id)]
             return True
 
     def attach(self, record: SandboxRecord, remote: Dict[str, Any]) -> bool:
@@ -134,8 +137,17 @@ class SQLiteSandboxStore(InMemorySandboxStore):
         self._conn = sqlite3.connect(path, timeout=5, check_same_thread=False)
         with self._conn:
             self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("BEGIN IMMEDIATE")
+            columns = [row[1] for row in self._conn.execute("PRAGMA table_info(tenant_sandboxes)")]
+            if columns and "session_id" not in columns:
+                self._conn.execute("ALTER TABLE tenant_sandboxes RENAME TO tenant_sandboxes_legacy")
             self._conn.execute("""CREATE TABLE IF NOT EXISTS tenant_sandboxes (
-                user_id TEXT PRIMARY KEY, payload TEXT NOT NULL)""")
+                user_id TEXT NOT NULL, session_id TEXT NOT NULL, payload TEXT NOT NULL,
+                PRIMARY KEY (user_id, session_id))""")
+            if columns and "session_id" not in columns:
+                self._conn.execute("""INSERT INTO tenant_sandboxes (user_id, session_id, payload)
+                    SELECT user_id, 'default', payload FROM tenant_sandboxes_legacy""")
+                self._conn.execute("DROP TABLE tenant_sandboxes_legacy")
 
     @staticmethod
     def _decode(payload: str) -> SandboxRecord:
@@ -143,34 +155,38 @@ class SQLiteSandboxStore(InMemorySandboxStore):
         value["state"] = SandboxState(value["state"])
         return SandboxRecord(**value)
 
-    def get(self, user_id: str) -> Optional[SandboxRecord]:
+    def get(self, user_id: str, *, session_id: str = "default") -> Optional[SandboxRecord]:
         with self._lock:
-            row = self._conn.execute("SELECT payload FROM tenant_sandboxes WHERE user_id=?", (user_id,)).fetchone()
+            row = self._conn.execute("SELECT payload FROM tenant_sandboxes WHERE user_id=? AND session_id=?",
+                                     (user_id, session_id)).fetchone()
             return self._decode(row[0]) if row else None
 
-    def reserve(self, user_id: str, capacity: int, duration: float) -> SandboxRecord:
+    def reserve(self, user_id: str, capacity: int, duration: float, *,
+                session_id: str = "default") -> SandboxRecord:
         with self._lock, self._conn:
             self._conn.execute("BEGIN IMMEDIATE")
             count = self._conn.execute("SELECT count(*) FROM tenant_sandboxes").fetchone()[0]
-            item = _reserve(self.get(user_id), user_id, capacity, count, duration)
-            self._conn.execute("INSERT OR REPLACE INTO tenant_sandboxes VALUES (?, ?)",
-                               (user_id, json.dumps(asdict(item))))
+            item = _reserve(self.get(user_id, session_id=session_id), user_id, capacity, count, duration, session_id)
+            self._conn.execute("INSERT OR REPLACE INTO tenant_sandboxes VALUES (?, ?, ?)",
+                               (user_id, session_id, json.dumps(asdict(item))))
             return item
 
     def _change(self, record: SandboxRecord, action: str, remote: Optional[Dict[str, Any]] = None,
                 duration: float = 0) -> bool:
         with self._lock, self._conn:
             self._conn.execute("BEGIN IMMEDIATE")
-            item = self.get(record.user_id)
+            item = self.get(record.user_id, session_id=record.session_id)
             # Apply the same transition rules under a database write reservation.
-            self._records = {record.user_id: item} if item else {}
+            self._records = {(record.user_id, record.session_id): item} if item else {}
             changed = super()._change(record, action, remote, duration)
             if changed:
                 if action == "remove":
-                    self._conn.execute("DELETE FROM tenant_sandboxes WHERE user_id=?", (record.user_id,))
+                    self._conn.execute("DELETE FROM tenant_sandboxes WHERE user_id=? AND session_id=?",
+                                       (record.user_id, record.session_id))
                 else:
-                    self._conn.execute("UPDATE tenant_sandboxes SET payload=? WHERE user_id=?",
-                                       (json.dumps(asdict(self._records[record.user_id])), record.user_id))
+                    self._conn.execute("UPDATE tenant_sandboxes SET payload=? WHERE user_id=? AND session_id=?",
+                                       (json.dumps(asdict(self._records[(record.user_id, record.session_id)])),
+                                        record.user_id, record.session_id))
             self._records = {}
             return changed
 
