@@ -250,3 +250,114 @@ def test_invalid_remote_id_never_reaches_transport(invalid):
 
     with pytest.raises(ValueError, match="identifier"):
         provider(unexpected).kill({"sandboxID": invalid})
+
+
+@pytest.mark.parametrize("platform", ["", "other", "LOCAL", " local "])
+def test_unknown_file_platform_fails_at_construction(platform):
+    with pytest.raises(ValueError, match="SANDBOX_FILE_PLATFORM"):
+        provider(lambda request: httpx.Response(201, json=remote()), file_platform=platform)
+
+
+def test_local_creation_mounts_only_the_authenticated_owners_persistent_directory(tmp_path):
+    from dataclasses import replace
+
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(201, json=remote())
+
+    backend = provider(handler, file_platform="local", file_root=str(tmp_path),
+                       host_file_root="/data/shared/harness")
+    alice = backend.create(replace(record(), user_id="alice"))
+    bob = backend.create(replace(record(), user_id="bob"))
+    mounts = [json.loads(json.loads(request.content)["metadata"]["host-mount"])
+              for request in requests]
+    assert mounts == [
+        [{"hostPath": "/data/shared/harness/user-alice", "mountPath": "/workspace", "readOnly": False}],
+        [{"hostPath": "/data/shared/harness/user-bob", "mountPath": "/workspace", "readOnly": False}],
+    ]
+    assert alice["_harness_workspace"]["key"] != bob["_harness_workspace"]["key"]
+    for user_id, actual in (("alice", alice), ("bob", bob)):
+        workspace = actual["_harness_workspace"]
+        assert (tmp_path / ("user-" + user_id) / ".harness-workspace").read_text().strip() == workspace["marker"]
+        assert workspace["host_path"] == "/data/shared/harness/user-" + user_id
+
+
+def test_deleting_local_sandbox_preserves_its_persistent_files(tmp_path):
+    def handler(request):
+        return httpx.Response(204) if request.method == "DELETE" else httpx.Response(201, json=remote())
+
+    backend = provider(handler, file_platform="local", file_root=str(tmp_path),
+                       host_file_root="/data/shared/harness")
+    actual = backend.create(record())
+    saved = tmp_path / "user-owner" / "saved.txt"
+    saved.write_text("persistent contents", encoding="utf-8")
+    backend.kill(actual)
+    assert saved.read_text(encoding="utf-8") == "persistent contents"
+    replacement = backend.create(record())
+    assert replacement["_harness_workspace"] == actual["_harness_workspace"]
+
+
+@pytest.mark.parametrize("change", ["platform", "file_root", "host_file_root", "owner"])
+def test_existing_workspace_rejects_storage_or_owner_change(tmp_path, change):
+    from dataclasses import replace
+    from agent.errors import RecoverableToolError
+
+    settings = {"file_platform": "local", "file_root": str(tmp_path / "original"),
+                "host_file_root": "/data/shared/harness"}
+    handler = lambda request: httpx.Response(201, json=remote())
+    original = provider(handler, **settings)
+    saved = replace(record(), remote=original.create(record()))
+    provider(handler, **settings).validate_workspace(saved)
+    if change == "platform":
+        settings["file_platform"] = "sandbox"
+    elif change == "file_root":
+        settings["file_root"] = str(tmp_path / "replacement")
+    elif change == "host_file_root":
+        settings["host_file_root"] = "/data/shared/other"
+    else:
+        saved = replace(saved, user_id="different-owner")
+    with pytest.raises(RecoverableToolError, match="configuration changed"):
+        provider(handler, **settings).validate_workspace(saved)
+
+
+def test_legacy_sandbox_reuses_default_storage_but_rejects_switch_to_local(tmp_path):
+    from dataclasses import replace
+    from agent.errors import RecoverableToolError
+
+    handler = lambda request: httpx.Response(201, json=remote())
+    saved = replace(record(), remote=remote())
+    provider(handler).validate_workspace(saved)
+    local = provider(handler, file_platform="local", file_root=str(tmp_path),
+                     host_file_root="/data/shared/harness")
+    with pytest.raises(RecoverableToolError, match="configuration changed"):
+        local.validate_workspace(saved)
+    assert not list(tmp_path.iterdir())
+
+
+def test_local_execution_checks_mount_identity_before_dispatching_guest_user_code(tmp_path):
+    requests = []
+
+    def data_handler(request):
+        requests.append(request)
+        return httpx.Response(200, json={"type": "stdout", "text": "done"})
+
+    backend = provider(execution_handler(data_handler), file_platform="local",
+                       file_root=str(tmp_path), host_file_root="/data/shared/harness")
+    actual = {**remote(), "_harness_workspace": backend.files.prepare("owner")}
+    backend.execute(actual, "python", {"code": "print('guest-only')"}, 2)
+    source = json.loads(requests[0].content)["code"]
+    assert actual["_harness_workspace"]["marker"] in source
+    assert source.index("Local workspace mount is unavailable") < source.index("exec(compile")
+    assert "print('guest-only')" not in source
+
+
+def test_local_execution_without_mount_identity_never_dispatches_guest_user_code(tmp_path):
+    def unexpected(request):
+        raise AssertionError("Guest execution must require the mounted workspace identity.")
+
+    backend = provider(execution_handler(unexpected), file_platform="local", file_root=str(tmp_path),
+                       host_file_root="/data/shared/harness")
+    with pytest.raises(ValueError, match="workspace identity is missing"):
+        backend.execute(remote(), "python", {"code": "pass"}, 2)

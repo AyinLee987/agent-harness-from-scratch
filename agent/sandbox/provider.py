@@ -13,6 +13,8 @@ from typing import Any, Dict, List, Optional, Protocol
 
 import httpx
 
+from ..errors import RecoverableToolError
+from .files import SandboxFiles
 from .store import SandboxRecord
 
 
@@ -21,6 +23,7 @@ class SandboxCreationRejected(ValueError):
 
 
 class SandboxProvider(Protocol):
+    def validate_workspace(self, record: SandboxRecord) -> None: ...
     def create(self, record: SandboxRecord) -> Dict[str, Any]: ...
     def execute(self, remote: Dict[str, Any], operation: str, payload: Dict[str, str],
                 timeout: float) -> Dict[str, Any]: ...
@@ -34,6 +37,9 @@ class InMemorySandboxProvider:
     def __init__(self) -> None:
         self.sandboxes: Dict[str, Dict[str, Any]] = {}
         self._lock = threading.RLock()
+
+    def validate_workspace(self, record: SandboxRecord) -> None:
+        pass
 
     def create(self, record: SandboxRecord) -> Dict[str, Any]:
         with self._lock:
@@ -147,7 +153,9 @@ class CubeSandboxProvider:
                  sandbox_domain: str = "cube.app", request_timeout: float = 5,
                  idle_seconds: int = 900, cpu_count: int = 2, memory_mb: int = 1024,
                  allow_internet_access: bool = False, max_output_bytes: int = 65536,
-                 transport: Optional[httpx.BaseTransport] = None) -> None:
+                 transport: Optional[httpx.BaseTransport] = None,
+                 file_platform: str = "sandbox", file_root: str = "data/sandbox_files",
+                 host_file_root: Optional[str] = None) -> None:
         from cubesandbox import Config
 
         if not api_url or not template_id:
@@ -169,6 +177,7 @@ class CubeSandboxProvider:
         self.allow_internet_access = allow_internet_access
         self.max_output_bytes = max_output_bytes
         self._transport = transport
+        self.files = SandboxFiles(file_platform, file_root, host_file_root)
 
     def _request(self, method: str, path: str, payload: Optional[Dict[str, Any]] = None,
                  missing_ok: bool = False, timeout: Optional[float] = None) -> Any:
@@ -202,14 +211,36 @@ class CubeSandboxProvider:
             raise ValueError("CubeSandbox returned an invalid sandbox identifier.")
         return value
 
+    def validate_workspace(self, record: SandboxRecord) -> None:
+        if not record.remote:
+            return
+        saved = record.remote.get("_harness_workspace")
+        expected = self.files.signature(record.user_id) if self.files.file_platform == "local" else None
+        actual = saved.get("key") if isinstance(saved, dict) else None
+        if actual != expected:
+            raise RecoverableToolError(
+                "Sandbox file storage configuration changed. Restore the previous setting to "
+                "export any needed files, then delete the old sandbox before switching storage."
+            )
+
     def create(self, record: SandboxRecord) -> Dict[str, Any]:
+        workspace = None
+        metadata = {"harness_slot": record.sandbox_id, "harness_owner": record.user_id}
+        if self.files.file_platform == "local":
+            try:
+                workspace = self.files.prepare(record.user_id)
+            except (OSError, ValueError) as exc:
+                raise SandboxCreationRejected("Local sandbox workspace could not be prepared.") from exc
+            metadata["host-mount"] = json.dumps([
+                {"hostPath": workspace["host_path"], "mountPath": "/workspace", "readOnly": False},
+            ])
         network: Dict[str, Any] = {"allowPublicTraffic": False}
         if not self.allow_internet_access:
             network["denyOut"] = ["0.0.0.0/0", "::/0"]
         try:
             remote = self._request("POST", "/sandboxes", {
                 "templateID": self.config.template_id, "timeout": self.idle_seconds,
-                "metadata": {"harness_slot": record.sandbox_id, "harness_owner": record.user_id},
+                "metadata": metadata,
                 "allow_internet_access": self.allow_internet_access, "network": network,
                 "lifecycle": {"onTimeout": "kill", "autoResume": False},
             })
@@ -220,6 +251,9 @@ class CubeSandboxProvider:
                 ) from exc
             raise
         self._remote_id(remote)
+        # Persist the storage identity with the lease; switches must not erase an old workspace.
+        if workspace is not None:
+            remote["_harness_workspace"] = workspace
         # Validate allocation in execute, after the manager persists the remote ID.
         return remote
 
@@ -268,7 +302,13 @@ class CubeSandboxProvider:
                 ), follow_redirects=False, trust_env=False, headers=headers,
                 event_hooks={"response": [bound_response]},
             )
-            result = sandbox.run_code(_guest_code(operation, payload, self.max_output_bytes),
+            marker = None
+            if self.files.file_platform == "local":
+                workspace = remote.get("_harness_workspace")
+                if not isinstance(workspace, dict) or not workspace.get("marker"):
+                    raise ValueError("Local sandbox workspace identity is missing.")
+                marker = workspace["marker"]
+            result = sandbox.run_code(_guest_code(operation, payload, self.max_output_bytes, marker),
                                       timeout=_remaining(deadline))
             _remaining(deadline)
             error = result.error
@@ -300,7 +340,8 @@ class CubeSandboxProvider:
         return matched
 
 
-def _guest_code(operation: str, payload: Dict[str, str], maximum: int) -> str:
+def _guest_code(operation: str, payload: Dict[str, str], maximum: int,
+                workspace_marker: Optional[str] = None) -> str:
     """Encode user content as data; this source is executed only inside the VM."""
     data = base64.b64encode(json.dumps(payload).encode("utf-8")).decode("ascii")
     prefix = (
@@ -308,6 +349,12 @@ def _guest_code(operation: str, payload: Dict[str, str], maximum: int) -> str:
         "_hw = _hp.Path('/workspace'); _hw.mkdir(exist_ok=True); _ho.chdir(_hw)\n"
         f"_hd = _hj.loads(_hb.b64decode('{data}'))\n"
     )
+    if workspace_marker is not None:
+        prefix += (
+            f"_hm = {workspace_marker!r}\n"
+            "if not (_hw / '.harness-workspace').is_file() or (_hw / '.harness-workspace').read_text(encoding='ascii').strip() != _hm:\n"
+            "    raise RuntimeError('Local workspace mount is unavailable; user code was not executed.')\n"
+        )
     if operation == "python":
         return prefix + "exec(compile(_hd['code'], '<sandbox>', 'exec'), globals())\n"
     if operation == "shell":

@@ -26,7 +26,7 @@ auth:
 
 sandbox:
   # Set ENABLE_SANDBOX=1 and Cube deployment variables in .env to enable.
-  max_active: 4
+  max_active: 2
   # One operation at a time per authenticated user; includes VM creation.
   execution_seconds: 60
   idle_seconds: 900

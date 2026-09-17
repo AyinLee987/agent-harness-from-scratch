@@ -64,6 +64,15 @@ class SandboxManager:
             record = self.store.reserve(user_id, self.max_active,
                                         max(0.01, deadline - time.monotonic()) + self.request_timeout * 4)
 
+            try:
+                self.provider.validate_workspace(record)
+            except BaseException:
+                if record.remote:
+                    self.store.idle(record, self.idle_seconds)
+                else:
+                    self.store.remove(record)
+                raise
+
             def invoke() -> None:
                 remote = dict(record.remote)
                 creation_started = False

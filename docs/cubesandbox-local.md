@@ -3,8 +3,11 @@
 The harness already supplies the account-bound adapter and tools. Deployment has
 two parts: CubeSandbox services in Linux, and the Python harness connecting from
 Windows. Installing `requirements-sandbox.txt` installs the client dependency; it
-does not deploy the service. This guide was checked against upstream documentation
-on 2026-09-13. A live cluster test is still required.
+does not deploy the service. This generic guide was checked against upstream
+documentation on 2026-09-13. The local WSL installation passed a real cluster
+test on 2026-09-17; use the [verified WSL runbook](cubesandbox-wsl.md) for its
+actual ports, template, startup procedure, and verification limits. A separate
+deployment still requires its own live cluster test.
 
 ## 1. Prepare WSL Linux
 

@@ -1466,6 +1466,9 @@ def _build_sandbox_provider() -> CubeSandboxProvider:
         request_timeout=settings.request_timeout_seconds, idle_seconds=settings.idle_seconds,
         cpu_count=settings.max_cpu_count, memory_mb=settings.max_memory_mb,
         allow_internet_access=settings.allow_internet_access, max_output_bytes=settings.max_output_bytes,
+        file_platform=os.getenv("SANDBOX_FILE_PLATFORM", "sandbox"),
+        file_root=str(_Path(__file__).resolve().parent.parent / os.getenv("SANDBOX_FILE_ROOT", "data/sandbox_files")),
+        host_file_root=os.getenv("CUBE_HOST_FILE_ROOT") or None,
     )
 
 

@@ -8,8 +8,9 @@ Logging in does not allocate a VM.
 
 ## Configure a cluster
 
-For this repository's Windows/WSL setup, follow the
-[local connection walkthrough](cubesandbox-local.md).
+For this repository's Windows/WSL installation verified on 2026-09-17, use the
+[verified WSL runbook](cubesandbox-wsl.md). The
+[local connection walkthrough](cubesandbox-local.md) covers a generic setup.
 
 ```powershell
 python -m pip install -r requirements-sandbox.txt
@@ -46,7 +47,7 @@ explicit remote execution path.
 
 ```yaml
 sandbox:
-  max_active: 4
+  max_active: 2
   execution_seconds: 60
   idle_seconds: 900
   request_timeout_seconds: 5
@@ -151,3 +152,8 @@ This creates two disposable workspaces, verifies separate files, times out an
 infinite Python loop, and deletes only its own test workspaces. It does not
 provision application accounts. A successful output is required before claiming
 that the real Cube deployment was verified.
+
+## File storage modes
+
+See [sandbox file placement](sandbox-file-platform.md) for `SANDBOX_FILE_PLATFORM=local`
+and `sandbox`, per-account directories, WSL setup, and safe mode switching.

@@ -7,6 +7,7 @@ import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from pathlib import Path
 
 import httpx
 import pytest
@@ -113,3 +114,25 @@ def test_sandbox_cannot_start_without_accounts(monkeypatch):
     monkeypatch.setattr(server, "CONFIG", replace(AgentConfig(), auth=AuthConfig(enabled=False)))
     with pytest.raises(ValueError, match="authentication"):
         server._start_sandbox()
+
+
+@pytest.mark.parametrize("configured", [False, True])
+def test_provider_builder_loads_file_storage_environment(monkeypatch, tmp_path, configured):
+    captured = {}
+
+    def build(**settings):
+        captured.update(settings)
+        return object()
+
+    monkeypatch.setattr(server, "CubeSandboxProvider", build)
+    names = ("SANDBOX_FILE_PLATFORM", "SANDBOX_FILE_ROOT", "CUBE_HOST_FILE_ROOT")
+    for name in names:
+        monkeypatch.delenv(name, raising=False)
+    if configured:
+        monkeypatch.setenv("SANDBOX_FILE_PLATFORM", "local")
+        monkeypatch.setenv("SANDBOX_FILE_ROOT", str(tmp_path))
+        monkeypatch.setenv("CUBE_HOST_FILE_ROOT", "/data/shared/harness")
+    server._build_sandbox_provider()
+    assert captured["file_platform"] == ("local" if configured else "sandbox")
+    assert Path(captured["file_root"]) == (tmp_path if configured else Path(server.__file__).resolve().parent.parent / "data/sandbox_files")
+    assert captured["host_file_root"] == ("/data/shared/harness" if configured else None)
