@@ -49,7 +49,7 @@ flowchart TD
     F --> G[Merge overlapping source windows]
     G --> H{Complete rendered windows fit the budget?}
     H -->|Yes| I[Deliver text, source positions, and citations]
-    H -->|Only some fit| J[Omit whole windows and mark insufficient]
+    H -->|Not all fit| J["Omit whole windows<br/>Only sufficient becomes insufficient<br/>Preserve conflicting, stale, and other states"]
     I --> K[Record actual delivered evidence]
     J --> K
 ```

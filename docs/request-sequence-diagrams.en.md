@@ -1,6 +1,6 @@
 # Agent Harness: Sequence Diagrams from User Question to Response
 
-Verified against the local implementation on 2026-09-06. These diagrams cover the main reachable branches and error exits of a question-answering request, rather than every exception type in third-party libraries. Initialization, corpus ingestion, and memory-management endpoints do not run on every question.
+Verified against the local implementation on 2026-09-17. These diagrams cover the main reachable branches and error exits of a question-answering request, rather than every exception type in third-party libraries. Initialization, corpus ingestion, and memory-management endpoints do not run on every question.
 
 Reading guide: solid arrows indicate calls; dashed arrows indicate returns. `alt` marks alternative branches, `opt` marks conditional behavior, and `loop` marks repetition. A stop branch ends its enclosing run; it does not continue through subsequent normal-path steps. Components with the same name across diagrams represent the same responsibility, not additional services.
 
@@ -27,6 +27,11 @@ sequenceDiagram
             G-->>A: GatewayError
             A-->>U: HTTP 429 / 503
         else Admission granted
+            opt Skills enabled
+                A->>A: Parse explicit dollar-name selections from the original question
+                A->>A: Validate explicit names and selection limit before routing
+                Note over A,R: Invalid explicit selection returns HTTP 422 without a router model call
+            end
             A->>R: Plan question with enabled Skill name/description catalog
             alt Router disabled
                 R-->>A: ReAct with initial RAG injection allowed
@@ -36,9 +41,8 @@ sequenceDiagram
                 R-->>A: ReAct with original question, no mandatory initial retrieval
             end
             opt Skills enabled
-                A->>A: Resolve explicit dollar-name requests from the original question
-                A->>A: Validate names and limits, merge with router selection
-                Note over A,R: Unknown explicit name or excessive explicit selection returns HTTP 422
+                A->>A: Re-resolve original explicit selections and merge valid router selections
+                Note over A,R: Explicit selections have priority and survive disabled or failed routing
                 A->>A: Selected Skill disables direct, preserves needs_retrieval
             end
             opt direct route, act_on_direct enabled, and no selected Skill
@@ -55,6 +59,14 @@ sequenceDiagram
                 L->>L: Prepare context and execute loop, Diagrams 2-7
                 L-->>A: answer / stop_reason / usage / trajectory
             end
+            alt JSON endpoint
+                A->>A: Close Worker runtime and leave the execution thread's admission context
+                A->>G: Release slot before checkpoint or conversation persistence
+            else SSE endpoint
+                A->>A: Close Worker runtime before saving checkpoint or final conversation output
+                Note over A,U: Answer or error events may already have been emitted during iteration
+                Note over A,G: StreamLifetime retains admission through stream delivery and persistence
+            end
             alt Suspended while waiting for background Jobs
                 A->>S: Save checkpoint, cursor, and pending_job_ids
                 A-->>U: suspended, run_id, and resume endpoint
@@ -66,7 +78,11 @@ sequenceDiagram
             else Unhandled exception
                 A-->>U: Request fails, SSE may disconnect after headers are sent
             end
-            A->>G: Release slot after execution resources are cleaned up
+            opt SSE endpoint completes, fails, or disconnects
+                A->>A: StreamLifetime.aclose attempts runtime cleanup
+                A->>G: Exit admission even if a cleanup callback fails
+            end
+            Note over A,G: Unfinished cleanup retains execution ownership, not the Gateway slot
         end
     end
 ```
@@ -84,6 +100,7 @@ sequenceDiagram
     participant X as BM25 and Dense
     participant D as Document and Chunk Repository
     participant K as Reranker
+    participant F as Evidence Context Assembly
     L->>R: Initial question or medical_evidence_search
     opt Query decomposition enabled
         R->>Q: Identify single-hop, independent, or dependent subquestions
@@ -107,7 +124,7 @@ sequenceDiagram
             R->>R: retrieval_failed
         else At least one retriever returns
             Note over R,X: An empty result list is a completed retrieval, not a component failure
-            R->>R: RRF fusion and deduplication by content hash
+            R->>R: RRF fusion and candidate deduplication by chunk_id
             loop Each candidate child chunk
                 R->>D: get_chunk(child_id) and get_document(document_id)
                 D-->>R: Child chunk and document
@@ -134,12 +151,32 @@ sequenceDiagram
             end
         end
     end
-    R-->>L: Evidence state, child text, citations, gaps, and degraded components
-    Note over L,R: Parent chunks are attached to Evidence, formatter does not inject parent text
+    R-->>L: EvidenceBundle with chunks, parents, citations, status, gaps, and degraded components
+    L->>F: assemble_evidence_context with the context token budget
+    loop Each selected evidence item
+        alt v5 plain-text chunk with context_spans
+            F->>F: Verify the neighboring source window within the same document and parent
+            F->>F: Read the exact window from normalized source text
+        else Legacy or non-plain chunk
+            F->>F: Use the retrieved child chunk text
+        end
+    end
+    F->>F: Merge overlapping expandable windows from the same document and parent
+    F->>F: Select complete windows that fit the token budget, without clipping source text
+    opt A requested window is omitted or cannot be verified
+        F->>F: Record omitted chunk IDs and add an omission notice
+        F->>F: Change sufficient to insufficient, preserve other evidence states
+    end
+    alt Even the remaining metadata exceeds the budget
+        F-->>L: Raise context assembly error
+    else Context fits
+        F-->>L: Delivered text, citations, included and omitted IDs, and final evidence state
+    end
+    Note over L,F: v5 expands selected neighboring windows, not the entire parent by default
     Note over L,R: Prompts require citations and disclosure of gaps or conflicts, not hard factual verification
 ```
 
-During prior ingestion, sections become parent chunks and their contents are split into child chunks. Each child stores `parent_chunk_id`. Both levels are persisted, while BM25/Dense index only child chunks. The current `parallel` decomposition label denotes logical independence, not concurrent scheduling.
+During prior ingestion, sections become parent chunks and their contents are split into child chunks. Each child stores `parent_chunk_id`. Both levels are persisted, while BM25/Dense index only child chunks. The default v5 plain-text format records core source spans and neighboring `context_spans`; context assembly validates these windows against the stored source, merges overlaps, and delivers whole windows within its token budget. Legacy or non-plain chunks retain their child text. Retrieval status and delivered-context status can differ when a window is omitted. The current `parallel` decomposition label denotes logical independence, not concurrent scheduling.
 
 ## 3. Context Preparation and the ReAct Main Loop
 
@@ -195,6 +232,9 @@ sequenceDiagram
                 L->>L: llm_unavailable, retain existing trajectory
             else Permanent or unclassified model exception
                 L-->>A: Propagate exception for endpoint failure cleanup
+            else Abnormal finish_reason or tool_calls finish without tool calls
+                L->>L: Stop with llm_output_truncated / llm_content_filtered / llm_incomplete_response
+                Note over L,T: Do not execute any tools from this incomplete response
             else Valid response in a reflection round
                 L->>L: No tools offered this round, record an unexecuted plan
                 L->>L: Restore tools next round, report zero tools executed in reflection
@@ -316,7 +356,9 @@ sequenceDiagram
             L->>L: Record tool_result before advancing the cursor
         else Recoverable error
             D-->>L: Error observation
-            L->>L: Bounded retry / Tool-free reflection, stop at limit
+            L->>L: Record the failed result, advance the cursor, and finish the tool batch
+            L->>L: Force the next reasoning round to run without tools
+            Note over L,D: Retry counters change error hints, global budgets and loop detection decide when to stop
         else Fatal error
             D-->>L: FatalToolError
             L->>L: fatal_tool_error or tool_timeout
@@ -364,11 +406,16 @@ sequenceDiagram
             W2->>W2: Execute its own ReAct loop
             W2-->>O: Report, trajectory, usage, and stop_reason
         and Leader inspection and control
-            L->>O: get_subagent_status or wait_subagents
-            alt All selected tasks are terminal
-                O-->>L: succeeded / failed / cancelled / timed_out and results
-            else Wait window expires with unfinished tasks
-                O-->>L: RecoverableToolError, Leader decides next action
+            alt Inspect one task
+                L->>O: get_subagent_status(task_id)
+                O-->>L: Current snapshot immediately, including pending or running and any available result
+            else Wait for selected tasks
+                L->>O: wait_subagents(task_ids, timeout)
+                alt All selected tasks are terminal
+                    O-->>L: succeeded / failed / cancelled / timed_out and results
+                else Wait window expires with unfinished tasks
+                    O-->>L: RecoverableToolError, Leader decides next action
+                end
             end
             opt Explicit cancellation or subtask timeout
                 L->>O: cancel_subagent or runtime-triggered timeout
@@ -448,6 +495,7 @@ sequenceDiagram
                         Note over A,L: Validate Skill versions against the deployment snapshot before pending tools
                         alt context_integrity and preparation_failed
                             L-->>A: Preparation stopped before model or tool execution
+                            A->>A: Finish runtime cleanup and exit admission
                             A->>C: Release matching claim, retain original checkpoint
                             A-->>U: Same run_id, resume_available=true, resume_message
                             Note over U,C: Restore matching Skill deployment, then retry resume
@@ -455,19 +503,25 @@ sequenceDiagram
                             L->>J: Retry unfinished await_jobs from the cursor
                             J-->>L: Actual Job states and results, or another SuspendRun
                             L->>L: Do not replay completed calls, finish pending tools before calling model
-                            alt Suspends again
-                                L-->>A: New checkpoint
+                            L-->>A: Result, suspension, cancellation, or exception
+                            A->>A: Attempt runtime cleanup, then exit admission
+                            alt Cleanup remains unfinished or an unknown failure has no confirmed cancellation
+                                Note over A,C: Retain claim, including cancellation with unfinished cleanup
+                                Note over U,C: Verify old executor stopped and reconcile external effects before manual release
+                            else Suspends again after cleanup
                                 A->>C: Update checkpoint and release matching claim
                                 A-->>U: suspended
-                            else Run returns a terminal result
-                                L-->>A: Run result
+                            else Cancelled result or request control cancelled after cleanup
+                                A->>C: Mark INTERRUPTED, clear checkpoint and pending_job_ids, release matching claim
+                                Note over U,C: The original task may be restarted, the old execution cannot be resumed
+                                A-->>U: Cancelled result or request failure, delivery may be interrupted
+                            else Run returns another terminal result
+                                A->>A: Persist conversation according to result semantics
                                 A->>C: Consume checkpoint with matching owner + revision
                                 Note over A,C: Integrity failure after execution does not retain a replayable old checkpoint
                                 A-->>U: Result, business task may still have failed
-                            else Execution outcome unknown or process crashes
-                                Note over A,C: Retain claim, no automatic expiry or takeover
-                                Note over U,C: Verify old executor stopped and reconcile external effects before manual release
                             end
+                            Note over A,C: A process crash bypasses cleanup and retains the claim, no automatic expiry or takeover
                         end
                     end
                 end
@@ -654,29 +708,46 @@ sequenceDiagram
     end
     L-->>A: RUN_COMPLETED / Run result
     alt JSON endpoint
-        opt Not suspended and conversation_id provided
-            A->>S: record_turn, possibly including a stop explanation
+        A->>A: Close Worker runtime in the execution thread
+        A->>G: Exit admission before checkpoint or conversation persistence
+        alt Suspended
+            A->>S: Save checkpoint, cursor, and pending_job_ids
+        else conversation_id provided
+            A->>S: record_turn or record user message plus limit feedback
         end
         A-->>U: RunResponse
     else SSE normal completion
         A-->>U: answer
+        A->>A: Close Worker runtime while StreamLifetime still owns admission
         opt conversation_id provided
             A->>S: Record actual final answer
         end
         A-->>U: done, including main-task and subtask terminal states
-    else SSE controlled stop
-        A-->>U: error + done, or suspended + done for suspension
-        Note over A,S: Regular Leader stops without a successful answer do not append an assistant answer
+    else SSE suspended
+        A->>A: Close Worker runtime while StreamLifetime still owns admission
+        A->>S: Save checkpoint, cursor, and pending_job_ids
+        A-->>U: suspended with resumable run_id, then done
+    else SSE other controlled stop
+        A-->>U: error, unless an execution error was already reported
+        A->>A: Close Worker runtime while StreamLifetime still owns admission
+        opt Limit stop with conversation_id
+            A->>S: Record limit feedback linked to the user message
+        end
+        A-->>U: done
+        Note over A,S: Regular Leader stops without a successful answer do not append a partial model answer
     else Unhandled exception or disconnect
         Note over A,U: Delivery of error / done is not guaranteed
     end
-    A->>A: finally cleanup, cancel/drain blocking calls still in flight
+    opt SSE completion, failure, or disconnect
+        A->>A: StreamLifetime.aclose runs remaining cleanup callbacks
+        A->>G: Exit admission even if a cleanup callback fails
+    end
     Note over A,L: SSE disconnect neither cancels background Jobs automatically nor creates a checkpoint
-    A->>G: Release execution slot after resource cleanup
+    Note over A,G: Incomplete cleanup retains the execution claim, not the Gateway slot
     Note over L,A: Core emits RunEvent and structured logs, evaluation adapters can record JSONL Spans and full traces
 ```
 
-Cancelling the wait for synchronous `/api/run` also cannot automatically kill its thread. The actual execution thread's context owns the admission slot. The resume endpoint retains execution ownership until the outcome is known. Direct SSE has a separate buffered response branch; not every output guarantee of the regular Leader path applies to it unconditionally.
+Cancelling the wait for synchronous `/api/run` also cannot automatically kill its thread. The actual execution thread's context owns admission and exits it before endpoint-level checkpoint or conversation persistence. SSE keeps admission until `StreamLifetime` closes. Both paths exit admission even when runtime cleanup reports failure; unfinished resources retain execution ownership separately. On resume, cancellation after completed cleanup marks the run `INTERRUPTED`, clears replay state, and releases its claim, while unfinished cleanup or an unknown outcome retains the claim. Direct SSE has a separate buffered response branch; not every output guarantee of the regular Leader path applies to it unconditionally.
 
 ## Implementation Scope and Important Interview Distinctions
 
@@ -689,7 +760,7 @@ Cancelling the wait for synchronous `/api/run` also cannot automatically kill it
 | Hard timeouts for regular tools | Require explicit process isolation and a declaration that the tool is safe to isolate |
 | Stagnation and pagination control | Require configured read/pagination semantics, not enabled for every tool by default |
 | Cross-turn budgets | Require application-managed ledger reuse; the same conversation ID does not imply a shared cumulative budget |
-| RAG parent chunks | Mapping and lookup exist; the current formatter injects only child text |
+| RAG parent chunks | v5 plain-text context expands verified neighboring source windows and merges overlaps within a token budget; legacy or non-plain chunks retain child text |
 | Evidence states | Heuristic checks and response rules, not hard guarantees of factual correctness or business authorization |
 | Full traces | Core events/logs and evaluation JSONL Spans are not the same default persistence switch |
 | Skills | Opt-in local, read-only workflow packages for Leader and fallback generalist; bounded loading, protected instructions, independent activation state; specialist Workers do not inherit them |

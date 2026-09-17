@@ -66,13 +66,18 @@ sequenceDiagram
     participant L as Leader ReAct
     participant R as RAG / Other authorized tools
     U->>A: Question, optionally with explicit $skill-name
-    A->>S: Get the name and description catalog
-    A->>A: One routing call returns route, normalized, skill_names
-    A->>A: Preserve explicit selections from original input, validate and merge
-    Note over A,L: Selected Skills bypass direct; retain original needs_retrieval
+    A->>A: Parse explicit selections from the original input
+    A->>S: Validate explicit names and the selection limit before routing
+    Note over U,A: Invalid explicit selection returns HTTP 422<br/>No router model call
+    opt Intent routing enabled
+        A->>S: Get the name and description catalog
+        A->>A: One routing call returns route, normalized, skill_names
+    end
+    A->>A: Re-resolve explicit selections and merge valid router selections
+    Note over A,L: Selected Skills bypass direct, retain original needs_retrieval
     A->>L: Create this run's execution context
     L->>S: Load full bodies of selected Skills
-    L->>L: Record active names, versions, and bounded state; protect bodies
+    L->>L: Record active names, versions, and bounded state, protect bodies
     opt Another Skill or reference text is needed during execution
         L->>S: read_skill / read_skill_resource
         S-->>L: Skill activation receipt / One page of resource text
@@ -85,7 +90,7 @@ sequenceDiagram
 
 There are two selection methods:
 
-1. **Explicit selection**: parse `$medical-evidence-answer` from the original user input so model rewriting cannot remove it. When the feature is enabled, unknown explicit names or too many explicit selections return HTTP 422. Explicit names take priority; automatic selections fill only the remaining slots.
+1. **Explicit selection**: parse `$medical-evidence-answer` from the original user input and validate it before any routing model call. When the feature is enabled, unknown explicit names or too many explicit selections return HTTP 422. After routing, resolve selections again from the original input so model rewriting cannot remove them. Explicit names take priority; automatic selections fill only the remaining slots.
 2. **Automatic selection**: with intent routing enabled, include a short catalog in the existing routing model call and return `skill_names`; no extra model request is added just to select Skills. Only valid repository names are accepted.
 
 Valid explicit selections survive disabled or failed routing. Without a routing result, automatic matching is not promised. Selecting a Skill upgrades an otherwise `direct` response to the full Leader path; `retrieval` still retrieves first, and `react` can still call retrieval tools as needed. Skill selection itself does not modify `needs_retrieval`.

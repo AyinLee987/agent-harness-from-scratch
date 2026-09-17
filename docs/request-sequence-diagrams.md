@@ -1,6 +1,6 @@
 # Agent Harness：从用户问题到回答的时序图
 
-核对日期：2026-09-06；Skill 路由、上下文与恢复分支更新于 2026-09-08。以当前本地实现为准，覆盖问答请求的主要可达分支与异常出口，不穷举第三方库的每一种异常类型。初始化、知识入库和记忆管理接口不是每次问答都会运行的步骤。
+核对日期：2026-09-17。以当前本地实现为准，覆盖问答请求的主要可达分支与异常出口，不穷举第三方库的每一种异常类型。初始化、知识入库和记忆管理接口不是每次问答都会运行的步骤。
 
 Skill 的开关、文件格式、读取限制和安全边界见 [Skill 使用指南](skills.md)；模块级架构见 [README](../README.md#overall-architecture)。
 
@@ -27,6 +27,10 @@ sequenceDiagram
             G-->>A: GatewayError
             A-->>U: HTTP 429 / 503
         else 获准执行
+            opt Skills 已启用
+                A->>A: 从原始问题解析显式 dollar-name，先校验名称和数量
+                Note over A,R: 未知或超限立即返回 HTTP 422，不调用 Router
+            end
             A->>R: 规划当前问题，附已启用的 Skill 名称和描述目录
             alt Router 未启用
                 R-->>A: ReAct，允许初始 RAG 注入
@@ -36,9 +40,7 @@ sequenceDiagram
                 R-->>A: 原问题回退 ReAct，不强制初始检索
             end
             opt Skills 已启用
-                A->>A: 从原始用户问题解析显式 dollar-name 请求
-                A->>A: 校验名称和数量，合并模型选中的 Skill
-                Note over A,R: 未知显式名称或显式选择超限返回 HTTP 422
+                A->>A: 再次解析原始问题中的显式选择，合并并校验模型选中的 Skill
                 A->>A: 选中 Skill 时禁止 direct，保留 needs_retrieval
             end
             opt direct、act_on_direct 开启且未选中 Skill
@@ -55,6 +57,15 @@ sequenceDiagram
                 L->>L: 准备上下文并执行循环（图 2—7）
                 L-->>A: answer / stop_reason / usage / trajectory
             end
+            alt JSON 接口
+                A->>A: 尝试清理运行时，随后退出执行线程中的 admission
+                A->>G: 在 checkpoint 或会话持久化前释放名额
+            else SSE 接口
+                A->>A: 在保存 checkpoint 或最终会话输出前清理运行时
+                Note over A,U: answer 或 error 可能已在迭代期间送达
+                Note over A,G: 暂时保留名额，直到 StreamLifetime 关闭
+            end
+            Note over A,S: 正常持久化以清理成功为前提；清理失败转入异常出口并保留执行 claim
             alt 挂起，等待后台 Job
                 A->>S: 保存 checkpoint、游标、pending_job_ids
                 A-->>U: suspended、run_id、恢复入口
@@ -66,7 +77,11 @@ sequenceDiagram
             else 未处理异常
                 A-->>U: 请求失败；已发送 SSE 响应头时可能断流
             end
-            A->>G: 清理执行资源后释放名额
+            opt SSE 响应结束或异常退出
+                A->>A: finally 关闭 StreamLifetime，幂等尝试清理
+                A->>G: 清理回调结束后退出 admission，回调抛错也不跳过
+            end
+            Note over A,G: 清理失败退出时释放 Gateway 名额，但仍保留执行 claim
         end
     end
 ```
@@ -84,6 +99,7 @@ sequenceDiagram
     participant X as BM25 与 Dense
     participant D as 文档与 Chunk 仓库
     participant K as Reranker
+    participant F as 证据上下文组装
     L->>R: 初始问题或 medical_evidence_search
     opt 启用问题拆解
         R->>Q: 判断单跳、独立子问题、依赖子问题
@@ -107,7 +123,7 @@ sequenceDiagram
             R->>R: retrieval_failed
         else 至少一个检索器返回
             Note over R,X: 返回空列表也算检索器完成，不等于组件故障
-            R->>R: RRF 融合、按内容哈希去重
+            R->>R: RRF 按 chunk_id 合并各检索器的排名分数
             loop 每个候选子块
                 R->>D: get_chunk(child_id) 与 get_document(document_id)
                 D-->>R: 子块和文档
@@ -134,12 +150,23 @@ sequenceDiagram
             end
         end
     end
-    R-->>L: 证据状态、子块正文、引用编号、缺失信息和降级组件
-    Note over L,R: 父块已回查并挂到 Evidence；当前 formatter 不注入父块正文
+    R-->>L: EvidenceBundle，含初始证据状态、命中子块、父块与文档
+    L->>F: assemble_evidence_context(bundle)
+    F->>F: 校验 plain_text 的同父邻居窗口与原文、来源范围
+    Note over D,F: v5 纯文本子块预存前后相邻子块范围；无可扩展元数据时保留子块正文
+    F->>F: 合并同文档、同父块中重叠的窗口
+    F->>F: 在 token 预算内选择完整窗口，记录未交付的命中
+    alt 原始状态 sufficient，且有窗口超预算或验证失败
+        F->>F: 交付状态降为 insufficient，附遗漏说明
+    else 没有触发交付降级
+        F->>F: 保留原始证据状态
+    end
+    F-->>L: 交付状态、窗口正文、引用编号、缺失信息和降级组件
+    Note over L,F: 邻居窗口不是整个父章节；元数据本身超预算则报错，不能截断冒充完整交付
     Note over L,R: 提示模型引用、说明不足或冲突；并非已实现答案事实正确性的硬验证
 ```
 
-前置入库时，章节生成父块，章节内部生成子块，每个子块保存 `parent_chunk_id`；父子块都持久化，BM25/Dense 只索引子块。当前 `parallel` 拆解是逻辑独立性标签。
+前置入库时，章节生成父块，章节内部生成子块，每个子块保存 `parent_chunk_id`；父子块都持久化，BM25/Dense 只索引子块。v5 纯文本子块还记录同父块内的邻居窗口，交付时校验来源、合并窗口并按预算选取完整正文，不会无条件注入整个父章节。当前 `parallel` 拆解是逻辑独立性标签。
 
 ## 3. 上下文准备与 ReAct 主循环
 
@@ -195,6 +222,9 @@ sequenceDiagram
                 L->>L: llm_unavailable，保留已有轨迹
             else 永久或未分类模型异常
                 L-->>A: 传播异常，交由接口失败清理
+            else finish_reason 为 length、content_filter、其他非正常值，或 tool_calls 却没有调用
+                L->>L: 以 llm_output_truncated / llm_content_filtered / llm_incomplete_response 停止
+                Note over L,T: 本轮工具一律不执行，响应文本不作为成功最终答案
             else 响应有效且当前是反思回合
                 L->>L: 本轮不提供工具，只记录未执行计划
                 L->>L: 下一轮恢复工具，并提示上轮执行工具数为零
@@ -316,7 +346,9 @@ sequenceDiagram
             L->>L: 记录 tool_result 后推进执行游标
         else 可恢复错误
             D-->>L: 错误观察
-            L->>L: 有界重试 / 无工具反思；达到上限则停止
+            L->>L: 保存错误观察并推进游标，继续本批剩余调用
+            L->>L: 批次完成后安排下一轮无工具反思
+            Note over L: 没有独立的工具重试计数上限；停止仍受全局预算、步数和重复检测约束
         else 致命错误
             D-->>L: FatalToolError
             L->>L: fatal_tool_error 或 tool_timeout
@@ -364,11 +396,16 @@ sequenceDiagram
             W2->>W2: 执行自己的 ReAct 循环
             W2-->>O: 报告、轨迹、usage 和 stop_reason
         and Leader 查询与控制
-            L->>O: get_subagent_status 或 wait_subagents
-            alt 所选任务均达到终态
-                O-->>L: succeeded / failed / cancelled / timed_out 与结果
-            else 等待窗口结束仍未完成
-                O-->>L: RecoverableToolError，Leader 决定下一步
+            alt 查询当前状态
+                L->>O: get_subagent_status(task_id)
+                O-->>L: 立即返回 pending / running / 终态快照，不等待
+            else 等待所选任务结束
+                L->>O: wait_subagents(task_ids, timeout_seconds)
+                alt 所选任务均达到终态
+                    O-->>L: succeeded / failed / cancelled / timed_out 与结果
+                else 等待窗口结束仍未完成
+                    O-->>L: RecoverableToolError，Leader 决定下一步
+                end
             end
             opt 主动取消或子任务超时
                 L->>O: cancel_subagent 或运行时触发 timeout
@@ -448,23 +485,32 @@ sequenceDiagram
                         Note over A,L: 先对照部署快照校验 Skill 版本，再恢复待执行工具
                         alt context_integrity 且 preparation_failed
                             L-->>A: 准备阶段停止，尚未调用模型或工具
-                            A->>C: 释放匹配 claim，保留原 checkpoint
-                            A-->>U: 相同 run_id、resume_available=true、resume_message
-                            Note over U,C: 恢复匹配的 Skill 部署后可再次请求恢复
+                            A->>A: 尝试完成运行时清理，随后退出 admission
+                            alt 清理未完成或抛错
+                                Note over A,C: 保留 claim，不允许再次恢复
+                            else 清理完成
+                                A->>C: 释放匹配 claim，保留原 checkpoint
+                                A-->>U: 相同 run_id、resume_available=true、resume_message
+                                Note over U,C: 恢复匹配的 Skill 部署后可再次请求恢复
+                            end
                         else 准备成功
                             L->>J: 从游标重试未完成的 await_jobs
                             J-->>L: 实际 Job 状态和结果，或再次 SuspendRun
                             L->>L: 已完成调用不重发；补齐剩余工具后再请求模型
-                            alt 再次挂起
+                            alt 再次挂起且资源清理完成
                                 L-->>A: 新 checkpoint
                                 A->>C: 更新 checkpoint 并释放匹配 claim
                                 A-->>U: suspended
-                            else 运行返回终态
+                            else 已取消且执行资源清理完成
+                                L-->>A: cancelled 结果，或已确认的请求取消
+                                A->>C: 保存 INTERRUPTED，清空 checkpoint 与 pending_job_ids，释放匹配 claim
+                                Note over U,C: 保留原任务；可 restart，不可 resume
+                            else 运行返回其他终态且清理完成
                                 L-->>A: 运行结果
                                 A->>C: 按 owner + revision 消费检查点
                                 Note over A,C: 执行后的完整性失败不保留可重放的旧快照
                                 A-->>U: 结果；业务仍可能失败
-                            else 执行结果未知或进程崩溃
+                            else 执行结果未知、清理未完成或进程崩溃
                                 Note over A,C: 保留 claim，不自动过期抢占
                                 Note over U,C: 确认旧执行者停止并核对外部效果，再人工释放
                             end
@@ -641,29 +687,49 @@ sequenceDiagram
     end
     L-->>A: RUN_COMPLETED / 运行结果
     alt JSON 接口
-        opt 非挂起且提供 conversation_id
-            A->>S: record_turn，包含停止说明也可能被记录
+        A->>A: 执行线程清理 runtime，确认资源已停止
+        A->>G: 退出 admission，释放执行名额
+        alt 挂起
+            A->>S: 保存 checkpoint、游标和 pending_job_ids
+        else 非挂起且提供 conversation_id
+            A->>S: 保存会话；限额停止写入 run_outcome 回执，其他结果调用 record_turn
         end
         A-->>U: RunResponse
     else SSE 正常完成
         A-->>U: answer
+        A->>A: close_runtime，确认资源已停止；此时仍持有 admission
         opt 提供 conversation_id
             A->>S: 记录实际最终回答
         end
         A-->>U: done，含主任务和子任务终态
     else SSE 受控停止
-        A-->>U: error + done；挂起则 suspended + done
-        Note over A,S: 普通 Leader 停止没有成功 answer 时不补写助手回答
+        alt 挂起
+            A->>A: close_runtime，确认旧运行时已停止
+            A->>S: 保存 checkpoint、游标和 pending_job_ids
+            A-->>U: suspended，含可恢复 run_id
+        else 其他受控停止
+            A-->>U: error（若执行期尚未发送）
+            A->>A: close_runtime，确认资源已停止
+            opt 限额停止且提供 conversation_id
+                A->>S: 保存 run_outcome 回执，可用于反馈
+            end
+        end
+        Note over A,S: 回执不是成功模型答案；其他无 answer 的 Leader 停止不补写助手回答
+        A-->>U: done
     else 未处理异常或连接中断
+        A->>A: 进入对应接口的异常清理，取消并排空所属阻塞调用
         Note over A,U: 不保证还能发送 error / done
     end
-    A->>A: finally 清理；取消/排空仍在途的阻塞调用
+    opt SSE 路径结束或异常退出
+        A->>A: finally 关闭 StreamLifetime，幂等尝试注册清理
+        A->>G: 清理回调结束后退出 admission，回调抛错也不跳过
+    end
+    Note over A,G: 清理失败退出时释放 Gateway 名额，但仍保留执行 claim
     Note over A,L: 断开 SSE 不等于后台 Job 已取消，也不自动产生 checkpoint
-    A->>G: 完成资源清理后释放执行名额
     Note over L,A: 核心产出 RunEvent 与结构化日志；评估适配器可另记 JSONL Span 和完整轨迹
 ```
 
-同步 `/api/run` 的等待取消也不能自动强杀其线程；执行名额由实际执行线程的上下文管理。恢复端点会保留执行所有权直至执行结果确定。直接 SSE 路径有自己的缓冲返回分支，不能把普通 Leader 的每项输出保证无条件套用过去。
+同步 `/api/run` 的等待取消也不能自动强杀其线程；执行线程先清理运行时并释放 admission，再由接口尾部保存 checkpoint 或会话，已开始的写入仍由请求负责排空。SSE 将 admission 保留到 StreamLifetime 关闭。恢复请求在执行取消且清理完成后保存不可重放的 INTERRUPTED 元数据，结果未知或清理未完成时保留 claim。直接 SSE 路径有自己的缓冲返回分支，不能把普通 Leader 的每项输出保证无条件套用过去。
 
 ## 实现范围与面试时不能混淆的点
 
@@ -676,7 +742,7 @@ sequenceDiagram
 | 普通工具硬超时 | 需要显式选择进程隔离和声明工具可隔离 |
 | 空转与分页治理 | 需要配置读取/分页语义；并非所有工具默认启用 |
 | 跨轮预算 | 需要应用复用账本；相同会话 ID 不等于共享累计预算 |
-| RAG 父块 | 已建立映射和回查；当前 formatter 只注入子块正文 |
+| RAG 父块 | 已建立映射和回查；v5 纯文本交付经校验、合并与预算筛选的同父邻居窗口，不保证交付整个章节 |
 | 证据状态 | 启发式检查加回答规则；不等于事实正确性和业务授权的硬保证 |
 | 全轨迹 | 核心事件/日志与评估 JSONL Span 不是同一个默认存储开关 |
 | Skills | 显式开启的本地只读流程包，由 Leader 和兜底 generalist 使用；读取有界、正文受保护、各自保留激活状态；专用 Worker 不继承 |
