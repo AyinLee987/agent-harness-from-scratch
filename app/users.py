@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import argparse
 import getpass
-import os
 from typing import Optional, Sequence
 
 from dotenv import load_dotenv
 
-from agent.auth import AuthService, SQLiteAuthStore
+from agent.auth import AuthService
+from app import storage
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -20,7 +20,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     password = getpass.getpass("Password (12-128 characters): ")
     if password != getpass.getpass("Confirm password: "):
         parser.error("Passwords do not match.")
-    store = SQLiteAuthStore(os.getenv("AUTH_DB_PATH", "data/auth.sqlite"))
+    store = storage.build_auth_store()
     try:
         user = AuthService(store).provision(args.username, password)
         print("Created account: " + user.username + " (" + user.user_id + ")")

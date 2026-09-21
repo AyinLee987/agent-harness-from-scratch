@@ -57,13 +57,14 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from app.ocr import upload_image
 from app.attachments import UploadedMessage, prepare_upload_message
 from app.attachment_context import AttachmentContextProvider, attachment_task, SANDBOX_FILE_INSTRUCTIONS
+from app import storage
 from app.auth import install_auth
 from app.tenancy import UserJobRunner, conversation_key, memory_subject
 from app.experience import install_experience
 from app.sandbox import install_sandbox
-from agent.auth import AuthService, SQLiteAuthStore, current_user
+from agent.auth import AuthService, current_user
 from agent.sandbox import (
-    SANDBOX_TOOL_NAMES, CubeSandboxProvider, SandboxManager, SQLiteSandboxStore,
+    SANDBOX_TOOL_NAMES, CubeSandboxProvider, SandboxManager,
     create_sandbox_tools,
 )
 from fastapi.middleware.cors import CORSMiddleware
@@ -87,8 +88,6 @@ from agent import (
     JobRunner,
     LongRunningTool,
     RunCheckpoint,
-    SQLiteCheckpointStore,
-    SQLiteJobStore,
     create_job_tools,
     LexicalToolSelector,
     LLMQueryRouter,
@@ -120,9 +119,6 @@ from agent import (
     RAGPipeline,
     SessionContextProvider,
     SessionMemoryStore,
-    SQLiteMemoryRepository,
-    SQLiteRAGRepository,
-    SQLiteSessionStore,
     create_rag_search_tool,
     create_local_tools,
     ReActAgent,
@@ -140,9 +136,8 @@ from agent.async_utils import run_in_thread
 from agent.execution_control import get_execution_control
 from agent.experience.context import ExperienceContextProvider
 from agent.experience.outcomes import is_limit_stop, limit_feedback_message
-from agent.experience.repository import SQLiteExperienceRepository
 from agent.experience.service import ExperienceService
-from agent.memory.dictionary import SemanticDictionary, SQLiteSemanticDictionaryStore
+from agent.memory.dictionary import SemanticDictionary
 from agent.memory.errors import MemoryNotFoundError, MemoryProtectedError
 from agent.memory.models import MemoryCandidate, MemoryProposal, MemoryRecord, RunCompletedEvent
 from agent.mcp.tool import MCPTool
@@ -358,7 +353,7 @@ _SKILL_TOOL_NAMES = ("read_skill", "read_skill_resource")
 MEMORY_NAMESPACE = "default"
 MEMORY_SUBJECT_ID = "web-ui"
 OUTPUT_GUARD = ToolOutputGuard()
-# Swapped for a SQLiteSessionStore in lifespan() startup; kept as a
+# Swapped for a durable store from app.storage in lifespan() startup; kept as a
 # dependency-free default here so importing this module (e.g. from a test
 # that calls route functions directly, bypassing lifespan) never touches
 # disk — see AGENTS.md's rule on production defaulting to durable, tests to
@@ -587,9 +582,7 @@ def _start_rag():
     if not model:
         raise RuntimeError("ENABLE_RAG=1 requires RAG_EMBEDDING_MODEL.")
     from app.rag_ingest import build_rag_embeddings
-    repository_path = _Path(os.getenv("RAG_DB_PATH", "data/rag.sqlite"))
-    repository_path.parent.mkdir(parents=True, exist_ok=True)
-    repository = SQLiteRAGRepository(repository_path)
+    repository = storage.build_rag_repository()
     from app.rag_backends import build_bm25, build_dense_store
     bm25 = build_bm25(repository)
     # Keep handles available to lifespan cleanup even if rebuilding fails.
@@ -701,11 +694,10 @@ def _start_memory():
         or os.getenv("RAG_EMBEDDING_BASE_URL")
         or os.getenv("OPENAI_BASE_URL")
     )
-    db_path = os.getenv("MEMORY_DB_PATH", "data/memory.sqlite")
     embeddings = OpenAICompatibleEmbeddingProvider(
         model=model, api_key=api_key, base_url=base_url, provider_name="memory",
     )
-    repository = SQLiteMemoryRepository(db_path)
+    repository = storage.build_memory_repository()
     dictionary = None
     dictionary_store = None
     try:
@@ -713,9 +705,7 @@ def _start_memory():
             from agent.memory.extraction import LLMMemoryExtractor
             from agent.memory.consolidation import LLMMemoryConsolidator
 
-            dictionary_store = SQLiteSemanticDictionaryStore(
-                os.getenv("MEMORY_DICTIONARY_DB_PATH", "data/memory_dictionary.sqlite")
-            )
+            dictionary_store = storage.build_semantic_dictionary_store()
             dictionary = SemanticDictionary(
                 embeddings, store=dictionary_store, include_common_definitions=True,
             )
@@ -1284,15 +1274,13 @@ def _run_direct(plan: RunPlan) -> Optional[MultiAgentRunResult]:
 def _start_session_store() -> SessionMemoryStore:
     """Swap the module-default in-memory session store for a durable one."""
 
-    return SQLiteSessionStore(os.getenv("SESSION_DB_PATH", "data/sessions.sqlite"))
+    return storage.build_session_store()
 
 
 def _start_experience() -> Optional[ExperienceService]:
     if os.getenv("ENABLE_EXPERIENCE_MEMORY", "1").strip().lower() not in {"1", "true", "yes", "on"}:
         return None
-    return ExperienceService(SQLiteExperienceRepository(
-        os.getenv("EXPERIENCE_DB_PATH", "data/experience.sqlite"),
-    ))
+    return ExperienceService(storage.build_experience_repository())
 
 
 def _experience_providers(
@@ -1362,11 +1350,11 @@ def _start_jobs():
     """Always open durable request storage; optionally start background jobs."""
 
     if not CONFIG.jobs.enabled:
-        return None, SQLiteCheckpointStore(os.getenv("CHECKPOINT_DB_PATH", "data/checkpoints.sqlite"))
+        return None, storage.build_checkpoint_store()
     if any(name in CONFIG.jobs.long_running for name in _SKILL_TOOL_NAMES):
         raise ValueError("Skill reading tools cannot be configured as long-running jobs.")
     runner = JobRunner(
-        store=SQLiteJobStore(os.getenv("JOBS_DB_PATH", "data/jobs.sqlite")),
+        store=storage.build_job_store(),
         budget=JobBudget(
             max_parallel_jobs=CONFIG.jobs.max_parallel_jobs,
             max_duration_seconds=CONFIG.jobs.max_duration_seconds,
@@ -1378,9 +1366,7 @@ def _start_jobs():
         ),
         execution_mode=CONFIG.jobs.execution_mode,
     )
-    checkpoints = SQLiteCheckpointStore(
-        os.getenv("CHECKPOINT_DB_PATH", "data/checkpoints.sqlite")
-    )
+    checkpoints = storage.build_checkpoint_store()
     # Jobs left running by a previous process are visible but not adopted:
     # their worker threads died with that process, so reporting them as
     # still running would be a lie. Surfacing the count is the honest
@@ -1490,7 +1476,7 @@ def _start_sandbox() -> None:
         raise ValueError("ENABLE_SANDBOX requires account authentication.")
     settings = CONFIG.sandbox
     provider = _build_sandbox_provider()
-    store = SQLiteSandboxStore(os.getenv("SANDBOX_DB_PATH", "data/sandboxes.sqlite"))
+    store = storage.build_sandbox_store()
     SANDBOX_MANAGER = SandboxManager(
         store, provider, max_active=settings.max_active, execution_seconds=settings.execution_seconds,
         idle_seconds=settings.idle_seconds, request_timeout=settings.request_timeout_seconds,
@@ -1508,7 +1494,7 @@ async def lifespan(_app: FastAPI):
     manager = None
     try:
         if CONFIG.auth.enabled:
-            store = await asyncio.to_thread(SQLiteAuthStore, os.getenv("AUTH_DB_PATH", "data/auth.sqlite"))
+            store = await asyncio.to_thread(storage.build_auth_store)
             _app.state.auth_service = AuthService(store, session_seconds=CONFIG.auth.session_seconds, max_hashes=CONFIG.auth.max_parallel_hashes)
         await asyncio.to_thread(_start_sandbox)
         await asyncio.to_thread(_start_skills)
@@ -1553,8 +1539,7 @@ async def lifespan(_app: FastAPI):
             # process can see that they were interrupted.
             await asyncio.to_thread(JOB_RUNNER.close)
         JOB_RUNNER = None
-        if isinstance(CHECKPOINT_STORE, SQLiteCheckpointStore):
-            await asyncio.to_thread(CHECKPOINT_STORE.close)
+        await asyncio.to_thread(storage.close_store, CHECKPOINT_STORE)
         CHECKPOINT_STORE = InMemoryCheckpointStore()
         if manager is not None:
             await asyncio.to_thread(manager.close)
@@ -1571,14 +1556,12 @@ async def lifespan(_app: FastAPI):
             dictionary = getattr(MEMORY_MANAGER, "semantic_dictionary", None)
             if dictionary is not None:
                 await asyncio.to_thread(dictionary.close)
-            if isinstance(MEMORY_MANAGER.repository, SQLiteMemoryRepository):
-                await asyncio.to_thread(MEMORY_MANAGER.repository.close)
+            await asyncio.to_thread(storage.close_store, MEMORY_MANAGER.repository)
         MEMORY_MANAGER = None
         if EXPERIENCE_SERVICE is not None:
             await asyncio.to_thread(EXPERIENCE_SERVICE.repository.close)
         EXPERIENCE_SERVICE = None
-        if isinstance(SESSION_STORE, SQLiteSessionStore):
-            await asyncio.to_thread(SESSION_STORE.close)
+        await asyncio.to_thread(storage.close_store, SESSION_STORE)
         SESSION_STORE = InMemorySessionStore()
         if getattr(_app.state, "auth_service", None) is not None:
             await asyncio.to_thread(_app.state.auth_service.store.close)

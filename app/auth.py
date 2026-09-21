@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import sqlite3
 from contextvars import copy_context
 from typing import Any, Callable, Dict
 
@@ -12,6 +11,7 @@ from fastapi import HTTPException, Request
 from starlette.responses import JSONResponse
 
 from agent.auth import AccountExists, AuthRateLimited, AuthService, current_user
+from app import storage
 
 COOKIE = "agent_session"
 _PUBLIC = {"/api/auth/login", "/api/auth/register", "/api/auth/config", "/api/health"}
@@ -81,7 +81,7 @@ class AuthenticationMiddleware:
             if started:
                 raise
             await JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers={"Cache-Control": "no-store"})(scope, receive, send)
-        except sqlite3.OperationalError:
+        except storage.BUSY_ERRORS:
             if started:
                 raise
             await JSONResponse({"detail": "Account storage is busy. Retry shortly."}, status_code=503, headers={"Cache-Control": "no-store"})(scope, receive, send)
@@ -134,7 +134,7 @@ async def _hash_work(service: AuthService, operation: Callable[[], Any]) -> Any:
         raise HTTPException(429, "Too many attempts. Try again later.", headers={"Retry-After": "60"}) from None
     except (ValueError, UnicodeError):
         raise HTTPException(422, "Use a 3-32 character ASCII username and a 12-128 character password.") from None
-    except sqlite3.OperationalError:
+    except storage.BUSY_ERRORS:
         raise HTTPException(503, "Account storage is busy. Retry shortly.") from None
 
 

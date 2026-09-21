@@ -17,6 +17,7 @@ from agent.memory.models import (
 )
 from agent.memory.repository import SQLiteMemoryRepository
 from app import server
+from app import storage
 
 
 def candidate(content: str, **kwargs) -> MemoryCandidate:
@@ -283,8 +284,8 @@ def test_failed_memory_startup_closes_both_durable_stores(monkeypatch, tmp_path)
     def unavailable_model():
         raise RuntimeError("Fast model is unavailable.")
 
-    monkeypatch.setattr(server, "SQLiteMemoryRepository", TrackingMemoryRepository)
-    monkeypatch.setattr(server, "SQLiteSemanticDictionaryStore", TrackingDictionaryStore)
+    monkeypatch.setattr(storage, "SQLiteMemoryRepository", TrackingMemoryRepository)
+    monkeypatch.setattr(storage, "SQLiteSemanticDictionaryStore", TrackingDictionaryStore)
     monkeypatch.setattr(server, "_build_fast_llm", unavailable_model)
     with pytest.raises(RuntimeError, match="Fast model is unavailable"):
         server._start_memory()
