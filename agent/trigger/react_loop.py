@@ -653,7 +653,8 @@ class ReActLoop:
             )
             return
 
-        self._validate_model_context(ctx, effect.messages)
+        # Provider validation may read storage; keep it off the loop (BUGS.md #99).
+        await run_in_thread(self._validate_model_context, ctx, effect.messages)
         messages = _wire_messages(effect.messages)
         control = ctx.state.get("__execution_control__")
         if control is not None:
@@ -670,6 +671,12 @@ class ReActLoop:
         finish_reason = None
         model_started = False
         try:
+            if control is not None:
+                control.check()
+            # SQLite steering writes can wait on a lock. Mark before starting
+            # the reservation so cancellation can still release it (BUGS.md #99).
+            await run_in_thread(self._mark_steer_submitted, ctx)
+            model_started = True
             while True:
                 try:
                     # Keep the request's accounting context inside anext;
@@ -677,9 +684,6 @@ class ReActLoop:
                     with pending_call.iteration_scope(), use_execution_control(control):
                         if control is not None:
                             control.check()
-                        if not model_started:
-                            self._mark_steer_submitted(ctx)
-                            model_started = True
                         chunk = await self._next_stream_chunk(stream, control)
                 except StopAsyncIteration:
                     break

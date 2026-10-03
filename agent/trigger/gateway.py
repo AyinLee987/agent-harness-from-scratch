@@ -20,14 +20,17 @@ Design:
 
 from __future__ import annotations
 
+import asyncio
 import time
 import threading
 import uuid
+from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Iterator, Optional
+from typing import Any, Callable, Deque, Dict, Iterator, Optional, Tuple
 
-from ..execution_control import get_execution_control
+from ..execution_control import ExecutionCancelled, ExecutionControl, get_execution_control
+from ..metrics import METRICS
 
 
 # ---------------------------------------------------------------------------
@@ -64,6 +67,36 @@ class GatewayResult:
     elapsed_ms: float = 0.0
 
 
+class AdmissionTicket:
+    """Transfer ownership of an acquired slot without coupling it to a thread."""
+
+    def __init__(self, trace_id: str, queued_ms: float, release: Callable[[], None]) -> None:
+        self.trace_id = trace_id
+        self.queued_ms = queued_ms
+        self._release = release
+        self._lock = threading.Lock()
+        self._released = False
+
+    def release(self) -> None:
+        with self._lock:
+            if self._released:
+                return
+            self._released = True
+        self._release()
+
+    @property
+    def released(self) -> bool:
+        with self._lock:
+            return self._released
+
+    def __enter__(self) -> AdmissionTicket:
+        return self
+
+    def __exit__(self, *exc: Any) -> bool:
+        self.release()
+        return False
+
+
 class GatewayError(Exception):
     """Raised when a request is rejected by the gateway."""
 
@@ -82,6 +115,34 @@ class ConcurrencyLimitExceeded(GatewayError):
 
 class QueueTimeout(GatewayError):
     """Request sat in the queue too long."""
+
+
+class QueueFull(GatewayError):
+    """The wait queue is at its configured limit; nothing started."""
+
+
+def _record_admission(started: float, outcome: str) -> None:
+    try:
+        METRICS.histogram(
+            "agent_gateway_admission_wait_seconds", "Time spent seeking admission", ("outcome",),
+        ).labels(outcome=outcome).observe(time.monotonic() - started)
+        METRICS.counter(
+            "agent_gateway_admissions_total", "Admission outcomes", ("outcome",),
+        ).labels(outcome=outcome).inc()
+    except Exception:
+        # Observability must never change slot ownership or admission outcomes.
+        pass
+
+
+def _record_rejection(started: float, exc: BaseException) -> None:
+    if isinstance(exc, RateLimitExceeded):
+        _record_admission(started, "rate_limited")
+    elif isinstance(exc, QueueFull):
+        _record_admission(started, "queue_full")
+    elif isinstance(exc, QueueTimeout):
+        _record_admission(started, "timeout")
+    elif isinstance(exc, (asyncio.CancelledError, ExecutionCancelled)):
+        _record_admission(started, "cancelled")
 
 
 # ---------------------------------------------------------------------------
@@ -133,14 +194,60 @@ class ConcurrencyGuard:
 
     def __init__(self, max_concurrency: int = 10) -> None:
         self._semaphore = threading.BoundedSemaphore(max_concurrency)
+        self._waiters: Deque[Tuple[asyncio.AbstractEventLoop, asyncio.Event]] = deque()
+        self._lock = threading.Lock()
 
-    def acquire(self, blocking: bool = False, timeout: float | None = None) -> bool:
+    def acquire(self, blocking: bool = False, timeout: Optional[float] = None) -> bool:
         """Try to acquire a concurrency slot."""
         return self._semaphore.acquire(blocking=blocking, timeout=timeout)
 
     def release(self) -> None:
         """Release a concurrency slot."""
         self._semaphore.release()
+        with self._lock:
+            while self._waiters:
+                loop, event = self._waiters.popleft()
+                try:
+                    loop.call_soon_threadsafe(event.set)
+                    break
+                except RuntimeError:
+                    # A closed loop cannot use a wake hint; try the next waiter.
+                    continue
+
+    async def acquire_async(self, *, deadline: float,
+                            control: Optional[ExecutionControl]) -> bool:
+        if control is not None:
+            control.check()
+        if self.acquire(blocking=False):
+            return True
+        loop = asyncio.get_running_loop()
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            if control is not None:
+                control.check()
+            if self.acquire(blocking=False):
+                return True
+            event = asyncio.Event()
+            waiter = (loop, event)
+            with self._lock:
+                self._waiters.append(waiter)
+            try:
+                await asyncio.wait_for(event.wait(), timeout=min(0.05, remaining))
+            except asyncio.TimeoutError:
+                pass
+            finally:
+                with self._lock:
+                    for index, entry in enumerate(self._waiters):
+                        if entry is waiter:
+                            del self._waiters[index]
+                            break
+
+    @property
+    def waiting(self) -> int:
+        with self._lock:
+            return len(self._waiters)
 
     @property
     def available(self) -> int:
@@ -172,10 +279,16 @@ class RequestQueue:
 
     Args:
         queue_timeout: Maximum seconds a request can wait before being rejected.
+        max_size: Maximum waiting requests, or None for no queue limit.
     """
 
-    def __init__(self, queue_timeout: float = 30.0) -> None:
+    def __init__(self, queue_timeout: float = 30.0, max_size: Optional[int] = None) -> None:
+        if max_size is not None and (
+            isinstance(max_size, bool) or not isinstance(max_size, int) or max_size < 1
+        ):
+            raise ValueError("max_size must be None or an integer >= 1")
         self.queue_timeout = queue_timeout
+        self.max_size = max_size
         self._queue: list[_QueuedRequest] = []
         self._lock = threading.Lock()
 
@@ -183,6 +296,8 @@ class RequestQueue:
         """Add a request to the queue.  Returns the queued item."""
         req = _QueuedRequest(trace_id=trace_id, enqueued_at=time.monotonic())
         with self._lock:
+            if self.max_size is not None and len(self._queue) >= self.max_size:
+                raise QueueFull("Request wait queue is full")
             self._queue.append(req)
         return req
 
@@ -228,6 +343,7 @@ class AgentGateway:
         rate_limit: Max requests per second (sliding window).
         max_concurrency: Max simultaneous agent executions.
         queue_timeout: Max seconds a request waits in queue.
+        max_queue: Maximum waiting requests, or None for no queue limit.
         trace_id_factory: Optional callable to generate trace ids.
 
     Example::
@@ -251,13 +367,14 @@ class AgentGateway:
         max_concurrency: int = 10,
         queue_timeout: float = 30.0,
         rate_window_seconds: float = 1.0,
-        trace_id_factory: Callable[[], str] | None = None,
+        trace_id_factory: Optional[Callable[[], str]] = None,
+        max_queue: Optional[int] = None,
     ) -> None:
         self._rate_limiter = RateLimiter(
             max_requests=rate_limit, window_seconds=rate_window_seconds
         )
         self._concurrency_guard = ConcurrencyGuard(max_concurrency)
-        self._queue = RequestQueue(queue_timeout=queue_timeout)
+        self._queue = RequestQueue(queue_timeout=queue_timeout, max_size=max_queue)
         self._trace_id_factory = trace_id_factory or (lambda: uuid.uuid4().hex[:12])
 
     # -- properties ---------------------------------------------------------
@@ -276,74 +393,100 @@ class AgentGateway:
     # -- admission ----------------------------------------------------------
     @contextmanager
     def admit(self, trace_id: Optional[str] = None) -> Iterator[Admission]:
-        """Acquire a place to run, and hold it for the duration of the block.
+        """Hold a slot for a synchronous caller's block.
 
-        This is the gateway's real primitive; :meth:`run` is a convenience
-        wrapper for the common "run a plain agent" case. Callers whose unit
-        of work isn't a bare ``agent.run(task)`` -- the server runs a Leader
-        through a :class:`~agent.MultiAgentOrchestrator` and gets back a
-        result type with subagent data on it -- use this directly and keep
-        their own result shape.
-
-        The wait for a concurrency slot is a **blocking** one, so this must
-        be entered from a worker thread, never from an event loop. That
-        trade-off is deliberate: it keeps the gateway a plain, dependency-
-        free synchronous component that a Redis-backed distributed
-        implementation could replace behind the same interface, at the cost
-        of a queued request occupying a thread while it waits.
-
-        Raises:
-            RateLimitExceeded: If the rate limit is hit.
-            QueueTimeout: If the request waits longer than ``queue_timeout``
-                for a concurrency slot.
+        Only this form blocks a worker while queued. The server uses
+        :meth:`admit_async` so queued requests occupy no worker thread.
+        A full queue consumes the rate-limit token but starts no work.
         """
-
-        trace_id = trace_id or self._trace_id_factory()
-        control = get_execution_control()
-        if control is not None:
-            control.check()
-
-        if not self._rate_limiter.acquire():
-            raise RateLimitExceeded(retry_after=self._rate_limiter.window_seconds)
-
-        queued = self._queue.enqueue(trace_id)
+        started = time.monotonic()
+        acquired = False
         try:
-            if control is None:
-                acquired = self._concurrency_guard.acquire(
-                    blocking=True, timeout=self._queue.queue_timeout
-                )
-            else:
-                until = time.monotonic() + self._queue.queue_timeout
-                while True:
-                    control.check()
-                    acquired = self._concurrency_guard.acquire(blocking=False)
-                    if acquired:
-                        break
-                    remaining = until - time.monotonic()
-                    if remaining <= 0:
-                        break
-                    acquired = self._concurrency_guard.acquire(
-                        blocking=True, timeout=min(0.05, remaining, control.remaining()),
-                    )
-                    if acquired:
-                        break
-            if not acquired:
-                raise QueueTimeout(f"Request {trace_id} timed out in queue")
-        finally:
-            # Paired with enqueue() on every exit path, including the
-            # timeout raise -- see RequestQueue's docstring for the leak
-            # this replaces.
-            self._queue.release(queued)
-
-        try:
+            trace_id = trace_id or self._trace_id_factory()
+            control = get_execution_control()
             if control is not None:
                 control.check()
-            yield Admission(
-                trace_id=trace_id,
-                queued_ms=(time.monotonic() - queued.enqueued_at) * 1000,
-            )
+            if not self._rate_limiter.acquire():
+                raise RateLimitExceeded(retry_after=self._rate_limiter.window_seconds)
+            queued = self._queue.enqueue(trace_id)
+            try:
+                if control is None:
+                    acquired = self._concurrency_guard.acquire(
+                        blocking=True, timeout=self._queue.queue_timeout,
+                    )
+                else:
+                    until = queued.enqueued_at + self._queue.queue_timeout
+                    while True:
+                        control.check()
+                        acquired = self._concurrency_guard.acquire(blocking=False)
+                        if acquired:
+                            break
+                        remaining = until - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        acquired = self._concurrency_guard.acquire(
+                            blocking=True, timeout=min(0.05, remaining, control.remaining()),
+                        )
+                        if acquired:
+                            break
+                if not acquired:
+                    raise QueueTimeout(f"Request {trace_id} timed out in queue")
+            finally:
+                self._queue.release(queued)
+            if control is not None:
+                control.check()
+            admission = Admission(trace_id, (time.monotonic() - queued.enqueued_at) * 1000)
+            _record_admission(started, "admitted")
+        except BaseException as exc:
+            if acquired:
+                self._concurrency_guard.release()
+            _record_rejection(started, exc)
+            raise
+        try:
+            yield admission
         finally:
             self._concurrency_guard.release()
+
+    async def admit_async(self, trace_id: Optional[str] = None) -> AdmissionTicket:
+        """Wait without occupying a thread, then transfer ownership in a ticket.
+
+        Rate limiting precedes queue capacity, so QueueFull consumes a token.
+        """
+        started = time.monotonic()
+        try:
+            trace_id = trace_id or self._trace_id_factory()
+            control = get_execution_control()
+            if control is not None:
+                control.check()
+            if not self._rate_limiter.acquire():
+                raise RateLimitExceeded(retry_after=self._rate_limiter.window_seconds)
+            queued = self._queue.enqueue(trace_id)
+            acquired = False
+            try:
+                try:
+                    acquired = await self._concurrency_guard.acquire_async(
+                        deadline=queued.enqueued_at + self._queue.queue_timeout,
+                        control=control,
+                    )
+                finally:
+                    self._queue.release(queued)
+                if not acquired:
+                    raise QueueTimeout(f"Request {trace_id} timed out in queue")
+                if control is not None:
+                    control.check()
+                ticket = AdmissionTicket(
+                    trace_id, (time.monotonic() - queued.enqueued_at) * 1000,
+                    release=self._concurrency_guard.release,
+                )
+                _record_admission(started, "admitted")
+                return ticket
+            except BaseException:
+                if acquired:
+                    self._concurrency_guard.release()
+                raise
+        except BaseException as exc:
+            _record_rejection(started, exc)
+            raise
 
     # -- synchronous entry --------------------------------------------------
     def run(self, agent: Any, task: str, *, max_steps: int | None = None) -> GatewayResult:

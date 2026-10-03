@@ -45,7 +45,65 @@ provider and API key, and restart the server. The checked-in configuration
 requires sign-in and currently allows account creation on the sign-in page.
 Accounts can also be created locally with `python -m app.users USERNAME`.
 Set `auth.allow_registration: false` in `config/agent.yaml` and restart to
-require local provisioning. Run the backend tests with `python -m pytest -q`.
+require local provisioning. Run the backend tests with `python -m pytest -q tests`.
+
+## Concurrency & observability
+
+`/api/run`, `/api/stream`, and resume wait for gateway admission asynchronously,
+without occupying a worker thread. Rate limiting runs before the bounded queue;
+the checked-in `gateway.max_queue: 64` rejects excess waiters with HTTP 503 and
+`Retry-After: 1`, after consuming a rate-limit token. The library default is
+`max_queue: null` (unbounded); `gateway.enabled: false` admits immediately.
+Queue time starts at admission, after authentication and request metadata writes.
+
+The server lifespan owns a run executor and a separate default I/O executor.
+`server.io_threads` defaults to 32; `server.execution_threads: null` selects twice
+`gateway.max_concurrency` (16 with the checked-in configuration), or 32 when the
+gateway is disabled. Admitted foreground execution and streamed effects use the
+run pool. Short asynchronous storage calls and stream cleanup use the I/O pool;
+Workers retain their own executor. Cancellation keeps a foreground slot occupied
+until its thread exits. Shutdown drains the run pool before closing stores.
+
+Resume now acquires admission before claiming a checkpoint. An unknown or already
+claimed run therefore consumes a rate-limit token and may wait before returning
+404/409; admission failure takes no claim. Existing checkpoint ownership and
+uncertain-side-effect protections still apply.
+
+In-process metrics record admission outcomes/wait time, executor usage, runtime
+construction, admitted run lifetimes (including unstarted streams), SDK usage,
+provider attempts, and storage-busy responses.
+`/api/health` exposes `gateway.max_queue` and run executor `active`, `queued`, and
+`max_workers`; uncached model inspection runs off the event loop. Enable `/metrics`,
+HTTP request timing, and loop-lag sampling with `server.metrics_enabled: true` or
+`METRICS_ENABLED=1` (`true`/`yes`/`on` also work). These default off, but other
+in-process counters still record observations. `/metrics` is outside account
+authentication; set `METRICS_TOKEN` to require `Authorization: Bearer <token>`.
+Without that token, the enabled endpoint is public. HTTP labels use route templates,
+and middleware passes streaming bodies through without buffering.
+
+The lifespan owns pooled SDK connections and pre-warms ReAct/fast sync clients
+off-loop. Async cache misses also construct off-loop; async clients are used only
+on their owning loop. Closing an individual pooled model does not close shared
+connections. Shutdown closes async clients and, when retained Workers have drained,
+sync clients. A five-second retained-worker wait preserves sync clients still in use.
+
+Use `models.react.provider: mock_latency` in a temporary `AGENT_CONFIG_PATH` file
+to measure realistic waits without provider traffic; keep the fast tier on `mock`.
+See [load testing, Windows smoke commands, and the metric glossary](docs/load-testing.md).
+The load tool reports separate run/stream/read percentiles, SSE first-byte/first-token
+timing, and selected metric deltas. One local smoke run (not a baseline) is recorded
+there: with four run slots fully queued, read requests stayed at p99 7.9 ms, and every
+rejected run/stream was a gateway 503/429. No baseline has been measured yet: the load
+tool retries rejected requests immediately instead of honouring `Retry-After`.
+
+Known limits: streaming runtime/direct-agent construction and pre-admission fast
+model construction still occur on the event loop. Pre-warming reduces SDK setup
+cost, but cold configurations or failed pre-warming can still construct sync clients
+there. Streamed context validation and steering submission writes now run off-loop;
+token reservation stays on-loop to preserve ownership if cancellation lands. Runtime
+build timing exposes part of the remaining setup cost. New code uses Python 3.10
+APIs, but execution on 3.10 is unverified and the pre-existing `Task.cancelling()`
+usage in `app/request_lifetime.py` remains outside this change's scope.
 
 ## Overall Architecture
 
@@ -823,6 +881,7 @@ sequenceDiagram
                 A->>J: Read actual pending_jobs states
                 A-->>U: ready and Job states, ready=false when claimed
                 U->>A: POST /api/runs/id/resume
+                A->>A: Await admission before claiming; rejection takes no claim
                 A->>C: claim(run_id, owner), atomically increment revision
                 alt Checkpoint missing or already consumed
                     C-->>A: Not found
@@ -832,7 +891,7 @@ sequenceDiagram
                     A-->>U: HTTP 409
                 else Claim succeeds
                     C-->>A: owner, revision, and checkpoint
-                    A->>A: Acquire admission and build execution environment
+                    A->>A: Build execution environment within acquired admission
                     alt Setup fails before execution starts
                         A->>C: Release original checkpoint with matching owner + revision
                         A-->>U: Request failed, resume may be retried
@@ -1297,6 +1356,10 @@ See the [full disconnect cleanup diagrams](docs/disconnect-cleanup-sequence.md)
 for the separate Worker cleanup sequence, queue cancellation, and recovery
 details, and [HTTP request cancellation](docs/request-cancellation.md) for
 implementation and verification notes.
+
+The detailed disconnect diagrams still show the former blocking admission
+context; the [current admission flow](#concurrency--observability) uses async
+tickets owned by the request or stream lifetime. Worker cleanup ownership is unchanged.
 
 ## Implementation Scope and Important Interview Distinctions
 

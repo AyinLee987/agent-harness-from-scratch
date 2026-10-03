@@ -7,10 +7,14 @@ Components:
     - Dispatch: tool execution with retry and error handling
 """
 
+from __future__ import annotations
+
 from .gateway import (
     Admission,
+    AdmissionTicket,
     AgentGateway,
     ConcurrencyGuard,
+    QueueFull,
     RateLimiter,
     RequestQueue,
 )
@@ -46,6 +50,7 @@ __all__ = [
     "ToolSelector",
     "filtered_schemas",
     "Admission",
+    "AdmissionTicket",
     "AgentGateway",
     "ConcurrencyGuard",
     "DIRECT_SYSTEM_PROMPT",
@@ -53,6 +58,7 @@ __all__ = [
     "FORCED_REFLECTION_PROMPT",
     "LLMQueryRouter",
     "QueryRouter",
+    "QueueFull",
     "RateLimiter",
     "ReActLoop",
     "REFLECT_AFTER_FAILURE_STATE_KEY",

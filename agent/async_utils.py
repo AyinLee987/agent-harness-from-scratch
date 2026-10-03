@@ -3,11 +3,32 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Callable
+import contextvars
+from concurrent.futures import Executor
+from contextlib import contextmanager
+from typing import Any, Callable, Iterator, Optional
 
 from anyio import CancelScope
 
 from .execution_control import get_execution_control
+
+_executor: contextvars.ContextVar[Optional[Executor]] = contextvars.ContextVar(
+    "run_executor", default=None,
+)
+
+
+@contextmanager
+def use_executor(executor: Optional[Executor]) -> Iterator[None]:
+    """Let run effects inherit a pool without passing it through every call."""
+    token = _executor.set(executor)
+    try:
+        yield
+    finally:
+        _executor.reset(token)
+
+
+def current_executor() -> Optional[Executor]:
+    return _executor.get()
 
 
 async def run_in_thread(function: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
@@ -17,8 +38,23 @@ async def run_in_thread(function: Callable[..., Any], *args: Any, **kwargs: Any)
     Drain that thread before unwinding admission or runtime cleanup, then
     propagate cancellation. This bounds concurrent work honestly; a tool
     needing a hard deadline must still run through the isolated JobRunner.
+    Executor selection travels in context so tools and context management
+    inherit the run pool without a parameter on every effect call.
     """
-    worker = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
+    executor = current_executor()
+    if executor is None:
+        worker = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
+    else:
+        context = contextvars.copy_context()
+
+        def call() -> Any:
+            # Nested event loops must not submit back into their occupied run pool.
+            _executor.set(None)
+            return function(*args, **kwargs)
+
+        worker = asyncio.ensure_future(
+            asyncio.get_running_loop().run_in_executor(executor, context.run, call)
+        )
     try:
         return await asyncio.shield(worker)
     except asyncio.CancelledError:

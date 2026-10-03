@@ -20,6 +20,9 @@ Public surface:
   :class:`~agent.state.ChromaVectorStore` (optional; requires ``chromadb``)
 """
 
+from __future__ import annotations
+
+from .async_utils import current_executor, use_executor
 from .auth import AuthService, AuthStore, InMemoryAuthStore, PasswordHasher, SQLiteAuthStore, User
 from .sandbox import (
     CubeSandboxProvider, InMemorySandboxProvider, InMemorySandboxStore,
@@ -87,11 +90,13 @@ from .llm import (
     BaseLLM,
     DeepSeekLLM,
     LLMResponse,
+    LatencyMockLLM,
     MockLLM,
     OpenAILLM,
     ToolCall,
     Usage,
 )
+from .llm_clients import LLMClientPool, get_default_client_pool, set_default_client_pool
 from .local_tools import (
     ListFilesTool, LocalToolConfig, ReadFileTool, RunCommandTool, WriteFileTool,
     create_local_tools,
@@ -191,6 +196,7 @@ from .rag import (
     RAGIngestionService, RAGPipeline, RetrievalFilters, SQLiteRAGRepository,
     assemble_evidence_context, create_rag_search_tool, format_evidence_context,
 )
+from .run_executor import RunExecutor
 from .safety import ScanResult, ToolOutputGuard
 from .skills import (
     FileSkillRepository,
@@ -240,6 +246,7 @@ from .state import (
 from .tools import BaseTool, FunctionTool, ToolRegistry, tool
 from .trigger import (
     Admission,
+    AdmissionTicket,
     AgentGateway,
     AllToolsSelector,
     ConcurrencyGuard,
@@ -252,6 +259,7 @@ from .trigger import (
     FORCED_REFLECTION_PROMPT,
     LLMQueryRouter,
     QueryRouter,
+    QueueFull,
     RateLimiter,
     ReActLoop,
     REFLECT_AFTER_FAILURE_STATE_KEY,
@@ -313,6 +321,7 @@ __all__ = [
     "FORCED_REFLECTION_PROMPT",
     "REFLECT_AFTER_FAILURE_STATE_KEY",
     "Admission",
+    "AdmissionTicket",
     "AgentGateway",
     "ConcurrencyGuard",
     "RateLimiter",
@@ -332,11 +341,12 @@ __all__ = [
     "DIRECT_SYSTEM_PROMPT",
     "ESCALATION_SENTINEL",
     "wants_escalation",
+    "ConcurrencyLimitExceeded",
     "GatewayError",
     "GatewayResult",
-    "RateLimitExceeded",
-    "ConcurrencyLimitExceeded",
+    "QueueFull",
     "QueueTimeout",
+    "RateLimitExceeded",
     # Multi-agent
     "AgentRegistry",
     "AgentSelection",
@@ -357,9 +367,12 @@ __all__ = [
     "ExecutionControl",
     "InProcessToolExecution",
     "ProcessToolExecution",
+    "RunExecutor",
     "ToolExecution",
+    "current_executor",
     "get_execution_control",
     "use_execution_control",
+    "use_executor",
     # Durable memory
     "COMMON_FACT_DEFINITIONS",
     "InMemorySemanticDictionaryStore",
@@ -480,14 +493,18 @@ __all__ = [
     "RunCheckpoint",
     "RunStatus",
     # LLM
+    "BailianLLM",
     "BaseLLM",
+    "DeepSeekLLM",
+    "LLMClientPool",
     "LLMResponse",
+    "LatencyMockLLM",
     "MockLLM",
     "OpenAILLM",
-    "DeepSeekLLM",
-    "BailianLLM",
     "ToolCall",
     "Usage",
+    "get_default_client_pool",
+    "set_default_client_pool",
     # Provider call resilience
     "RetryPolicy",
     "call_with_retry",

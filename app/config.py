@@ -249,6 +249,36 @@ class GatewayConfig:
     rate_window_seconds: float = 1.0
     max_concurrency: int = 8
     queue_timeout_seconds: float = 30.0
+    max_queue: Optional[int] = None
+
+    def __post_init__(self) -> None:
+        if self.max_queue is not None and (
+            type(self.max_queue) is not int or self.max_queue < 1
+        ):
+            raise ValueError("gateway.max_queue must be a positive integer or null.")
+
+
+@dataclass(frozen=True)
+class ServerConfig:
+    """Size process-owned pools separately from each run's execution budgets."""
+
+    io_threads: int = 32
+    execution_threads: Optional[int] = None
+    metrics_enabled: bool = False
+    loop_lag_interval_seconds: float = 0.5
+
+    def __post_init__(self) -> None:
+        for name in ("io_threads", "execution_threads"):
+            value = getattr(self, name)
+            if name == "execution_threads" and value is None:
+                continue
+            if type(value) is not int or value < 1:
+                raise ValueError(f"server.{name} must be a positive integer.")
+        if type(self.metrics_enabled) is not bool:
+            raise ValueError("server.metrics_enabled must be a boolean.")
+        value = self.loop_lag_interval_seconds
+        if (type(value) not in (int, float) or not math.isfinite(value) or value <= 0):
+            raise ValueError("server.loop_lag_interval_seconds must be positive and finite.")
 
 
 @dataclass(frozen=True)
@@ -329,6 +359,7 @@ class AgentConfig:
     ocr: OCRConfig = field(default_factory=OCRConfig)
     auth: AuthConfig = field(default_factory=AuthConfig)
     sandbox: SandboxConfig = field(default_factory=SandboxConfig)
+    server: ServerConfig = field(default_factory=ServerConfig)
 
 
 def _build(cls: Type[T], data: Optional[Dict[str, Any]]) -> T:
@@ -375,6 +406,7 @@ def load_agent_config(path: Optional[os.PathLike] = None) -> AgentConfig:
         ocr=_build(OCRConfig, raw.get("ocr")),
         auth=_build(AuthConfig, raw.get("auth")),
         sandbox=_build(SandboxConfig, raw.get("sandbox")),
+        server=_build(ServerConfig, raw.get("server")),
     )
 
 

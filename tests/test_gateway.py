@@ -17,6 +17,8 @@ from agent import (
     ToolRegistry,
 )
 from agent.trigger.gateway import RequestQueue
+from agent import AdmissionTicket, QueueFull
+from agent.metrics import METRICS
 from agent.execution_control import ExecutionCancelled, ExecutionControl, use_execution_control
 
 
@@ -245,3 +247,249 @@ def test_a_disabled_gateway_admits_everything(monkeypatch):
         assert result.answer
 
     assert "gateway" not in asyncio.run(server.health())
+
+
+async def _wait_for_waiters(gateway, count):
+    async def wait():
+        while gateway.concurrency_guard.waiting != count:
+            await asyncio.sleep(0)
+    await asyncio.wait_for(wait(), 2)
+
+
+def test_async_admission_returns_an_idempotent_ticket_and_records_success():
+    gateway = AgentGateway(max_concurrency=1, trace_id_factory=lambda: "fixture")
+    before = METRICS.sample("agent_gateway_admissions_total", outcome="admitted") or 0
+
+    async def check():
+        ticket = await gateway.admit_async()
+        assert ticket.trace_id == "fixture"
+        assert ticket.queued_ms >= 0
+        assert gateway.concurrency_guard.available == 0
+        assert gateway.queue.size == 0
+        with ticket:
+            assert not ticket.released
+        ticket.release()
+        assert ticket.released
+        assert gateway.concurrency_guard.available == 1
+
+    asyncio.run(check())
+    assert METRICS.sample("agent_gateway_admissions_total", outcome="admitted") == before + 1
+
+
+def test_ticket_release_is_thread_safe_and_does_not_suppress_exceptions():
+    calls = []
+    ticket = AdmissionTicket("fixture", 0, lambda: calls.append("released"))
+    threads = [threading.Thread(target=ticket.release) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=2)
+        assert not thread.is_alive()
+    with pytest.raises(ValueError):
+        with ticket:
+            raise ValueError("fixture")
+    assert calls == ["released"]
+
+
+def test_async_release_wakes_the_first_waiter():
+    gateway = AgentGateway(max_concurrency=1, queue_timeout=5)
+
+    async def check():
+        held = await gateway.admit_async()
+        first = asyncio.create_task(gateway.admit_async("first"))
+        await _wait_for_waiters(gateway, 1)
+        second = asyncio.create_task(gateway.admit_async("second"))
+        await _wait_for_waiters(gateway, 2)
+        held.release()
+        ticket = await asyncio.wait_for(first, 2)
+        assert ticket.trace_id == "first"
+        assert not second.done()
+        ticket.release()
+        (await asyncio.wait_for(second, 2)).release()
+        assert gateway.concurrency_guard.available == 1
+        assert gateway.queue.size == gateway.concurrency_guard.waiting == 0
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("cancel_control", [False, True])
+def test_async_cancelled_waiter_does_not_release_the_occupied_slot(cancel_control):
+    gateway = AgentGateway(max_concurrency=1)
+    control = ExecutionControl(None, threading.Event())
+    before = METRICS.sample("agent_gateway_admissions_total", outcome="cancelled") or 0
+
+    async def check():
+        with gateway.admit():
+            with use_execution_control(control):
+                task = asyncio.create_task(gateway.admit_async())
+            await _wait_for_waiters(gateway, 1)
+            if cancel_control:
+                control.cancel_event.set()
+            else:
+                task.cancel()
+            with pytest.raises(ExecutionCancelled if cancel_control else asyncio.CancelledError):
+                await asyncio.wait_for(task, 2)
+            assert gateway.queue.size == gateway.concurrency_guard.waiting == 0
+            assert gateway.concurrency_guard.available == 0
+        assert gateway.concurrency_guard.available == 1
+
+    asyncio.run(check())
+    assert METRICS.sample("agent_gateway_admissions_total", outcome="cancelled") == before + 1
+
+
+def test_async_pre_cancelled_admission_consumes_nothing():
+    gateway = AgentGateway(rate_limit=1, max_concurrency=1)
+    control = ExecutionControl(None, threading.Event())
+    control.cancel_event.set()
+    with use_execution_control(control), pytest.raises(ExecutionCancelled):
+        asyncio.run(gateway.admit_async())
+    assert gateway.rate_limiter.current_rate == 0
+    assert gateway.concurrency_guard.available == 1
+    assert gateway.queue.size == 0
+
+
+def test_async_cancellation_after_acquire_releases_the_slot(monkeypatch):
+    gateway = AgentGateway(max_concurrency=1)
+    control = ExecutionControl(None, threading.Event())
+    original = gateway.concurrency_guard.acquire
+
+    def acquire(*args, **kwargs):
+        accepted = original(*args, **kwargs)
+        if accepted:
+            control.cancel_event.set()
+        return accepted
+
+    monkeypatch.setattr(gateway.concurrency_guard, "acquire", acquire)
+    with use_execution_control(control), pytest.raises(ExecutionCancelled):
+        asyncio.run(gateway.admit_async())
+    assert gateway.concurrency_guard.available == 1
+    assert gateway.queue.size == 0
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_queue_full_preserves_waiter_and_consumes_rate_token(asynchronous):
+    gateway = AgentGateway(max_concurrency=1, max_queue=1)
+    queued = gateway.queue.enqueue("held")
+    before = METRICS.sample("agent_gateway_admissions_total", outcome="queue_full") or 0
+    with pytest.raises(QueueFull):
+        if asynchronous:
+            asyncio.run(gateway.admit_async())
+        else:
+            with gateway.admit():
+                pass
+    assert gateway.queue.size == 1
+    assert gateway.rate_limiter.current_rate == 1
+    assert gateway.concurrency_guard.available == 1
+    gateway.queue.release(queued)
+    assert METRICS.sample("agent_gateway_admissions_total", outcome="queue_full") == before + 1
+
+
+def test_async_overdue_waiter_cannot_take_a_freshly_released_slot():
+    gateway = AgentGateway(max_concurrency=1, queue_timeout=0.02)
+    before = METRICS.sample("agent_gateway_admissions_total", outcome="timeout") or 0
+
+    async def check():
+        held = await gateway.admit_async()
+        task = asyncio.create_task(gateway.admit_async())
+        await _wait_for_waiters(gateway, 1)
+        # Delay the loop deliberately so release and timeout are ready together.
+        time.sleep(0.04)
+        held.release()
+        with pytest.raises(QueueTimeout):
+            await task
+        assert gateway.queue.size == gateway.concurrency_guard.waiting == 0
+        assert gateway.concurrency_guard.available == 1
+
+    asyncio.run(check())
+    assert METRICS.sample("agent_gateway_admissions_total", outcome="timeout") == before + 1
+
+
+def test_async_waiter_retries_when_sync_admission_takes_its_wake_hint():
+    gateway = AgentGateway(max_concurrency=1, queue_timeout=5)
+
+    async def check():
+        held = await gateway.admit_async()
+        task = asyncio.create_task(gateway.admit_async())
+        await _wait_for_waiters(gateway, 1)
+        held.release()
+        with gateway.admit():
+            await _wait_for_waiters(gateway, 1)
+            assert not task.done()
+            assert gateway.concurrency_guard.available == 0
+        (await asyncio.wait_for(task, 2)).release()
+        assert gateway.concurrency_guard.available == 1
+        assert gateway.queue.size == 0
+
+    asyncio.run(check())
+
+
+def test_async_rate_limit_records_rejection():
+    gateway = AgentGateway(rate_limit=1, rate_window_seconds=60)
+    before = METRICS.sample("agent_gateway_admissions_total", outcome="rate_limited") or 0
+
+    async def check():
+        (await gateway.admit_async()).release()
+        with pytest.raises(RateLimitExceeded):
+            await gateway.admit_async()
+
+    asyncio.run(check())
+    assert METRICS.sample("agent_gateway_admissions_total", outcome="rate_limited") == before + 1
+
+
+@pytest.mark.parametrize("size", [0, -1, True, 1.5])
+def test_request_queue_rejects_invalid_capacity(size):
+    with pytest.raises(ValueError, match="max_size"):
+        RequestQueue(max_size=size)
+
+
+def test_async_ticket_construction_failure_cannot_leak_an_acquired_slot(monkeypatch):
+    from agent.trigger import gateway as gateway_module
+
+    gateway = AgentGateway(max_concurrency=1)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("fixture ticket failure")
+
+    monkeypatch.setattr(gateway_module, "AdmissionTicket", fail)
+    with pytest.raises(RuntimeError, match="fixture ticket failure"):
+        asyncio.run(gateway.admit_async())
+    assert gateway.concurrency_guard.available == 1
+    assert gateway.queue.size == 0
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_metric_failure_cannot_change_admission_or_slot_cleanup(monkeypatch, asynchronous):
+    gateway = AgentGateway(max_concurrency=1)
+
+    def fail(*args, **kwargs):
+        raise ValueError("fixture metric failure")
+
+    monkeypatch.setattr(METRICS, "histogram", fail)
+    if asynchronous:
+        asyncio.run(gateway.admit_async()).release()
+    else:
+        with gateway.admit():
+            assert gateway.concurrency_guard.available == 0
+    assert gateway.concurrency_guard.available == 1
+    assert gateway.queue.size == 0
+
+
+def test_release_skips_a_waiter_whose_event_loop_closed():
+    from agent.trigger.gateway import ConcurrencyGuard
+
+    guard = ConcurrencyGuard(1)
+    closed_loop = asyncio.new_event_loop()
+    closed_loop.close()
+
+    async def check():
+        assert guard.acquire()
+        live_event = asyncio.Event()
+        with guard._lock:
+            guard._waiters.append((closed_loop, asyncio.Event()))
+            guard._waiters.append((asyncio.get_running_loop(), live_event))
+        await asyncio.to_thread(guard.release)
+        await asyncio.wait_for(live_event.wait(), 2)
+        assert guard.available == 1
+        assert guard.waiting == 0
+
+    asyncio.run(check())

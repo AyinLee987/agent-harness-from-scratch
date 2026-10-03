@@ -15,11 +15,15 @@ the agent *internals*, not to wrap every provider feature.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import math
 import os
+import random
 import re
+import threading
+import time
 from abc import ABC, abstractmethod
 from contextlib import aclosing, contextmanager
 from contextvars import ContextVar
@@ -27,10 +31,31 @@ from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Dict, Iterator, List, Optional
 
 from .async_utils import run_in_thread
+from .execution_control import ExecutionCancelled, get_execution_control
+from .llm_clients import LLMClientPool, get_default_client_pool
+from .metrics import METRICS
 from .retry import RetryPolicy, call_with_retry, client_kwargs
 
 
 _output_limits: ContextVar[Dict[int, int]] = ContextVar("llm_request_output_limits", default={})
+
+
+def _record_tokens(usage: Usage) -> None:
+    try:
+        counter = METRICS.counter("agent_llm_tokens_total", "Provider-reported tokens", ("kind",))
+        counter.labels(kind="prompt").inc(usage.prompt_tokens)
+        counter.labels(kind="completion").inc(usage.completion_tokens)
+    except Exception:
+        pass
+
+
+def _record_stream_time(name: str, started: float, **labels: str) -> None:
+    try:
+        METRICS.histogram(name, "Provider streaming latency", tuple(labels)).labels(**labels).observe(
+            time.perf_counter() - started,
+        )
+    except Exception:
+        pass
 
 
 def _positive_output_limit(value: int) -> int:
@@ -446,6 +471,75 @@ class MockLLM(BaseLLM):
 
 
 # ---------------------------------------------------------------------------
+# Latency simulation for measuring admission and event-loop responsiveness
+# ---------------------------------------------------------------------------
+class LatencyMockLLM(MockLLM):
+    """Exercise provider waits and incremental delivery without a network or API key."""
+
+    model = "mock-latency"
+    supports_output_shrink = False
+
+    def __init__(self, *, min_ms: int = 2000, max_ms: int = 10000,
+                 token_delay_ms: int = 20, seed: Optional[int] = None, **kwargs: Any) -> None:
+        if any(isinstance(value, bool) or not isinstance(value, int)
+               for value in (min_ms, max_ms, token_delay_ms)):
+            raise ValueError("Mock latency settings must be integers in milliseconds.")
+        if not 0 <= min_ms <= max_ms or token_delay_ms < 0:
+            raise ValueError("Require 0 <= min_ms <= max_ms and token_delay_ms >= 0.")
+        super().__init__(**kwargs)
+        self.min_ms, self.max_ms = min_ms, max_ms
+        self.token_delay_ms = token_delay_ms
+        self._rng = random.Random(seed)
+        self._rng_lock = threading.Lock()
+
+    def _latency(self) -> float:
+        with self._rng_lock:
+            return self._rng.uniform(self.min_ms, self.max_ms) / 1000.0
+
+    def chat(self, messages: List[Dict[str, Any]],
+             tools: Optional[List[Dict[str, Any]]] = None) -> LLMResponse:
+        seconds = self._latency()
+        control = get_execution_control()
+        if control is None:
+            time.sleep(seconds)
+        else:
+            control.wait(seconds)
+        return super().chat(messages, tools=tools)
+
+    async def astream(self, messages: List[Dict[str, Any]],
+                      tools: Optional[List[Dict[str, Any]]] = None) -> AsyncIterator[Dict[str, Any]]:
+        response = super().chat(messages, tools=tools)
+        await asyncio.sleep(self._latency())
+        content = response.content or ""
+        for index in range(0, len(content), 4):
+            if index:
+                await asyncio.sleep(self.token_delay_ms / 1000.0)
+            yield {"type": "text", "data": content[index:index + 4]}
+        for call in response.tool_calls:
+            yield {"type": "tool_call", "data": {
+                "id": call.id, "name": call.name, "arguments": call.arguments,
+            }}
+        yield {"type": "usage", "data": {
+            "prompt_tokens": response.usage.prompt_tokens,
+            "completion_tokens": response.usage.completion_tokens,
+            "estimated": response.usage.estimated,
+        }}
+        yield {"type": "finish", "data": {
+            "reason": response.finish_reason or ("tool_calls" if response.tool_calls else "stop"),
+        }}
+
+    async def astream_with_budget(
+        self, messages: List[Dict[str, Any]],
+        tools: Optional[List[Dict[str, Any]]] = None, *, max_output_tokens: int,
+    ) -> AsyncIterator[Dict[str, Any]]:
+        # Like MockLLM, this simulates usage; it does not truncate canned answers.
+        _positive_output_limit(max_output_tokens)
+        async with aclosing(self.astream(messages, tools=tools)) as stream:
+            async for event in stream:
+                yield event
+
+
+# ---------------------------------------------------------------------------
 # Real OpenAI implementation
 # ---------------------------------------------------------------------------
 class OpenAILLM(BaseLLM):
@@ -468,6 +562,7 @@ class OpenAILLM(BaseLLM):
         retry_policy: Optional[RetryPolicy] = None,
         api_key: str | None = None,
         max_output_tokens: Optional[int] = None,
+        client_pool: Optional[LLMClientPool] = None,
     ) -> None:
         try:
             from openai import OpenAI  # type: ignore
@@ -486,10 +581,7 @@ class OpenAILLM(BaseLLM):
 
         base_url = base_url or os.environ.get("OPENAI_BASE_URL")
         self.retry_policy = retry_policy or RetryPolicy()
-        kwargs: dict[str, Any] = {"api_key": api_key, **client_kwargs(self.retry_policy)}
-        if base_url:
-            kwargs["base_url"] = base_url
-        self._client = OpenAI(**kwargs)
+        self._make_client(api_key=api_key, base_url=base_url, pool=client_pool or get_default_client_pool())
         self.model = model or os.environ.get("OPENAI_MODEL", "").strip() or "gpt-4o-mini"
         self.temperature = temperature
         self.embed_model = (
@@ -500,6 +592,22 @@ class OpenAILLM(BaseLLM):
         self.max_output_tokens = (
             _positive_output_limit(max_output_tokens) if max_output_tokens is not None else None
         )
+
+    def _make_client(self, *, api_key: str, base_url: Optional[str],
+                     pool: Optional[LLMClientPool]) -> Any:
+        options = client_kwargs(self.retry_policy)
+        client = pool.sync_client(api_key=api_key, base_url=base_url, **options) if pool else None
+        self._client_pooled = client is not None
+        self._client_pool = pool if self._client_pooled else None
+        if client is None:
+            from openai import OpenAI
+
+            kwargs: Dict[str, Any] = {"api_key": api_key, **options}
+            if base_url:
+                kwargs["base_url"] = base_url
+            client = OpenAI(**kwargs)
+        self._client = client
+        return client
 
     def chat_with_budget(
         self, messages: List[Dict[str, Any]],
@@ -515,7 +623,8 @@ class OpenAILLM(BaseLLM):
             return self.chat(messages, tools=tools)
 
     def close(self) -> None:
-        self._client.close()
+        if not getattr(self, "_client_pooled", False):
+            self._client.close()
 
     def chat(
         self,
@@ -557,6 +666,7 @@ class OpenAILLM(BaseLLM):
             prompt_tokens=getattr(resp.usage, "prompt_tokens", 0),
             completion_tokens=getattr(resp.usage, "completion_tokens", 0),
         )
+        _record_tokens(usage)
         return LLMResponse(
             content=choice.content, tool_calls=tool_calls, usage=usage,
             finish_reason=getattr(resp.choices[0], "finish_reason", None),
@@ -618,10 +728,12 @@ class OpenAILLM(BaseLLM):
         except ImportError as exc:
             raise RuntimeError("The 'openai' package is required for streaming.") from exc
 
-        aclient = AsyncOpenAI(
-            api_key=self._client.api_key, base_url=str(self._client.base_url),
-            **client_kwargs(self.retry_policy),
-        )
+        started = time.perf_counter()
+        first_token = False
+        final_usage = None
+        outcome = "error"
+        aclient = None
+        pooled = False
         kwargs: Dict[str, Any] = {
             "model": self.model, "messages": messages,
             "temperature": self.temperature, "stream": True,
@@ -635,6 +747,18 @@ class OpenAILLM(BaseLLM):
 
         stream = None
         try:
+            pool = getattr(self, "_client_pool", None)
+            if getattr(self, "_client_pooled", False) and pool is not None:
+                aclient = await pool.async_client(
+                    api_key=self._client.api_key, base_url=str(self._client.base_url),
+                    **client_kwargs(self.retry_policy),
+                )
+                pooled = aclient is not None
+            if aclient is None:
+                aclient = AsyncOpenAI(
+                    api_key=self._client.api_key, base_url=str(self._client.base_url),
+                    **client_kwargs(self.retry_policy),
+                )
             stream = await aclient.chat.completions.create(**kwargs)
             tool_call_buf: Dict[int, Dict[str, Any]] = {}
             finish_reason = None
@@ -644,6 +768,7 @@ class OpenAILLM(BaseLLM):
                 completion = getattr(usage, "completion_tokens", None)
                 if all(isinstance(n, int) and not isinstance(n, bool) and n >= 0
                        for n in (prompt, completion)) and prompt + completion > 0:
+                    final_usage = Usage(prompt, completion)
                     yield {"type": "usage", "data": {
                         "prompt_tokens": prompt, "completion_tokens": completion,
                         "estimated": False,
@@ -655,6 +780,9 @@ class OpenAILLM(BaseLLM):
                     finish_reason = choice.finish_reason
                 delta = choice.delta
                 if delta is not None:
+                    if not first_token and (delta.content or delta.tool_calls):
+                        first_token = True
+                        _record_stream_time("agent_llm_stream_first_token_seconds", started)
                     if delta.content:
                         yield {"type": "text", "data": delta.content}
                     for tc in delta.tool_calls or []:
@@ -678,13 +806,30 @@ class OpenAILLM(BaseLLM):
             # call must not disappear and leave a preamble looking like an answer.
             if finish_reason is None or (tool_call_buf and finish_reason in ("stop", "tool_calls")):
                 finish_reason = "incomplete"
+            outcome = "ok"
             yield {"type": "finish", "data": {"reason": finish_reason}}
+        except (asyncio.CancelledError, ExecutionCancelled, GeneratorExit):
+            if outcome != "ok":
+                outcome = "cancelled"
+            raise
         finally:
             try:
-                if stream is not None:
-                    await stream.close()
+                try:
+                    if stream is not None:
+                        await stream.close()
+                finally:
+                    if aclient is not None and not pooled:
+                        await aclient.close()
+            except (asyncio.CancelledError, ExecutionCancelled):
+                outcome = "cancelled"
+                raise
+            except Exception:
+                outcome = "error"
+                raise
             finally:
-                await aclient.close()
+                if final_usage is not None:
+                    _record_tokens(final_usage)
+                _record_stream_time("agent_llm_stream_seconds", started, outcome=outcome)
 
     def embed(self, text: str) -> List[float]:
         resp = call_with_retry(
@@ -738,6 +883,7 @@ class DeepSeekLLM(OpenAILLM):
         temperature: float = 0.0,
         retry_policy: Optional[RetryPolicy] = None,
         max_output_tokens: Optional[int] = None,
+        client_pool: Optional[LLMClientPool] = None,
     ) -> None:
         try:
             from openai import OpenAI  # type: ignore
@@ -753,10 +899,10 @@ class DeepSeekLLM(OpenAILLM):
             )
 
         self.retry_policy = retry_policy or RetryPolicy()
-        self._client = OpenAI(
+        self._make_client(
             api_key=api_key,
             base_url=os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
-            **client_kwargs(self.retry_policy),
+            pool=client_pool or get_default_client_pool(),
         )
         self.model = (
             model or os.environ.get("DEEPSEEK_MODEL", "").strip() or self.MODELS["chat"]
@@ -836,6 +982,7 @@ class DeepSeekLLM(OpenAILLM):
             prompt_tokens=getattr(resp.usage, "prompt_tokens", 0),
             completion_tokens=getattr(resp.usage, "completion_tokens", 0),
         )
+        _record_tokens(usage)
         return LLMResponse(
             content=content, tool_calls=tool_calls, usage=usage,
             finish_reason=getattr(resp.choices[0], "finish_reason", None),
@@ -907,6 +1054,7 @@ class BailianLLM(OpenAILLM):
         embed_model: str | None = None,
         retry_policy: Optional[RetryPolicy] = None,
         max_output_tokens: Optional[int] = None,
+        client_pool: Optional[LLMClientPool] = None,
     ) -> None:
         try:
             from openai import OpenAI  # type: ignore
@@ -926,8 +1074,8 @@ class BailianLLM(OpenAILLM):
             "https://dashscope.aliyuncs.com/compatible-mode/v1",
         )
         self.retry_policy = retry_policy or RetryPolicy()
-        self._client = OpenAI(
-            api_key=api_key, base_url=base_url, **client_kwargs(self.retry_policy)
+        self._make_client(
+            api_key=api_key, base_url=base_url, pool=client_pool or get_default_client_pool(),
         )
         self.model = (
             model or os.environ.get("BAILIAN_MODEL", "").strip() or self.MODELS["chat"]

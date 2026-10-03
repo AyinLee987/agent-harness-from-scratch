@@ -26,7 +26,7 @@ import sys
 import threading
 import time
 import uuid
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from enum import Enum
 from pathlib import Path as _Path
@@ -59,6 +59,7 @@ from app.attachments import UploadedMessage, prepare_upload_message
 from app.attachment_context import AttachmentContextProvider, attachment_task, SANDBOX_FILE_INSTRUCTIONS
 from app import storage
 from app.auth import install_auth
+from app.metrics_http import install_metrics
 from app.tenancy import UserJobRunner, conversation_key, memory_subject
 from app.experience import install_experience
 from app.sandbox import install_sandbox
@@ -73,6 +74,7 @@ from pydantic import BaseModel
 from pydantic import Field, StrictInt
 
 from agent import (
+    AdmissionTicket,
     AgentGateway,
     AgentRegistry,
     AgentSpec,
@@ -92,6 +94,7 @@ from agent import (
     LexicalToolSelector,
     LLMQueryRouter,
     MultiAgentRunResult,
+    QueueFull,
     QueueTimeout,
     RateLimitExceeded,
     Route,
@@ -132,8 +135,12 @@ from agent import (
     log_event,
     tool,
 )
-from agent.async_utils import run_in_thread
-from agent.execution_control import get_execution_control
+from agent.async_utils import run_in_thread, use_executor
+from agent.execution_control import ExecutionCancelled, get_execution_control
+from agent.loop_monitor import EventLoopLagMonitor
+from agent.llm_clients import LLMClientPool, set_default_client_pool
+from agent.metrics import METRICS
+from agent.run_executor import RunExecutor
 from agent.experience.context import ExperienceContextProvider
 from agent.experience.outcomes import is_limit_stop, limit_feedback_message
 from agent.experience.service import ExperienceService
@@ -175,7 +182,7 @@ from agent.state.steering import (
 )
 from agent.multi_agent.orchestrator import ROOT_BUDGET_CHECKPOINT_KEY
 from app.streaming import OwnedStreamingResponse, StreamLifetime
-from app.worker_cleanup import close_worker_runtime
+from app.worker_cleanup import _CLEANUP_SUPERVISOR, close_worker_runtime
 
 configure_logging()
 logger = get_logger("server")
@@ -186,6 +193,10 @@ logger = get_logger("server")
 # to pick up changes. AGENT_CONFIG_PATH points at a different file.
 CONFIG = load_agent_config()
 SANDBOX_MANAGER: Optional[SandboxManager] = None
+RUN_EXECUTOR: Optional[RunExecutor] = None
+LLM_CLIENT_POOL: Optional[LLMClientPool] = None
+LOOP_MONITOR: Optional[EventLoopLagMonitor] = None
+MODEL_NAME: Optional[str] = None
 
 # Keep cancelled executions charged across request-scoped orchestrators until
 # they really stop, including when HTTP admission control is disabled.
@@ -200,13 +211,14 @@ RETRY_POLICY = retry_policy(CONFIG.retry)
 
 # Process-wide admission control. `None` when config/agent.yaml sets
 # `gateway.enabled: false`, which restores the pre-gateway behaviour of
-# admitting every request immediately -- see _admission() below.
+# admitting every request immediately -- see _admit() below.
 GATEWAY: Optional[AgentGateway] = (
     AgentGateway(
         rate_limit=CONFIG.gateway.rate_limit,
         rate_window_seconds=CONFIG.gateway.rate_window_seconds,
         max_concurrency=CONFIG.gateway.max_concurrency,
         queue_timeout=CONFIG.gateway.queue_timeout_seconds,
+        max_queue=CONFIG.gateway.max_queue,
     )
     if CONFIG.gateway.enabled
     else None
@@ -404,6 +416,16 @@ def _llm_for(spec):
         return _auto_llm(spec)
     if provider == "mock":
         return MockLLM()
+    if provider == "mock_latency":
+        from agent import LatencyMockLLM
+
+        seed = os.getenv("MOCK_LLM_SEED", "").strip()
+        return LatencyMockLLM(
+            min_ms=int(os.getenv("MOCK_LLM_MIN_MS") or 2000),
+            max_ms=int(os.getenv("MOCK_LLM_MAX_MS") or 10000),
+            token_delay_ms=int(os.getenv("MOCK_LLM_TOKEN_DELAY_MS") or 20),
+            seed=int(seed) if seed else None,
+        )
     if provider == "deepseek":
         return DeepSeekLLM(
             model=spec.model, temperature=spec.temperature, retry_policy=RETRY_POLICY,
@@ -440,7 +462,7 @@ def _llm_for(spec):
         return OpenAILLM(**kwargs)
     raise RuntimeError(
         f"Unknown model provider {spec.provider!r} in config/agent.yaml. "
-        f"Use one of: auto, mock, deepseek, bailian, openai_compatible."
+        f"Use one of: auto, mock, mock_latency, deepseek, bailian, openai, openai_compatible."
     )
 
 
@@ -483,20 +505,64 @@ def _build_fast_llm():
     return _llm_for(spec)
 
 
-@contextmanager
-def _admission(trace_id: Optional[str] = None):
-    """Hold a gateway slot for the duration of one agent run.
-
-    A no-op when the gateway is disabled, so every call site can wrap
-    itself unconditionally instead of branching. Must be entered from a
-    worker thread -- ``AgentGateway.admit`` blocks while queueing.
-    """
-
+async def _admit(trace_id: Optional[str] = None) -> Optional[AdmissionTicket]:
+    """Wait for admission without consuming a thread from either executor."""
     if GATEWAY is None:
-        yield None
-        return
-    with GATEWAY.admit(trace_id) as admission:
-        yield admission
+        return None
+    return await GATEWAY.admit_async(trace_id)
+
+
+class _RunMeasurement:
+    """Keep accounting attached to resource ownership, even for unstarted bodies."""
+
+    def __init__(self, endpoint: str) -> None:
+        self.endpoint = endpoint
+        self._lock = threading.Lock()
+        self._started: Optional[float] = None
+        self._finished = False
+        self._counted = False
+
+    def start(self) -> None:
+        with self._lock:
+            if self._started is not None or self._finished:
+                return
+            self._started = time.perf_counter()
+            try:
+                METRICS.gauge(
+                    "agent_runs_in_flight", "Admitted runs holding resources", ("endpoint",),
+                ).labels(endpoint=self.endpoint).inc()
+                self._counted = True
+            except Exception:
+                pass
+
+    def finish(self, stop_reason: str) -> None:
+        with self._lock:
+            if self._finished or self._started is None:
+                return
+            self._finished = True
+            try:
+                if self._counted:
+                    METRICS.gauge(
+                        "agent_runs_in_flight", "Admitted runs holding resources", ("endpoint",),
+                    ).labels(endpoint=self.endpoint).dec()
+                METRICS.histogram(
+                    "agent_run_duration_seconds", "Admitted run resource lifetime",
+                    ("endpoint", "stop_reason"),
+                ).labels(endpoint=self.endpoint, stop_reason=stop_reason).observe(
+                    time.perf_counter() - self._started,
+                )
+            except Exception:
+                # Metric failures cannot interfere with runtime or ticket cleanup.
+                pass
+
+
+def _record_runtime_build(endpoint: str, started: float) -> None:
+    try:
+        METRICS.histogram(
+            "agent_runtime_build_seconds", "Time constructing a Leader runtime", ("endpoint",),
+        ).labels(endpoint=endpoint).observe(time.perf_counter() - started)
+    except Exception:
+        pass
 
 
 def _gateway_http_error(exc: GatewayError) -> HTTPException:
@@ -513,6 +579,8 @@ def _gateway_http_error(exc: GatewayError) -> HTTPException:
             detail=str(exc),
             headers={"Retry-After": str(max(1, int(exc.retry_after)))},
         )
+    if isinstance(exc, QueueFull):
+        return HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "1"})
     if isinstance(exc, QueueTimeout):
         return HTTPException(
             status_code=503,
@@ -1557,14 +1625,45 @@ def _start_sandbox() -> None:
 
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI):
-    """Connect explicitly enabled MCP servers and close them on shutdown."""
+async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
+    """Own process executors and keep stores open until foreground work drains."""
 
     global MCP_MANAGER, RAG_REPOSITORY, RAG_PIPELINE, RAG_INGESTION, MEMORY_MANAGER, SESSION_STORE
     global JOB_RUNNER, CHECKPOINT_STORE, STEERING_STORE, RAG_EMBEDDINGS, SKILL_REPOSITORY
     global SANDBOX_MANAGER, EXPERIENCE_SERVICE
+    global RUN_EXECUTOR, LLM_CLIENT_POOL, LOOP_MONITOR, MODEL_NAME
     manager = None
     try:
+        loop = asyncio.get_running_loop()
+        io = RunExecutor(CONFIG.server.io_threads, name="io")
+        loop.set_default_executor(io)
+        execution_threads = CONFIG.server.execution_threads or (
+            2 * CONFIG.gateway.max_concurrency if CONFIG.gateway.enabled else 32
+        )
+        RUN_EXECUTOR = RunExecutor(execution_threads, name="run")
+        LLM_CLIENT_POOL = LLMClientPool(loop)
+        set_default_client_pool(LLM_CLIENT_POOL)
+        try:
+            MODEL_NAME = await asyncio.to_thread(lambda: getattr(_build_llm(), "model", "mock"))
+            await asyncio.to_thread(_build_fast_llm)
+        except Exception as exc:
+            MODEL_NAME = None
+            try:
+                log_event(logger, logging.WARNING, "llm.client.prewarm_failed", error_type=type(exc).__name__)
+            except Exception:
+                pass
+        if GATEWAY is not None:
+            METRICS.gauge_callback(
+                "agent_gateway_free_slots", "Available admission slots",
+                lambda: GATEWAY.concurrency_guard.available,
+            )
+            METRICS.gauge_callback(
+                "agent_gateway_queued", "Requests waiting for admission",
+                lambda: GATEWAY.queue.size,
+            )
+        if CONFIG.server.metrics_enabled or _enabled("METRICS_ENABLED"):
+            LOOP_MONITOR = EventLoopLagMonitor(CONFIG.server.loop_lag_interval_seconds)
+            await LOOP_MONITOR.start()
         if CONFIG.auth.enabled:
             store = await asyncio.to_thread(storage.build_auth_store)
             _app.state.auth_service = AuthService(store, session_seconds=CONFIG.auth.session_seconds, max_hashes=CONFIG.auth.max_parallel_hashes)
@@ -1601,8 +1700,28 @@ async def lifespan(_app: FastAPI):
             MCP_MANAGER = manager
         yield
     finally:
+        def log_cleanup_failure(event: str, exc: Exception) -> None:
+            try:
+                log_event(logger, logging.WARNING, event, error_type=type(exc).__name__)
+            except Exception:
+                # Shutdown must continue even if a logging handler has already closed.
+                pass
+
+        async def cleanup(function: Any, *args: Any) -> None:
+            try:
+                await asyncio.to_thread(function, *args)
+            except Exception as exc:
+                log_cleanup_failure("server.cleanup.failed", exc)
+
+        if LOOP_MONITOR is not None:
+            try:
+                await LOOP_MONITOR.stop()
+            except Exception as exc:
+                log_cleanup_failure("server.monitor.stop_failed", exc)
+        if RUN_EXECUTOR is not None:
+            await cleanup(RUN_EXECUTOR.shutdown, True)
         if SANDBOX_MANAGER is not None:
-            await asyncio.to_thread(SANDBOX_MANAGER.close)
+            await cleanup(SANDBOX_MANAGER.close)
             SANDBOX_MANAGER = None
         SKILL_REPOSITORY = None
         if JOB_RUNNER is not None:
@@ -1610,19 +1729,19 @@ async def lifespan(_app: FastAPI):
             # in-flight half-hour job would otherwise block shutdown for
             # half an hour. Their records stay in the store, so the next
             # process can see that they were interrupted.
-            await asyncio.to_thread(JOB_RUNNER.close)
+            await cleanup(JOB_RUNNER.close)
         JOB_RUNNER = None
-        await asyncio.to_thread(storage.close_store, CHECKPOINT_STORE)
+        await cleanup(storage.close_store, CHECKPOINT_STORE)
         CHECKPOINT_STORE = InMemoryCheckpointStore()
-        await asyncio.to_thread(storage.close_store, STEERING_STORE)
+        await cleanup(storage.close_store, STEERING_STORE)
         STEERING_STORE = InMemorySteeringStore()
         if manager is not None:
-            await asyncio.to_thread(manager.close)
+            await cleanup(manager.close)
         MCP_MANAGER = None
         if RAG_REPOSITORY is not None:
-            await asyncio.to_thread(RAG_REPOSITORY.close)
+            await cleanup(RAG_REPOSITORY.close)
         if RAG_EMBEDDINGS is not None:
-            await asyncio.to_thread(RAG_EMBEDDINGS.close)
+            await cleanup(RAG_EMBEDDINGS.close)
         RAG_EMBEDDINGS = None
         RAG_REPOSITORY = None
         RAG_PIPELINE = None
@@ -1630,17 +1749,40 @@ async def lifespan(_app: FastAPI):
         if MEMORY_MANAGER is not None:
             dictionary = getattr(MEMORY_MANAGER, "semantic_dictionary", None)
             if dictionary is not None:
-                await asyncio.to_thread(dictionary.close)
-            await asyncio.to_thread(storage.close_store, MEMORY_MANAGER.repository)
+                await cleanup(dictionary.close)
+            await cleanup(storage.close_store, MEMORY_MANAGER.repository)
         MEMORY_MANAGER = None
         if EXPERIENCE_SERVICE is not None:
-            await asyncio.to_thread(EXPERIENCE_SERVICE.repository.close)
+            await cleanup(EXPERIENCE_SERVICE.repository.close)
         EXPERIENCE_SERVICE = None
-        await asyncio.to_thread(storage.close_store, SESSION_STORE)
+        await cleanup(storage.close_store, SESSION_STORE)
         SESSION_STORE = InMemorySessionStore()
         if getattr(_app.state, "auth_service", None) is not None:
-            await asyncio.to_thread(_app.state.auth_service.store.close)
+            await cleanup(_app.state.auth_service.store.close)
             _app.state.auth_service = None
+        if LLM_CLIENT_POOL is not None:
+            idle = False
+            try:
+                idle = await asyncio.to_thread(_CLEANUP_SUPERVISOR.wait_until_idle, 5.0)
+            except Exception as exc:
+                log_cleanup_failure("worker.cleanup.wait_failed", exc)
+            if not idle:
+                try:
+                    log_event(logger, logging.WARNING, "llm.client.close_deferred",
+                              pending_count=_CLEANUP_SUPERVISOR.pending_count)
+                except Exception:
+                    pass
+            try:
+                await LLM_CLIENT_POOL.aclose(close_sync=idle)
+            except Exception as exc:
+                log_cleanup_failure("llm.client.close_failed", exc)
+        set_default_client_pool(None)
+        LLM_CLIENT_POOL = None
+        RUN_EXECUTOR = None
+        LOOP_MONITOR = None
+        MODEL_NAME = None
+        METRICS.unregister_callback("agent_gateway_free_slots")
+        METRICS.unregister_callback("agent_gateway_queued")
 
 
 # ---------------------------------------------------------------------------
@@ -1662,6 +1804,7 @@ app.add_middleware(
 app.add_middleware(RequestCancellationMiddleware)
 app.add_middleware(RequestLoggingMiddleware)
 install_auth(app, CONFIG.auth)
+install_metrics(app, CONFIG.server)
 install_sandbox(app, lambda: SANDBOX_MANAGER)
 install_experience(
     app, get_service=lambda: EXPERIENCE_SERVICE, get_session_store=lambda: SESSION_STORE,
@@ -1850,7 +1993,7 @@ async def index():
 
 
 @app.get("/api/health")
-async def health():
+async def health() -> Dict[str, Any]:
     """Health check plus the two saturation numbers worth watching.
 
     ``free_slots``/``queued`` are what tell a load balancer (or a human
@@ -1859,10 +2002,12 @@ async def health():
     this deployment actually needs.
     """
 
-    llm = _build_llm()
+    model = MODEL_NAME
+    if model is None:
+        model = await run_in_thread(lambda: getattr(_build_llm(), "model", "mock"))
     payload = {
         "status": "ok",
-        "model": getattr(llm, "model", "mock"),
+        "model": model,
         "tools": len(REGISTRY),
     }
     if GATEWAY is not None:
@@ -1871,6 +2016,13 @@ async def health():
             "free_slots": GATEWAY.concurrency_guard.available,
             "queued": GATEWAY.queue.size,
             "rate_limit": CONFIG.gateway.rate_limit,
+            "max_queue": GATEWAY.queue.max_size,
+        }
+    if RUN_EXECUTOR is not None:
+        payload["executor"] = {
+            "active": RUN_EXECUTOR.active,
+            "queued": RUN_EXECUTOR.queued,
+            "max_workers": RUN_EXECUTOR.max_workers,
         }
     return payload
 
@@ -2158,7 +2310,7 @@ async def steer_status(request_run_id: str) -> Dict[str, Any]:
         raise HTTPException(404, "Run not found.") from None
 
 
-async def _run_request(req: RunRequest, recovery: RequestRun):
+async def _run_request(req: RunRequest, recovery: RequestRun) -> RunResponse:
     """Run the request through a Leader with optional delegation tools.
 
     Stateless by default, matching every run before this endpoint knew
@@ -2185,24 +2337,22 @@ async def _run_request(req: RunRequest, recovery: RequestRun):
         extra_providers.append(session_provider)
 
     def execute():
-        # Admission happens inside the worker thread because
-        # AgentGateway.admit() blocks while queueing; doing it here rather
-        # than in the coroutine keeps the event loop free.
-        with _admission():
-            plan = _plan_run(req.task)
-            resume_from = None
-            routing = _routing_payload(plan)
-            if req.lesson_ids:
-                routing["reason"] = "Selected lessons require the standard context-aware route."
-                routing["phase"] = "experience_context"
-                if plan.route is Route.DIRECT:
-                    routing["execution_route"] = Route.REACT.value
-            if plan.route is Route.DIRECT and CONFIG.router.act_on_direct and not req.lesson_ids:
-                direct = _run_direct(plan, req.max_steps)
-                resume_from = _handoff_checkpoint(direct, req.max_steps)
-                if resume_from is None:
-                    return direct, [], routing
-                routing = _routing_payload(plan, phase="escalated")
+        plan = _plan_run(req.task)
+        resume_from = None
+        routing = _routing_payload(plan)
+        if req.lesson_ids:
+            routing["reason"] = "Selected lessons require the standard context-aware route."
+            routing["phase"] = "experience_context"
+            if plan.route is Route.DIRECT:
+                routing["execution_route"] = Route.REACT.value
+        if plan.route is Route.DIRECT and CONFIG.router.act_on_direct and not req.lesson_ids:
+            direct = _run_direct(plan, req.max_steps)
+            resume_from = _handoff_checkpoint(direct, req.max_steps)
+            if resume_from is None:
+                return direct, [], routing
+            routing = _routing_payload(plan, phase="escalated")
+        build_started = time.perf_counter()
+        try:
             orchestrator, leader = _build_leader_runtime(
                 req.max_steps,
                 extra_context_providers=extra_providers,
@@ -2210,26 +2360,44 @@ async def _run_request(req: RunRequest, recovery: RequestRun):
                 skill_names=plan.skill_names,
                 conversation_id=req.conversation_id,
             )
+        finally:
+            _record_runtime_build("run", build_started)
+        try:
+            run_options = {"resume_from": resume_from} if resume_from is not None else {}
+            result = orchestrator.run_leader(leader, plan.task, **run_options)
+            result = replace(result, checkpoint=_attach_citation_state(result.checkpoint, leader))
+        finally:
             try:
-                run_options = {"resume_from": resume_from} if resume_from is not None else {}
-                result = orchestrator.run_leader(leader, plan.task, **run_options)
-                result = replace(result, checkpoint=_attach_citation_state(result.checkpoint, leader))
-            finally:
-                try:
-                    unfinished = close_worker_runtime(orchestrator, execution_policy=getattr(leader, "tool_execution", None))
-                except BaseException:
-                    recovery.preserve_claim()
-                    raise
-                if unfinished:
-                    recovery.preserve_claim()
-                    raise HTTPException(503, "Worker cleanup is still pending. Fetch unfinished tasks to inspect this run.")
-            result, subagents = _worker_result_snapshot(orchestrator, result)
-            return result, subagents, routing
+                unfinished = close_worker_runtime(orchestrator, execution_policy=getattr(leader, "tool_execution", None))
+            except BaseException:
+                recovery.preserve_claim()
+                raise
+            if unfinished:
+                recovery.preserve_claim()
+                raise HTTPException(503, "Worker cleanup is still pending. Fetch unfinished tasks to inspect this run.")
+        result, subagents = _worker_result_snapshot(orchestrator, result)
+        return result, subagents, routing
 
+    measurement = _RunMeasurement("run")
     try:
-        result, subagents, routing = await run_in_thread(execute)
+        ticket = await _admit()
     except GatewayError as exc:
         raise _gateway_http_error(exc) from exc
+    stop_reason = "error"
+    try:
+        measurement.start()
+        with use_executor(RUN_EXECUTOR):
+            result, subagents, routing = await run_in_thread(execute)
+        stop_reason = result.stop_reason
+    except (asyncio.CancelledError, ExecutionCancelled):
+        stop_reason = "cancelled"
+        raise
+    finally:
+        try:
+            measurement.finish(stop_reason)
+        finally:
+            if ticket is not None:
+                ticket.release()
 
     if result.stop_reason == SUSPENDED_STOP_REASON:
         # Nothing is recorded on the conversation yet: the run has not
@@ -2433,7 +2601,7 @@ async def dismiss_run(run_id: str) -> Dict[str, bool]:
 
 
 @app.post("/api/runs/{run_id}/resume", response_model=RunResponse)
-async def resume_run(run_id: str):
+async def resume_run(run_id: str) -> RunResponse:
     """Resume once, keeping ownership until the worker has really stopped.
 
     Setup failures release the unchanged checkpoint. Once execution starts,
@@ -2476,27 +2644,30 @@ async def resume_run(run_id: str):
             steering.store.register(run_id, stored.user_id)
             if steering.store.snapshot(run_id, stored.user_id)["status"] != "running":
                 raise HTTPException(409, "This task's instruction queue has ended and cannot be resumed.")
-            with _admission():
-                build_options = {"max_steps": stored.max_steps} if stored.max_steps is not None else {}
-                build_options["conversation_id"] = stored.conversation_id
-                build_options["citation_start"] = _restored_citation_start(stored.checkpoint)
-                restored_providers = _restored_experience_providers(stored.checkpoint)
-                if restored_providers:
-                    build_options["extra_context_providers"] = restored_providers
+            build_options = {"max_steps": stored.max_steps} if stored.max_steps is not None else {}
+            build_options["conversation_id"] = stored.conversation_id
+            build_options["citation_start"] = _restored_citation_start(stored.checkpoint)
+            restored_providers = _restored_experience_providers(stored.checkpoint)
+            if restored_providers:
+                build_options["extra_context_providers"] = restored_providers
+            build_started = time.perf_counter()
+            try:
                 orchestrator, leader = _build_leader_runtime(**build_options)
-                try:
-                    execution_started = True
-                    result = orchestrator.run_leader(
-                        leader, stored.task, resume_from=stored.checkpoint
-                    )
-                    result = replace(result, checkpoint=_attach_citation_state(result.checkpoint, leader))
-                finally:
-                    # A cleanup exception leaves execution ownership unresolved.
-                    cleanup_pending = True
-                    cleanup_pending = bool(close_worker_runtime(
-                        orchestrator, execution_policy=getattr(leader, "tool_execution", None),
-                    ))
-                result, subagents = _worker_result_snapshot(orchestrator, result)
+            finally:
+                _record_runtime_build("resume", build_started)
+            try:
+                execution_started = True
+                result = orchestrator.run_leader(
+                    leader, stored.task, resume_from=stored.checkpoint
+                )
+                result = replace(result, checkpoint=_attach_citation_state(result.checkpoint, leader))
+            finally:
+                # A cleanup exception leaves execution ownership unresolved.
+                cleanup_pending = True
+                cleanup_pending = bool(close_worker_runtime(
+                    orchestrator, execution_policy=getattr(leader, "tool_execution", None),
+                ))
+            result, subagents = _worker_result_snapshot(orchestrator, result)
 
             if cleanup_pending:
                 raise HTTPException(503, "Worker cleanup is still pending. Fetch unfinished tasks to inspect this run.")
@@ -2586,20 +2757,35 @@ async def resume_run(run_id: str):
                 )
             raise
 
+    measurement = _RunMeasurement("resume")
     try:
-        # Keep checkpoint finalization and admission owned until execution stops.
-        with use_steering(steering):
-            response = await run_in_thread(execute)
-        if not response.resume_available:
-            await run_in_thread(steering.store.close, run_id, response.stop_reason)
-        user = current_user.get()
-        response.request_run_id = run_id
-        response.steering = await run_in_thread(
-            steering.store.snapshot, run_id, user.user_id if user else None,
-        )
-        return response
+        ticket = await _admit()
     except GatewayError as exc:
         raise _gateway_http_error(exc) from exc
+    stop_reason = "error"
+    try:
+        measurement.start()
+        # Keep checkpoint finalization and admission owned until execution stops.
+        with use_steering(steering), use_executor(RUN_EXECUTOR):
+            response = await run_in_thread(execute)
+        stop_reason = response.stop_reason
+    except (asyncio.CancelledError, ExecutionCancelled):
+        stop_reason = "cancelled"
+        raise
+    finally:
+        try:
+            measurement.finish(stop_reason)
+        finally:
+            if ticket is not None:
+                ticket.release()
+    if not response.resume_available:
+        await run_in_thread(steering.store.close, run_id, response.stop_reason)
+    user = current_user.get()
+    response.request_run_id = run_id
+    response.steering = await run_in_thread(
+        steering.store.snapshot, run_id, user.user_id if user else None,
+    )
+    return response
 
 
 @app.get("/api/conversations/{conversation_id}")
@@ -2761,6 +2947,8 @@ async def _stream_response(
     steering = Steering(STEERING_STORE, recovery.record.run_id)
     steering_registered = False
     steering_suspended = False
+    last_stop_reason: Optional[str] = None
+    measurement = _RunMeasurement("stream")
     lifetime = StreamLifetime()
     lifetime.add_cleanup(recovery.interrupt)
     def close_steering() -> None:
@@ -2771,7 +2959,9 @@ async def _stream_response(
         await run_in_thread(recovery.begin)
         await run_in_thread(steering.store.register, steering.request_run_id, recovery.record.user_id)
         steering_registered = True
-        await lifetime.acquire(_admission)
+        await lifetime.acquire_ticket(_admit)
+        measurement.start()
+        lifetime.add_cleanup(lambda: measurement.finish(last_stop_reason or "interrupted"))
     except GatewayError as exc:
         await run_in_thread(recovery.complete)
         await lifetime.aclose()
@@ -2781,7 +2971,7 @@ async def _stream_response(
         raise
 
     async def event_stream() -> AsyncGenerator[str, None]:
-        nonlocal steering_suspended
+        nonlocal steering_suspended, last_stop_reason
         # No ExecutionContext, no dispatcher, no think/act loop here any
         # more: the run is ReActLoop.aiter_run() and this endpoint only
         # forwards its events. Everything this used to set up by hand --
@@ -2813,14 +3003,19 @@ async def _stream_response(
                 "request_run_id": steering.request_run_id,
                 "conversation_id": conversation_id,
             })
-            plan = await run_in_thread(_plan_run, task)
+            with use_executor(RUN_EXECUTOR):
+                plan = await run_in_thread(_plan_run, task)
             take_direct = plan.route is Route.DIRECT and CONFIG.router.act_on_direct and not selected_ids and uploaded is None
-            orchestrator, agent = _build_leader_runtime(
-                extra_context_providers=extra_providers or None,
-                attach_rag=plan.needs_retrieval,
-                skill_names=plan.skill_names,
-                conversation_id=conversation_id,
-            )
+            build_started = time.perf_counter()
+            try:
+                orchestrator, agent = _build_leader_runtime(
+                    extra_context_providers=extra_providers or None,
+                    attach_rag=plan.needs_retrieval,
+                    skill_names=plan.skill_names,
+                    conversation_id=conversation_id,
+                )
+            finally:
+                _record_runtime_build("stream", build_started)
             runtime_closed = False
             def close_runtime() -> None:
                 nonlocal runtime_closed
@@ -2885,6 +3080,7 @@ async def _stream_response(
                         yield _sse(event, data)
                     await run_in_thread(close_runtime)
                     direct_stop = stats["stop_reason"]
+                    last_stop_reason = direct_stop
                     if session_provider is not None and is_limit_stop(direct_stop):
                         assistant_message_id, feedback_message = await run_in_thread(
                             _record_limit_feedback, session_provider, user_message_id, direct_stop,
@@ -2940,6 +3136,7 @@ async def _stream_response(
                 ):
                     if name == "__stop__":
                         stop_reason = data["stop_reason"]
+                        last_stop_reason = stop_reason
                         steps, tokens = data["steps"], data["tokens"]
                         result = data.get("result")
                         continue
@@ -3115,14 +3312,14 @@ async def _steered_events(
     iterator = agent.aiter_run(task, **run_options)
     try:
         while True:
-            with use_steering(steering):
+            with use_steering(steering), use_executor(RUN_EXECUTOR):
                 try:
                     event = await iterator.__anext__()
                 except StopAsyncIteration:
                     return
             yield event
     finally:
-        with use_steering(steering):
+        with use_steering(steering), use_executor(RUN_EXECUTOR):
             await iterator.aclose()
 
 

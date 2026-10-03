@@ -5,8 +5,9 @@ from __future__ import annotations
 from dataclasses import asdict
 
 import yaml
+import pytest
 
-from app.config import AgentConfig, load_agent_config
+from app.config import AgentConfig, GatewayConfig, ServerConfig, load_agent_config
 
 
 def test_missing_file_falls_back_to_every_shipped_default(tmp_path):
@@ -135,3 +136,66 @@ def test_repository_config_loads_every_explicit_key_without_silently_ignoring_it
                 assert actual[key] == value, f"Configured value was not loaded: {field_path}"
 
     assert_explicit_values(configured, loaded)
+
+
+def test_gateway_queue_and_server_sections_load_from_yaml(tmp_path):
+    path = tmp_path / "agent.yaml"
+    path.write_text(
+        "gateway:\n  max_queue: 7\nserver:\n  io_threads: 3\n"
+        "  execution_threads: 5\n  metrics_enabled: true\n"
+        "  loop_lag_interval_seconds: 0.2\n",
+        encoding="utf-8",
+    )
+    config = load_agent_config(path)
+    assert config.gateway.max_queue == 7
+    assert config.server == ServerConfig(3, 5, True, 0.2)
+
+
+def test_new_config_defaults_keep_unbounded_admission_and_automatic_pool_sizing(tmp_path):
+    config = load_agent_config(tmp_path / "missing.yaml")
+    assert config.gateway.max_queue is None
+    assert config.server == ServerConfig()
+    assert config.server.io_threads == 32
+    assert config.server.execution_threads is None
+    assert config.server.metrics_enabled is False
+    assert config.server.loop_lag_interval_seconds == 0.5
+
+
+@pytest.mark.parametrize("value", [0, -1, True, 1.5, "2"])
+def test_gateway_rejects_invalid_queue_limits(value):
+    with pytest.raises(ValueError, match="gateway.max_queue"):
+        GatewayConfig(max_queue=value)
+
+
+@pytest.mark.parametrize("name", ["io_threads", "execution_threads"])
+@pytest.mark.parametrize("value", [0, -1, True, 1.5, "2"])
+def test_server_rejects_invalid_thread_counts(name, value):
+    with pytest.raises(ValueError, match=name):
+        ServerConfig(**{name: value})
+
+
+@pytest.mark.parametrize("value", [0, 1, "false", None])
+def test_server_requires_a_real_boolean_for_metrics(value):
+    with pytest.raises(ValueError, match="metrics_enabled"):
+        ServerConfig(metrics_enabled=value)
+
+
+@pytest.mark.parametrize("value", [0, -1, True, "0.5", None, float("nan"), float("inf")])
+def test_server_requires_a_positive_finite_loop_interval(value):
+    with pytest.raises(ValueError, match="loop_lag_interval_seconds"):
+        ServerConfig(loop_lag_interval_seconds=value)
+
+
+def test_yaml_null_preserves_optional_limits(tmp_path):
+    path = tmp_path / "agent.yaml"
+    path.write_text("gateway:\n  max_queue: null\nserver:\n  execution_threads: null\n", encoding="utf-8")
+    config = load_agent_config(path)
+    assert config.gateway.max_queue is None
+    assert config.server.execution_threads is None
+
+
+def test_invalid_server_yaml_fails_during_loading(tmp_path):
+    path = tmp_path / "agent.yaml"
+    path.write_text("server:\n  io_threads: false\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="io_threads"):
+        load_agent_config(path)

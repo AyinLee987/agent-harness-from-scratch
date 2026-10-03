@@ -7,7 +7,6 @@ import json
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
 
 import pytest
 from fastapi import HTTPException
@@ -26,6 +25,10 @@ from agent.token_budget import TokenBudget
 
 LEDGER = TokenBudget(5000).snapshot()
 CHECKPOINT = {"cursor": 1, ROOT_BUDGET_CHECKPOINT_KEY: LEDGER}
+
+
+async def _no_admit(*_args, **_kwargs):
+    return None
 
 
 @pytest.fixture(params=["memory", "sqlite"])
@@ -223,7 +226,7 @@ class _BlockingOrchestrator:
 
 def _install_runtime(monkeypatch, store, orchestrator):
     monkeypatch.setattr(server, "CHECKPOINT_STORE", store)
-    monkeypatch.setattr(server, "_admission", nullcontext)
+    monkeypatch.setattr(server, "_admit", _no_admit)
     # Accept whatever build options resume_run derives from the checkpoint;
     # a signature mismatch would fail before any claim assertion runs.
     monkeypatch.setattr(server, "_build_leader_runtime", lambda **_options: (orchestrator, object()))
@@ -286,13 +289,14 @@ def test_resume_setup_failure_keeps_checkpoint_retryable(stores, monkeypatch, ph
     _install_runtime(monkeypatch, store, orchestrator)
 
     def fail(**_options):
-        if phase == "admission":
-            raise QueueTimeout("queue full")
         raise ValueError("runtime configuration failed")
 
-    target = "_admission" if phase == "admission" else "_build_leader_runtime"
+    async def fail_admission(*_args, **_kwargs):
+        raise QueueTimeout("queue full")
+
+    target = "_admit" if phase == "admission" else "_build_leader_runtime"
     with monkeypatch.context() as setup_patch:
-        setup_patch.setattr(server, target, fail)
+        setup_patch.setattr(server, target, fail_admission if phase == "admission" else fail)
         with pytest.raises(HTTPException if phase == "admission" else ValueError):
             asyncio.run(server.resume_run("run"))
 
@@ -361,7 +365,7 @@ def test_resume_continues_leader_citation_numbering(stores, monkeypatch):
         return orchestrator.result
 
     monkeypatch.setattr(server, "CHECKPOINT_STORE", store)
-    monkeypatch.setattr(server, "_admission", nullcontext)
+    monkeypatch.setattr(server, "_admit", _no_admit)
     monkeypatch.setattr(server, "_build_leader_runtime", build)
     monkeypatch.setattr(orchestrator, "run_leader", run_leader)
 

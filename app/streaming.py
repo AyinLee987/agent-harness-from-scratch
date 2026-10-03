@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 import threading
 from contextlib import ExitStack
-from typing import Any, AsyncIterator, Callable, Optional
+from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
 from starlette.responses import StreamingResponse
 from starlette.types import Receive, Scope, Send
 
 from agent.async_utils import run_in_thread
+from agent.trigger.gateway import AdmissionTicket
 
 
 class StreamLifetime:
@@ -40,6 +41,23 @@ class StreamLifetime:
             # No runtime has been constructed yet; only semaphore cleanup.
             self.close()
             raise
+
+    async def acquire_ticket(
+        self, admit: Callable[[], Awaitable[Optional[AdmissionTicket]]],
+    ) -> None:
+        try:
+            ticket = await admit()
+        except BaseException:
+            await self.aclose()
+            raise
+        if ticket is None:
+            return
+        # No await separates receipt from ownership: cancellation cannot lose a slot.
+        with self._lock:
+            if not self._closed:
+                self._stack.push(ticket)
+                return
+        ticket.release()
 
     def add_cleanup(self, callback: Callable[[], Any]) -> None:
         with self._lock:

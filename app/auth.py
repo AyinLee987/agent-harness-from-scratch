@@ -12,6 +12,7 @@ from starlette.responses import JSONResponse
 
 from agent.auth import AccountExists, AuthRateLimited, AuthService, current_user
 from app import storage
+from app.metrics_http import record_storage_busy
 
 COOKIE = "agent_session"
 _PUBLIC = {"/api/auth/login", "/api/auth/register", "/api/auth/config", "/api/health"}
@@ -84,6 +85,7 @@ class AuthenticationMiddleware:
         except storage.BUSY_ERRORS:
             if started:
                 raise
+            record_storage_busy("auth")
             await JSONResponse({"detail": "Account storage is busy. Retry shortly."}, status_code=503, headers={"Cache-Control": "no-store"})(scope, receive, send)
         finally:
             if token is not None:
@@ -135,6 +137,7 @@ async def _hash_work(service: AuthService, operation: Callable[[], Any]) -> Any:
     except (ValueError, UnicodeError):
         raise HTTPException(422, "Use a 3-32 character ASCII username and a 12-128 character password.") from None
     except storage.BUSY_ERRORS:
+        record_storage_busy("auth")
         raise HTTPException(503, "Account storage is busy. Retry shortly.") from None
 
 

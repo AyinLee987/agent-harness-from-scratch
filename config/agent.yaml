@@ -2,9 +2,9 @@
 #
 # This file is for "how big / how many / how long" numbers that shape how
 # the Leader and its Workers run. It is optional: any key, section, or the
-# whole file can be missing and the value shown below (the shipped default)
-# is used instead — see app/config.py's dataclass defaults, which are the
-# single source of truth this file mirrors.
+# whole file can be missing; app/config.py's dataclass defaults then apply.
+# The checked-in settings below are deployment choices and can differ from
+# those library fallbacks (for example gateway.max_queue).
 #
 # Secrets and deployment feature-toggles (API keys, ENABLE_*, DB paths) stay
 # in .env, not here — see .env.example.
@@ -99,7 +99,10 @@ models:
   # Nonblank REACT_MODEL / FAST_MODEL in .env override each tier's model.
   # Otherwise: YAML model > provider model environment variable > default.
   #
-  # provider: auto | mock | deepseek | bailian | openai_compatible
+  # provider: auto | mock | mock_latency | deepseek | bailian | openai | openai_compatible
+  # For load tests, use mock_latency on react and mock on fast in a temporary
+  # AGENT_CONFIG_PATH file. MOCK_LLM_MIN_MS/MAX_MS/TOKEN_DELAY_MS/SEED tune delays.
+  # See docs/load-testing.md; latency simulation makes no provider requests.
   # `openai_compatible` is the general case (DeepSeek, Bailian, Ollama,
   # vLLM and OpenAI all speak the same protocol) and takes the
   # base_url / api_key_env / model triple:
@@ -242,8 +245,8 @@ retry:
   total_deadline_seconds: 180.0
 
 gateway:
-  # Admission control in front of every agent run (rate limit -> concurrency
-  # slot -> queue). false restores the pre-gateway behaviour of admitting
+  # Admission control in front of every agent run (rate limit -> queue ->
+  # concurrency slot). false restores the pre-gateway behaviour of admitting
   # every request immediately.
   enabled: true
   # Requests allowed per rate_window_seconds before callers get 429.
@@ -253,6 +256,19 @@ gateway:
   max_concurrency: 8
   # How long a request may wait for a slot before it is rejected with 503.
   queue_timeout_seconds: 30.0
+  # Excess waiters get 503 immediately, after consuming a rate-limit token.
+  # null preserves the library's unbounded queue default.
+  max_queue: 64
+
+server:
+  # Default pool for short storage and I/O calls.
+  io_threads: 32
+  # null selects 2 * gateway.max_concurrency, or 32 when the gateway is disabled.
+  execution_threads: null
+  # Enable /metrics, HTTP timing, and loop lag; METRICS_ENABLED=1 also enables them.
+  # METRICS_TOKEN protects /metrics separately from account authentication.
+  metrics_enabled: false
+  loop_lag_interval_seconds: 0.5
 
 session:
   # Most recent stored messages replayed verbatim on every turn.

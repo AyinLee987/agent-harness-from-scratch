@@ -39,12 +39,26 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, Optional, TypeVar
 
 from .errors import ControlSignal
-from .execution_control import get_execution_control
+from .execution_control import DeadlineExceeded, get_execution_control
+from .metrics import METRICS
 from .observability import get_logger, log_event
 
 T = TypeVar("T")
 
 logger = get_logger(__name__)
+
+
+def _record_attempt(operation: str, outcome: str, started: float) -> None:
+    try:
+        METRICS.histogram(
+            "agent_llm_attempt_seconds", "Provider attempt duration", ("operation", "outcome"),
+        ).labels(operation=operation, outcome=outcome).observe(time.perf_counter() - started)
+        METRICS.counter(
+            "agent_llm_attempts_total", "Provider attempt outcomes", ("operation", "outcome"),
+        ).labels(operation=operation, outcome=outcome).inc()
+    except Exception:
+        # Metrics must never change retries, error classification, or accounting.
+        pass
 
 
 class LLMCallError(Exception):
@@ -259,11 +273,18 @@ def call_with_retry(
         if control is not None:
             attempt_timeout = control.timeout(attempt_timeout)
 
+        attempt_started = time.perf_counter()
+        outcome = None
         try:
             # Preserve successful provider usage even if cancellation arrives
             # during the request. budgeted_chat settles it before checking the
             # control; non-chat adapters check at their next stage boundary.
-            return fn(attempt_timeout)
+            result = fn(attempt_timeout)
+            outcome = "ok"
+            return result
+        except DeadlineExceeded:
+            outcome = "deadline"
+            raise
         except ControlSignal:
             raise
         except Exception as exc:
@@ -271,11 +292,14 @@ def call_with_retry(
                 try:
                     control.check()
                 except ControlSignal as stopped:
+                    outcome = "deadline" if isinstance(stopped, DeadlineExceeded) else None
                     stopped.response = getattr(exc, "response", None)
                     stopped.usage = getattr(exc, "usage", None)
                     raise stopped from exc
             last = exc
-            if not is_retryable(exc):
+            retryable = is_retryable(exc)
+            outcome = "retryable_error" if retryable else "permanent_error"
+            if not retryable:
                 log_event(
                     logger,
                     logging.ERROR,
@@ -288,6 +312,9 @@ def call_with_retry(
                 raise PermanentLLMError(
                     f"LLM {operation} was rejected and will not be retried: {exc}"
                 ) from exc
+        finally:
+            if outcome is not None:
+                _record_attempt(operation, outcome, attempt_started)
 
     log_event(
         logger,

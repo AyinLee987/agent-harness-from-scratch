@@ -26,6 +26,12 @@ Markdown answers, collapsible tool and Subagent details, runtime metrics,
 light/dark themes, and a responsive layout. Example cards fill the composer;
 the task runs only after you send it.
 
+The backend admits runs and resumes through an asynchronous queue. The checked-in
+limit is 64 waiting requests; an excess request receives HTTP 503 with
+`Retry-After: 1`. Resume waits for admission before checking checkpoint ownership,
+so a missing or already claimed task can wait before returning 404/409. See
+[concurrency settings and current limits](../README.md#concurrency--observability).
+
 While a turn is running, the composer sends **additional requirements** to the
 same task as soon as its request ID is available. Each submission shows **Waiting**,
 **Submitted to model**, or **Unprocessed**, with rejection and budget reasons when

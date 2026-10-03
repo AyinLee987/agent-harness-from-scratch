@@ -10,7 +10,7 @@ import pytest
 
 from app import server
 from app.streaming import StreamLifetime
-from agent import AgentGateway
+from agent import AdmissionTicket, AgentGateway
 
 
 def _gateway(monkeypatch):
@@ -317,5 +317,83 @@ def test_closing_stream_after_attachment_receipt_releases_admission(monkeypatch)
         assert gateway.concurrency_guard.available == 0
         await response.body_iterator.aclose()
         _assert_available(gateway)
+
+    asyncio.run(check())
+
+
+def test_async_ticket_is_owned_until_lifetime_closes():
+    released = []
+    ticket = AdmissionTicket("fixture", 0, lambda: released.append(True))
+
+    async def admit():
+        return ticket
+
+    async def check():
+        lifetime = StreamLifetime()
+        await lifetime.acquire_ticket(admit)
+        assert not ticket.released
+        await lifetime.aclose()
+        await lifetime.aclose()
+        assert ticket.released
+        assert released == [True]
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_async_admission_failure_closes_lifetime(cancelled):
+    closed = []
+
+    async def admit():
+        if cancelled:
+            raise asyncio.CancelledError()
+        raise ValueError("fixture rejection")
+
+    async def check():
+        lifetime = StreamLifetime()
+        lifetime.add_cleanup(lambda: closed.append(True))
+        with pytest.raises(asyncio.CancelledError if cancelled else ValueError):
+            await lifetime.acquire_ticket(admit)
+        assert closed == [True]
+        with pytest.raises(RuntimeError, match="already closed"):
+            lifetime.add_cleanup(lambda: None)
+
+    asyncio.run(check())
+
+
+def test_ticket_received_after_lifetime_closed_is_released_immediately():
+    async def check():
+        lifetime = StreamLifetime()
+        started, allowed = asyncio.Event(), asyncio.Event()
+        released = []
+        ticket = AdmissionTicket("late", 0, lambda: released.append(True))
+
+        async def admit():
+            started.set()
+            await allowed.wait()
+            return ticket
+
+        task = asyncio.create_task(lifetime.acquire_ticket(admit))
+        await started.wait()
+        await lifetime.aclose()
+        allowed.set()
+        await task
+        assert ticket.released
+        assert released == [True]
+
+    asyncio.run(check())
+
+
+def test_none_ticket_leaves_lifetime_available_for_cleanup():
+    async def admit():
+        return None
+
+    async def check():
+        lifetime = StreamLifetime()
+        await lifetime.acquire_ticket(admit)
+        closed = []
+        lifetime.add_cleanup(lambda: closed.append(True))
+        await lifetime.aclose()
+        assert closed == [True]
 
     asyncio.run(check())

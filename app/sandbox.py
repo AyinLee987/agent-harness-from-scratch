@@ -15,6 +15,7 @@ from agent.errors import RecoverableToolError
 from agent.execution_control import DeadlineExceeded, ExecutionCancelled, ExecutionControl
 from agent.sandbox import SandboxManager
 from app import storage
+from app.metrics_http import record_storage_busy
 
 
 def install_sandbox(app: FastAPI, manager: Callable[[], Optional[SandboxManager]]) -> None:
@@ -94,6 +95,7 @@ def install_sandbox(app: FastAPI, manager: Callable[[], Optional[SandboxManager]
             status_code = 429 if any(term in message.lower() for term in ("busy", "capacity")) else 400
             raise HTTPException(status_code, message) from None
         except storage.BUSY_ERRORS:
+            record_storage_busy("sandbox")
             raise HTTPException(503, "Sandbox storage is busy.") from None
         finally:
             if not task.done():
