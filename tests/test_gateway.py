@@ -493,3 +493,256 @@ def test_release_skips_a_waiter_whose_event_loop_closed():
         assert guard.waiting == 0
 
     asyncio.run(check())
+
+
+def test_rate_limiter_samples_time_under_lock_and_prunes_deque(monkeypatch):
+    from collections import deque
+    from agent.trigger.gateway import RateLimiter
+    limiter = RateLimiter(max_requests=2, window_seconds=10)
+    clock = [100.0]
+
+    def now():
+        assert limiter._lock.locked()
+        return clock[0]
+
+    monkeypatch.setattr(time, "monotonic", now)
+    assert limiter.acquire()
+    assert limiter.acquire()
+    assert not limiter.acquire()
+    assert isinstance(limiter._hits, deque)
+    clock[0] = 110
+    assert limiter.acquire()
+    assert list(limiter._hits) == [110]
+
+
+def test_per_user_concurrency_counts_queued_runs_and_does_not_block_other_users():
+    from agent import UserLimitExceeded
+    gateway = AgentGateway(max_concurrency=1, per_user_max_inflight=1)
+    before = METRICS.sample("agent_gateway_admissions_total", outcome="user_concurrency") or 0
+
+    async def run():
+        held = await gateway.admit_async(subject="first")
+        with pytest.raises(UserLimitExceeded) as admitted_rejection:
+            await gateway.admit_async(subject="first")
+        assert admitted_rejection.value.reason == "concurrency"
+        queued = asyncio.create_task(gateway.admit_async(subject="second"))
+        await _wait_for_waiters(gateway, 1)
+        with pytest.raises(UserLimitExceeded) as caught:
+            await gateway.admit_async(subject="second")
+        assert caught.value.reason == "concurrency"
+        assert caught.value.retry_after == 1
+        assert gateway.snapshot_users()["inflight"] == 2
+        held.release()
+        ticket = await asyncio.wait_for(queued, 2)
+        assert gateway.snapshot_users()["inflight"] == 1
+        ticket.release()
+        ticket.release()
+        assert gateway.snapshot_users()["inflight"] == 0
+        assert gateway.concurrency_guard.available == 1
+
+    asyncio.run(run())
+    assert METRICS.sample("agent_gateway_admissions_total", outcome="user_concurrency") == before + 2
+
+
+def test_per_user_rate_window_rejection_keeps_other_accounts_independent(monkeypatch):
+    from agent import UserLimitExceeded
+    clock = [100.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    gateway = AgentGateway(per_user_rate_limit=1, per_user_rate_window_seconds=10)
+    before = METRICS.sample("agent_gateway_admissions_total", outcome="user_rate_limited") or 0
+    with gateway.admit(subject="first"):
+        pass
+    clock[0] += 3
+    with pytest.raises(UserLimitExceeded) as caught:
+        with gateway.admit(subject="first"):
+            pass
+    assert caught.value.reason == "rate"
+    assert caught.value.retry_after == 7
+    with gateway.admit(subject="second"):
+        pass
+    clock[0] += 7
+    with gateway.admit(subject="first"):
+        pass
+    assert gateway.snapshot_users()["inflight"] == 0
+    assert METRICS.sample("agent_gateway_admissions_total", outcome="user_rate_limited") == before + 1
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("failure", ["rate", "full", "timeout", "construct", "cancel_after_acquire"])
+def test_user_lease_is_released_on_every_admission_failure(monkeypatch, asynchronous, failure):
+    from agent.trigger import gateway as module
+    gateway = AgentGateway(max_concurrency=1, max_queue=1, queue_timeout=0.01,
+                           per_user_max_inflight=1, per_user_rate_limit=10)
+    control = ExecutionControl(None, threading.Event())
+    queued = None
+    occupied = False
+    expected = RuntimeError
+    if failure == "rate":
+        monkeypatch.setattr(gateway.rate_limiter, "acquire", lambda: False)
+        expected = RateLimitExceeded
+    elif failure == "full":
+        queued = gateway.queue.enqueue("other")
+        expected = QueueFull
+    elif failure == "timeout":
+        occupied = gateway.concurrency_guard.acquire()
+        expected = QueueTimeout
+    elif failure == "construct":
+        def fail(*args, **kwargs):
+            raise RuntimeError("construction failed")
+        monkeypatch.setattr(module, "AdmissionTicket" if asynchronous else "Admission", fail)
+    else:
+        original = gateway.concurrency_guard.acquire
+
+        def acquire(*args, **kwargs):
+            accepted = original(*args, **kwargs)
+            if accepted:
+                control.cancel_event.set()
+            return accepted
+
+        monkeypatch.setattr(gateway.concurrency_guard, "acquire", acquire)
+        expected = ExecutionCancelled
+    try:
+        with use_execution_control(control), pytest.raises(expected):
+            if asynchronous:
+                asyncio.run(gateway.admit_async(subject="account"))
+            else:
+                with gateway.admit(subject="account"):
+                    pytest.fail("admission should fail")
+        assert gateway.snapshot_users()["inflight"] == 0
+        assert "account" not in gateway._user_inflight
+        assert len(gateway._user_hits["account"]) == 1
+        assert gateway.concurrency_guard.available == (0 if occupied else 1)
+        assert gateway.queue.size == (1 if queued else 0)
+    finally:
+        if occupied:
+            gateway.concurrency_guard.release()
+        if queued:
+            gateway.queue.release(queued)
+
+
+@pytest.mark.parametrize("cancel_control", [False, True])
+def test_queued_user_lease_releases_on_task_or_control_cancellation(cancel_control):
+    gateway = AgentGateway(max_concurrency=1, per_user_max_inflight=1)
+    control = ExecutionControl(None, threading.Event())
+
+    async def run():
+        held = await gateway.admit_async(subject="holder")
+        with use_execution_control(control):
+            waiting = asyncio.create_task(gateway.admit_async(subject="waiter"))
+        try:
+            await _wait_for_waiters(gateway, 1)
+            assert gateway.snapshot_users()["inflight"] == 2
+            if cancel_control:
+                control.cancel_event.set()
+            else:
+                waiting.cancel()
+            with pytest.raises(ExecutionCancelled if cancel_control else asyncio.CancelledError):
+                await asyncio.wait_for(waiting, 2)
+            assert gateway.snapshot_users()["inflight"] == 1
+            assert "waiter" not in gateway._user_inflight
+            assert gateway.queue.size == 0
+        finally:
+            held.release()
+        assert gateway.snapshot_users()["inflight"] == 0
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_precancelled_subject_consumes_no_user_or_global_allowance(asynchronous):
+    gateway = AgentGateway(per_user_max_inflight=1, per_user_rate_limit=1)
+    control = ExecutionControl(None, threading.Event())
+    control.cancel_event.set()
+    with use_execution_control(control), pytest.raises(ExecutionCancelled):
+        if asynchronous:
+            asyncio.run(gateway.admit_async(subject="account"))
+        else:
+            with gateway.admit(subject="account"):
+                pass
+    assert gateway.snapshot_users() == {"tracked": 0, "inflight": 0}
+    assert gateway.rate_limiter.current_rate == 0
+
+
+def test_sync_user_lease_releases_when_body_raises_and_none_skips_tracking(monkeypatch):
+    gateway = AgentGateway(per_user_max_inflight=1)
+    with pytest.raises(RuntimeError):
+        with gateway.admit(subject="account"):
+            assert gateway.snapshot_users()["inflight"] == 1
+            raise RuntimeError("body failed")
+    assert gateway.snapshot_users()["inflight"] == 0
+
+    def fail(subject):
+        pytest.fail("subject=None must not enter user admission")
+
+    monkeypatch.setattr(gateway, "_take_user_lease", fail)
+    with gateway.admit():
+        pass
+    asyncio.run(gateway.admit_async()).release()
+
+
+def test_saturated_user_table_fails_open_without_evicting_live_or_recent_accounts(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    gateway = AgentGateway(per_user_max_inflight=1, per_user_rate_limit=1,
+                           per_user_rate_window_seconds=10, max_tracked_users=1)
+    before = METRICS.sample("agent_gateway_user_table_saturated_total") or 0
+    with gateway.admit(subject="first"):
+        clock[0] += 11
+        with gateway.admit(subject="untracked"):
+            assert gateway.snapshot_users() == {"tracked": 1, "inflight": 1}
+            assert "first" in gateway._user_hits
+    with gateway.admit(subject="second"):
+        assert "first" not in gateway._user_hits
+        assert gateway.snapshot_users() == {"tracked": 1, "inflight": 1}
+    with gateway.admit(subject="third"):
+        assert "second" in gateway._user_hits
+        assert gateway.snapshot_users() == {"tracked": 1, "inflight": 0}
+    assert METRICS.sample("agent_gateway_user_table_saturated_total") == before + 2
+
+
+def test_disabled_user_rate_limit_does_not_accumulate_unbounded_history():
+    gateway = AgentGateway(rate_limit=1000, per_user_max_inflight=1)
+    for _ in range(200):
+        with gateway.admit(subject="account"):
+            pass
+    assert list(gateway._user_hits["account"]) == []
+    assert gateway.snapshot_users()["inflight"] == 0
+
+
+def test_sync_queued_user_lease_releases_on_control_cancellation(monkeypatch):
+    gateway = AgentGateway(max_concurrency=1, per_user_max_inflight=1)
+    control = ExecutionControl(None, threading.Event())
+    enqueued = threading.Event()
+    errors = []
+    original = gateway.queue.enqueue
+
+    def enqueue(trace_id):
+        item = original(trace_id)
+        enqueued.set()
+        return item
+
+    def wait():
+        with use_execution_control(control):
+            try:
+                with gateway.admit(subject="waiter"):
+                    errors.append("admitted")
+            except ExecutionCancelled:
+                errors.append("cancelled")
+
+    with gateway.admit(subject="holder"):
+        monkeypatch.setattr(gateway.queue, "enqueue", enqueue)
+        thread = threading.Thread(target=wait)
+        thread.start()
+        try:
+            assert enqueued.wait(2)
+            control.cancel_event.set()
+            thread.join(timeout=2)
+            assert not thread.is_alive()
+            assert errors == ["cancelled"]
+            assert gateway.snapshot_users()["inflight"] == 1
+            assert gateway.concurrency_guard.available == 0
+            assert gateway.queue.size == 0
+        finally:
+            control.cancel_event.set()
+            thread.join(timeout=2)
+    assert gateway.snapshot_users()["inflight"] == 0

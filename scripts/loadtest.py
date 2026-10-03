@@ -11,6 +11,7 @@ import re
 import sys
 import time
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
@@ -19,9 +20,11 @@ import httpx
 
 _SCENARIOS = ("run", "stream", "reads")
 _READS = ("/api/health", "/api/tools", "/api/runs")
+_OUTCOMES = ("success", "app_failure", "rejected", "http_error", "exception")
 _METRICS = {
     "agent_gateway_admissions_total", "agent_event_loop_lag_seconds_count",
     "agent_event_loop_lag_seconds_sum", "agent_storage_busy_total",
+    "agent_provider_throttled_total", "agent_provider_breaker_transitions_total",
 }
 _SAMPLE = re.compile(
     r'^(?P<name>[a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{(?P<labels>(?:[^"{}]|"(?:\\.|[^"\\])*")*)\})?'
@@ -61,12 +64,16 @@ def summarize(records: Iterable[Dict[str, Any]], *, elapsed_seconds: Optional[fl
     for scenario in _SCENARIOS:
         selected = [row for row in rows if row["scenario"] == scenario]
         errors: Dict[str, int] = {}
+        outcomes = dict.fromkeys(_OUTCOMES, 0)
         for row in selected:
             status = str(row["status"])
             if not (status.isdigit() and 200 <= int(status) < 300):
                 errors[status] = errors.get(status, 0) + 1
+            outcomes[row.get("outcome", _http_outcome(status, scenario))] += 1
         summary = dict(count=len(selected), errors_by_status=errors,
                        rps=len(selected) / elapsed_seconds if elapsed_seconds > 0 else 0,
+                       outcomes=outcomes,
+                       success_rps=outcomes["success"] / elapsed_seconds if elapsed_seconds > 0 else 0,
                        **_distribution([row["latency"] for row in selected]))
         if scenario == "stream":
             for timing in ("ttfb", "first_token"):
@@ -106,20 +113,65 @@ async def _scrape(client: httpx.AsyncClient, token: Optional[str]) -> Optional[D
         return None
 
 
+def _http_outcome(status: str, scenario: str) -> str:
+    if not status.isdigit():
+        return "exception"
+    if status in ("429", "503"):
+        return "rejected"
+    if not 200 <= int(status) < 300:
+        return "http_error"
+    return "success" if scenario == "reads" else "app_failure"
+
+
+def _application_outcome(body: str) -> str:
+    try:
+        payload = json.loads(body)
+    except (ValueError, UnicodeError):
+        return "app_failure"
+    return ("success" if isinstance(payload, dict) and payload.get("stop_reason") == "finished"
+            else "app_failure")
+
+
+def _retry_after(value: Optional[str]) -> Optional[float]:
+    if value is None:
+        return None
+    try:
+        seconds = float(value)
+    except ValueError:
+        try:
+            seconds = parsedate_to_datetime(value).timestamp() - time.time()
+            seconds = max(0.0, seconds)
+        except (TypeError, ValueError, OverflowError):
+            return None
+    return seconds if math.isfinite(seconds) and seconds >= 0 else None
+
+
+def _record_response(response: httpx.Response, scenario: str, row: Dict[str, Any]) -> None:
+    row["status"] = str(response.status_code)
+    row["outcome"] = _http_outcome(row["status"], scenario)
+    if response.status_code in (429, 503):
+        row["retry_after"] = _retry_after(response.headers.get("retry-after"))
+
+
 async def _request(client: httpx.AsyncClient, scenario: str, task: str,
                    rng: random.Random, row: Dict[str, Any]) -> None:
     if scenario == "run":
         response = await client.post("/api/run", json={"task": task})
-        row["status"] = str(response.status_code)
+        _record_response(response, scenario, row)
+        if response.status_code == 200:
+            row["outcome"] = _application_outcome(response.text)
     elif scenario == "reads":
         response = await client.get(rng.choice(_READS))
-        row["status"] = str(response.status_code)
+        _record_response(response, scenario, row)
     else:
         async with client.stream("GET", "/api/stream", params={"task": task}) as response:
-            row["status"] = str(response.status_code)
+            _record_response(response, scenario, row)
             # Raw arrival time includes SSE metadata and keepalives. A token is
             # counted only once its event field arrives, even across TCP chunks.
             pending = b""
+            event = b""
+            data: List[bytes] = []
+            data_size = 0
             async for part in response.aiter_bytes():
                 if not part:
                     continue
@@ -131,12 +183,25 @@ async def _request(client: httpx.AsyncClient, scenario: str, task: str,
                 while b"\n" in pending:
                     line, pending = pending.split(b"\n", 1)
                     line = line.rstrip(b"\r")
+                    if len(line) > 4 * 1024 * 1024:
+                        raise ValueError("SSE line exceeds 4 MiB")
+                    if not line:
+                        if event == b"done":
+                            row["outcome"] = _application_outcome(b"\n".join(data).decode("utf-8", errors="replace"))
+                            return
+                        event, data, data_size = b"", [], 0
                     if line.startswith(b"event:"):
                         event = line[6:].strip()
                         if event == b"token" and row["first_token"] is None:
                             row["first_token"] = time.perf_counter() - row["started"]
-                        if event == b"done":
-                            return
+                    elif line.startswith(b"data:"):
+                        value = line[5:]
+                        if value.startswith(b" "):
+                            value = value[1:]
+                        data.append(value)
+                        data_size += len(value) + 1
+                        if data_size > 4 * 1024 * 1024:
+                            raise ValueError("SSE event exceeds 4 MiB")
                 if len(pending) > 4 * 1024 * 1024:
                     raise ValueError("SSE line exceeds 4 MiB")
 
@@ -176,9 +241,14 @@ async def run_load(args: argparse.Namespace) -> Dict[str, Any]:
                     await asyncio.wait_for(_request(client, scenario, args.task, rng, row), timeout=120)
                 except Exception as exc:
                     row["status"] = type(exc).__name__
+                    row["outcome"] = "exception"
                 row["finished"] = time.perf_counter()
                 row["latency"] = row["finished"] - row["started"]
                 records.append(row)
+                retry_after = row.get("retry_after")
+                if (getattr(args, "honor_retry_after", True) and row["status"] in ("429", "503")
+                        and retry_after is not None):
+                    await asyncio.sleep(min(retry_after, 30.0))
 
         await asyncio.gather(*(user(index) for index in range(args.concurrency)))
         elapsed = time.perf_counter() - started
@@ -187,7 +257,8 @@ async def run_load(args: argparse.Namespace) -> Dict[str, Any]:
         key: after.get(key, 0) - before.get(key, 0) for key in sorted(before.keys() | after.keys())
     }
     config = {key: getattr(args, key) for key in ("base_url", "scenario", "concurrency", "duration", "ramp", "task")}
-    config.update(auth_requested=bool(args.username), seed=1729)
+    config.update(auth_requested=bool(args.username), seed=1729,
+                  honor_retry_after=getattr(args, "honor_retry_after", True))
     return dict(config=config, elapsed_seconds=elapsed, scenarios=summarize(records, elapsed_seconds=elapsed),
                 metrics=dict(before=before, after=after, diff=diff))
 
@@ -217,6 +288,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--username")
     parser.add_argument("--password")
     parser.add_argument("--metrics-token")
+    parser.add_argument("--no-honor-retry-after", dest="honor_retry_after", action="store_false",
+                        help="Disable the default wait after HTTP 429/503 Retry-After (capped at 30 seconds).")
     parser.add_argument("--output", type=Path, default=Path("reports") / ("loadtest-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S") + ".json"))
     args = parser.parse_args(argv)
     if args.duration <= 0 or args.ramp > args.duration:
@@ -239,11 +312,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         args.output.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     except OSError as exc:
         parser.error(f"cannot write output ({type(exc).__name__})")
-    print("scenario  count  errors   rps     p50 ms    p99 ms    max ms")
+    print("scenario  count  errors   rps  success/s     p50 ms    p99 ms    max ms")
     for scenario, summary in report["scenarios"].items():
         timings = ["-" if summary[key] is None else f"{summary[key] * 1000:.1f}" for key in ("p50", "p99", "max")]
         print(f"{scenario:<8} {summary['count']:>6} {sum(summary['errors_by_status'].values()):>7} "
-              f"{summary['rps']:>6.1f} {timings[0]:>10} {timings[1]:>9} {timings[2]:>9}")
+              f"{summary['rps']:>6.1f} {summary['success_rps']:>10.1f} {timings[0]:>10} {timings[1]:>9} {timings[2]:>9}")
+        print("  outcomes: " + ", ".join(f"{name}={count}" for name, count in summary["outcomes"].items()))
     print(f"Report: {args.output}")
     return 0
 

@@ -23,6 +23,7 @@ import logging
 import math
 import os
 import sys
+import math
 import threading
 import time
 import uuid
@@ -128,6 +129,7 @@ from agent import (
     RunBudget,
     ToolOutputGuard,
     ToolRegistry,
+    UserLimitExceeded,
     RequestLoggingMiddleware,
     bind_log_context,
     configure_logging,
@@ -140,6 +142,7 @@ from agent.execution_control import ExecutionCancelled, get_execution_control
 from agent.loop_monitor import EventLoopLagMonitor
 from agent.llm_clients import LLMClientPool, set_default_client_pool
 from agent.metrics import METRICS
+from agent.provider_gate import ProviderGate
 from agent.run_executor import RunExecutor
 from agent.experience.context import ExperienceContextProvider
 from agent.experience.outcomes import is_limit_stop, limit_feedback_message
@@ -171,7 +174,7 @@ from agent.trigger.events import (
     TOOL_STARTED,
 )
 from agent.trigger.react_loop import SUSPENDED_STOP_REASON
-from app.config import load_agent_config, retry_policy
+from app.config import ModelConfig, load_agent_config, retry_policy
 from app.citations import build_citation_snapshot
 from app.request_lifetime import RequestCancellationMiddleware
 from app.run_recovery import RequestRun
@@ -208,6 +211,10 @@ WORKER_CAPACITY = threading.BoundedSemaphore(
 # config/agent.yaml's `retry:` section and agent/retry.py for why the SDK
 # defaults (600s, two blind retries) are not acceptable here.
 RETRY_POLICY = retry_policy(CONFIG.retry)
+PROVIDER_GATES = {
+    "react": ProviderGate("react", CONFIG.models.react.limits.to_limits("react")),
+    "fast": ProviderGate("fast", CONFIG.models.fast.limits.to_limits("fast")),
+}
 
 # Process-wide admission control. `None` when config/agent.yaml sets
 # `gateway.enabled: false`, which restores the pre-gateway behaviour of
@@ -219,6 +226,9 @@ GATEWAY: Optional[AgentGateway] = (
         max_concurrency=CONFIG.gateway.max_concurrency,
         queue_timeout=CONFIG.gateway.queue_timeout_seconds,
         max_queue=CONFIG.gateway.max_queue,
+        per_user_max_inflight=CONFIG.gateway.per_user_max_inflight,
+        per_user_rate_limit=CONFIG.gateway.per_user_rate_limit,
+        per_user_rate_window_seconds=CONFIG.gateway.per_user_rate_window_seconds,
     )
     if CONFIG.gateway.enabled
     else None
@@ -387,13 +397,13 @@ JOB_RUNNER: Optional[JobRunner] = None
 CHECKPOINT_STORE: CheckpointStore = InMemoryCheckpointStore()
 STEERING_STORE: SteeringStore = InMemorySteeringStore()
 
-def _auto_llm(spec):
+def _auto_llm(spec: ModelConfig, tier: Optional[str] = None) -> BaseLLM:
     """The historical environment chain: DeepSeek > OpenAI > MockLLM."""
 
     if os.getenv("DEEPSEEK_API_KEY"):
         return DeepSeekLLM(
             model=spec.model, temperature=spec.temperature, retry_policy=RETRY_POLICY,
-            max_output_tokens=spec.max_output_tokens
+            max_output_tokens=spec.max_output_tokens, gate=PROVIDER_GATES.get(tier),
         )
     if os.getenv("OPENAI_API_KEY") and os.getenv("USE_OPENAI"):
         from agent import OpenAILLM
@@ -401,6 +411,7 @@ def _auto_llm(spec):
         kwargs = {
             "temperature": spec.temperature, "retry_policy": RETRY_POLICY,
             "max_output_tokens": spec.max_output_tokens,
+            "gate": PROVIDER_GATES.get(tier),
         }
         if spec.model:
             kwargs["model"] = spec.model
@@ -408,12 +419,12 @@ def _auto_llm(spec):
     return MockLLM()
 
 
-def _llm_for(spec):
+def _llm_for(spec: ModelConfig, tier: Optional[str] = None) -> BaseLLM:
     """Build one model tier from its ``config/agent.yaml`` entry."""
 
     provider = (spec.provider or "auto").strip().lower()
     if provider == "auto":
-        return _auto_llm(spec)
+        return _auto_llm(spec, tier=tier)
     if provider == "mock":
         return MockLLM()
     if provider == "mock_latency":
@@ -425,18 +436,23 @@ def _llm_for(spec):
             max_ms=int(os.getenv("MOCK_LLM_MAX_MS") or 10000),
             token_delay_ms=int(os.getenv("MOCK_LLM_TOKEN_DELAY_MS") or 20),
             seed=int(seed) if seed else None,
+            gate=PROVIDER_GATES.get(tier),
+            error_rate=float(os.getenv("MOCK_LLM_ERROR_RATE") or 0),
+            error_kind=os.getenv("MOCK_LLM_ERROR_KIND") or "mixed",
+            retry_after_seconds=float(os.getenv("MOCK_LLM_RETRY_AFTER_SECONDS") or 1),
+            retry_policy=RETRY_POLICY,
         )
     if provider == "deepseek":
         return DeepSeekLLM(
             model=spec.model, temperature=spec.temperature, retry_policy=RETRY_POLICY,
-            max_output_tokens=spec.max_output_tokens
+            max_output_tokens=spec.max_output_tokens, gate=PROVIDER_GATES.get(tier),
         )
     if provider == "bailian":
         from agent import BailianLLM
 
         return BailianLLM(
             model=spec.model, temperature=spec.temperature, retry_policy=RETRY_POLICY,
-            max_output_tokens=spec.max_output_tokens
+            max_output_tokens=spec.max_output_tokens, gate=PROVIDER_GATES.get(tier),
         )
     if provider in ("openai", "openai_compatible"):
         from agent import OpenAILLM
@@ -456,6 +472,7 @@ def _llm_for(spec):
             "base_url": spec.base_url,
             "api_key": api_key,
             "max_output_tokens": spec.max_output_tokens,
+            "gate": PROVIDER_GATES.get(tier),
         }
         if spec.model:
             kwargs["model"] = spec.model
@@ -466,14 +483,14 @@ def _llm_for(spec):
     )
 
 
-def _build_llm():
+def _build_llm() -> BaseLLM:
     """Build the ReAct tier; a nonblank REACT_MODEL overrides its YAML name."""
 
     spec = CONFIG.models.react
     model = os.getenv("REACT_MODEL", "").strip()
     if model:
         spec = replace(spec, model=model)
-    return _llm_for(spec)
+    return _llm_for(spec, tier="react")
 
 
 def _build_worker_llm() -> BaseLLM:
@@ -482,7 +499,7 @@ def _build_worker_llm() -> BaseLLM:
     return _build_llm()
 
 
-def _build_fast_llm():
+def _build_fast_llm() -> BaseLLM:
     """The cheap tier (``models.fast``) for short, structured, verifiable calls.
 
     A nonblank FAST_MODEL overrides the fast tier's YAML model name.
@@ -502,14 +519,19 @@ def _build_fast_llm():
         )
     else:
         spec = replace(spec, model=model)
-    return _llm_for(spec)
+    return _llm_for(spec, tier="fast")
+
+
+def _admission_subject() -> Optional[str]:
+    user = current_user.get()
+    return user.user_id if user is not None else None
 
 
 async def _admit(trace_id: Optional[str] = None) -> Optional[AdmissionTicket]:
     """Wait for admission without consuming a thread from either executor."""
     if GATEWAY is None:
         return None
-    return await GATEWAY.admit_async(trace_id)
+    return await GATEWAY.admit_async(trace_id, subject=_admission_subject())
 
 
 class _RunMeasurement:
@@ -573,6 +595,13 @@ def _gateway_http_error(exc: GatewayError) -> HTTPException:
     ``Retry-After`` so a client has something better than a guess.
     """
 
+    if isinstance(exc, UserLimitExceeded):
+        return HTTPException(
+            status_code=429,
+            detail=("Too many concurrent runs for this account." if exc.reason == "concurrency"
+                    else "Too many runs for this account; retry later."),
+            headers={"Retry-After": str(max(1, math.ceil(exc.retry_after)))},
+        )
     if isinstance(exc, RateLimitExceeded):
         return HTTPException(
             status_code=429,
@@ -2009,6 +2038,7 @@ async def health() -> Dict[str, Any]:
         "status": "ok",
         "model": model,
         "tools": len(REGISTRY),
+        "providers": {tier: gate.snapshot() for tier, gate in PROVIDER_GATES.items()},
     }
     if GATEWAY is not None:
         payload["gateway"] = {
@@ -2017,6 +2047,7 @@ async def health() -> Dict[str, Any]:
             "queued": GATEWAY.queue.size,
             "rate_limit": CONFIG.gateway.rate_limit,
             "max_queue": GATEWAY.queue.max_size,
+            "users": GATEWAY.snapshot_users(),
         }
     if RUN_EXECUTOR is not None:
         payload["executor"] = {

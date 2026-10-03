@@ -25,6 +25,7 @@ from typing import Any, Dict, List, Optional, Type, TypeVar
 
 import yaml
 
+from agent.provider_gate import ProviderLimits
 from agent.retry import RetryPolicy
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -100,6 +101,26 @@ class SkillsConfig:
 
 
 @dataclass(frozen=True)
+class ProviderLimitsConfig:
+    """Keep tier-specific YAML errors at the boundary to runtime admission."""
+
+    rpm: Optional[int] = None
+    tpm: Optional[int] = None
+    max_inflight: Optional[int] = None
+    max_wait_seconds: float = 30.0
+    breaker_failures: int = 5
+    breaker_open_seconds: float = 30.0
+    max_retry_after_seconds: float = 60.0
+    default_output_tokens: int = 1024
+
+    def to_limits(self, tier: str) -> ProviderLimits:
+        try:
+            return ProviderLimits(**{item.name: getattr(self, item.name) for item in fields(self)})
+        except ValueError as exc:
+            raise ValueError(f"Invalid models.{tier}.limits: {exc}") from exc
+
+
+@dataclass(frozen=True)
 class ModelConfig:
     """One model tier: which endpoint, which model, whose key.
 
@@ -123,6 +144,7 @@ class ModelConfig:
     api_key_env: Optional[str] = None
     temperature: float = 0.0
     max_output_tokens: int = 4096
+    limits: ProviderLimitsConfig = field(default_factory=ProviderLimitsConfig)
 
     def __post_init__(self) -> None:
         if (
@@ -250,12 +272,22 @@ class GatewayConfig:
     max_concurrency: int = 8
     queue_timeout_seconds: float = 30.0
     max_queue: Optional[int] = None
+    per_user_max_inflight: Optional[int] = None
+    per_user_rate_limit: Optional[int] = None
+    per_user_rate_window_seconds: float = 60.0
 
     def __post_init__(self) -> None:
         if self.max_queue is not None and (
             type(self.max_queue) is not int or self.max_queue < 1
         ):
             raise ValueError("gateway.max_queue must be a positive integer or null.")
+        for name in ("per_user_max_inflight", "per_user_rate_limit"):
+            value = getattr(self, name)
+            if value is not None and (type(value) is not int or value < 1):
+                raise ValueError(f"gateway.{name} must be a positive integer or null.")
+        value = self.per_user_rate_window_seconds
+        if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+            raise ValueError("gateway.per_user_rate_window_seconds must be positive and finite.")
 
 
 @dataclass(frozen=True)
@@ -414,10 +446,14 @@ def _build_models(data: Optional[Dict[str, Any]]) -> ModelsConfig:
     """``models:`` is the one nested section, so it needs its own builder."""
 
     data = data or {}
-    return ModelsConfig(
-        react=_build(ModelConfig, data.get("react")),
-        fast=_build(ModelConfig, data.get("fast")),
-    )
+    models = {}
+    for tier in ("react", "fast"):
+        spec = dict(data.get(tier) or {})
+        limits = _build(ProviderLimitsConfig, spec.get("limits"))
+        limits.to_limits(tier)
+        spec["limits"] = limits
+        models[tier] = _build(ModelConfig, spec)
+    return ModelsConfig(**models)
 
 
 def retry_policy(config: RetryConfig) -> RetryPolicy:

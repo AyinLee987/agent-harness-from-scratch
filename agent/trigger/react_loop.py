@@ -720,10 +720,10 @@ class ReActLoop:
                     signal.response = response
                     raise
             produced.append(response)
-        except BaseException:
+        except BaseException as exc:
             if pending_call.active:
-                if not model_started:
-                    pending_call.release()
+                if not model_started or getattr(exc, "dispatched", True) is False:
+                    pending_call.release(dispatched=False)
                 elif measured_usage is not None:
                     pending_call.settle(measured_usage)
                 else:

@@ -21,7 +21,7 @@ def model_settings(monkeypatch):
     monkeypatch.setattr(server, "_build_llm", _BUILD_LLM)
     monkeypatch.setattr(server, "_build_fast_llm", _BUILD_FAST_LLM)
     # Return the resolved immutable spec without constructing a network client.
-    monkeypatch.setattr(server, "_llm_for", lambda spec: spec)
+    monkeypatch.setattr(server, "_llm_for", lambda spec, tier=None: spec)
 
 
 def configure(monkeypatch, react, fast=None):

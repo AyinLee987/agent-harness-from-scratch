@@ -31,10 +31,12 @@ from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Dict, Iterator, List, Optional
 
 from .async_utils import run_in_thread
+from .errors import ControlSignal
 from .execution_control import ExecutionCancelled, get_execution_control
 from .llm_clients import LLMClientPool, get_default_client_pool
 from .metrics import METRICS
-from .retry import RetryPolicy, call_with_retry, client_kwargs
+from .provider_gate import PermitOutcome, ProviderGate, rough_tokens
+from .retry import RetryPolicy, TransientLLMError, call_with_retry, client_kwargs, is_retryable, retry_after_of, status_of
 
 
 _output_limits: ContextVar[Dict[int, int]] = ContextVar("llm_request_output_limits", default={})
@@ -83,6 +85,36 @@ def _output_limit_scope(llm: Any, maximum: int) -> Iterator[None]:
 
 def _request_output_limit(llm: Any) -> Optional[int]:
     return _output_limits.get().get(id(llm), getattr(llm, "max_output_tokens", None))
+
+
+def _gate_options(llm: Any, messages: Any, tools: Any, output_limit: Optional[int]) -> Dict[str, Any]:
+    gate = getattr(llm, "_gate", None)
+    if gate is None:
+        return {}
+    return {
+        "gate": gate,
+        "estimated_tokens": rough_tokens(messages, tools, output_limit if output_limit is not None
+                                         else gate.limits.default_output_tokens),
+        "usage_of": lambda response: (response.usage.prompt_tokens + response.usage.completion_tokens)
+        if getattr(response, "usage", None) else None,
+    }
+
+
+def _stream_deadline(policy: RetryPolicy) -> Optional[float]:
+    started = time.monotonic()
+    remaining = policy.total_deadline_seconds
+    control = get_execution_control()
+    if control is not None:
+        remaining = min(remaining, control.remaining()) if remaining is not None else control.remaining()
+    return started + remaining if remaining is not None else None
+
+
+def _stream_outcome(exc: BaseException) -> PermitOutcome:
+    if isinstance(exc, ControlSignal) or not isinstance(exc, Exception):
+        return PermitOutcome.CANCELLED
+    if is_retryable(exc):
+        return PermitOutcome.THROTTLED if status_of(exc) == 429 else PermitOutcome.PROVIDER_FAILURE
+    return PermitOutcome.REJECTED if status_of(exc) is not None else PermitOutcome.CANCELLED
 
 
 # ---------------------------------------------------------------------------
@@ -473,60 +505,144 @@ class MockLLM(BaseLLM):
 # ---------------------------------------------------------------------------
 # Latency simulation for measuring admission and event-loop responsiveness
 # ---------------------------------------------------------------------------
+class _MockProviderError(Exception):
+    def __init__(self, status_code: int, retry_after: float) -> None:
+        from types import SimpleNamespace
+        self.status_code = status_code
+        self.response = SimpleNamespace(
+            status_code=status_code,
+            headers={"retry-after": str(retry_after)} if status_code == 429 else {},
+        )
+        super().__init__(f"Simulated provider HTTP {status_code}.")
+
+
+class APITimeoutError(Exception):
+    """Name-compatible mock timeout, with no dependency on a provider SDK."""
+
+
 class LatencyMockLLM(MockLLM):
-    """Exercise provider waits and incremental delivery without a network or API key."""
+    """Exercise provider waits and faults without a network or API key."""
 
     model = "mock-latency"
     supports_output_shrink = False
 
     def __init__(self, *, min_ms: int = 2000, max_ms: int = 10000,
-                 token_delay_ms: int = 20, seed: Optional[int] = None, **kwargs: Any) -> None:
+                 token_delay_ms: int = 20, seed: Optional[int] = None,
+                 gate: Optional[ProviderGate] = None, error_rate: float = 0.0,
+                 error_kind: str = "mixed", retry_after_seconds: float = 1.0,
+                 retry_policy: Optional[RetryPolicy] = None, **kwargs: Any) -> None:
         if any(isinstance(value, bool) or not isinstance(value, int)
                for value in (min_ms, max_ms, token_delay_ms)):
             raise ValueError("Mock latency settings must be integers in milliseconds.")
         if not 0 <= min_ms <= max_ms or token_delay_ms < 0:
             raise ValueError("Require 0 <= min_ms <= max_ms and token_delay_ms >= 0.")
+        if not math.isfinite(error_rate) or not 0 <= error_rate <= 1:
+            raise ValueError("error_rate must be between 0 and 1.")
+        if error_kind not in ("429", "503", "mixed"):
+            raise ValueError("error_kind must be 429, 503, or mixed.")
+        if not math.isfinite(retry_after_seconds) or retry_after_seconds < 0:
+            raise ValueError("retry_after_seconds must be finite and non-negative.")
         super().__init__(**kwargs)
         self.min_ms, self.max_ms = min_ms, max_ms
         self.token_delay_ms = token_delay_ms
         self._rng = random.Random(seed)
         self._rng_lock = threading.Lock()
+        self._gate = gate
+        self.error_rate = error_rate
+        self.error_kind = error_kind
+        self.retry_after_seconds = retry_after_seconds
+        self.retry_policy = retry_policy or RetryPolicy()
+        self._failures = 0
 
     def _latency(self) -> float:
         with self._rng_lock:
             return self._rng.uniform(self.min_ms, self.max_ms) / 1000.0
 
-    def chat(self, messages: List[Dict[str, Any]],
-             tools: Optional[List[Dict[str, Any]]] = None) -> LLMResponse:
+    def _fault(self) -> None:
+        with self._rng_lock:
+            failed = self._rng.random() < self.error_rate
+            if not failed:
+                return
+            self._failures += 1
+            status = (429 if self._failures % 2 else 503) if self.error_kind == "mixed" else int(self.error_kind)
+        raise _MockProviderError(status, self.retry_after_seconds)
+
+    def _attempt(self, messages: List[Dict[str, Any]], tools: Any, timeout: float) -> LLMResponse:
         seconds = self._latency()
         control = get_execution_control()
         if control is None:
-            time.sleep(seconds)
+            time.sleep(min(seconds, timeout))
         else:
-            control.wait(seconds)
+            control.wait(min(seconds, timeout))
+        if seconds > timeout:
+            raise APITimeoutError("Simulated provider attempt timed out.")
+        self._fault()
         return super().chat(messages, tools=tools)
+
+    def chat(self, messages: List[Dict[str, Any]],
+             tools: Optional[List[Dict[str, Any]]] = None) -> LLMResponse:
+        return call_with_retry(
+            lambda timeout: self._attempt(messages, tools, timeout),
+            policy=self.retry_policy, operation="chat",
+            **_gate_options(self, messages, tools, _request_output_limit(self)),
+        )
 
     async def astream(self, messages: List[Dict[str, Any]],
                       tools: Optional[List[Dict[str, Any]]] = None) -> AsyncIterator[Dict[str, Any]]:
-        response = super().chat(messages, tools=tools)
-        await asyncio.sleep(self._latency())
-        content = response.content or ""
-        for index in range(0, len(content), 4):
-            if index:
-                await asyncio.sleep(self.token_delay_ms / 1000.0)
-            yield {"type": "text", "data": content[index:index + 4]}
-        for call in response.tool_calls:
-            yield {"type": "tool_call", "data": {
-                "id": call.id, "name": call.name, "arguments": call.arguments,
+        gate = getattr(self, "_gate", None)
+        permit = None
+        outcome = PermitOutcome.CANCELLED
+        usage_tokens = None
+        retry_after = None
+        try:
+            if gate is not None:
+                output_limit = _request_output_limit(self)
+                estimated = rough_tokens(messages, tools, output_limit if output_limit is not None
+                                         else gate.limits.default_output_tokens)
+                permit = await gate.acquire_async(estimated, deadline=_stream_deadline(self.retry_policy))
+                control = get_execution_control()
+                if control is not None:
+                    control.check()
+                permit.mark_dispatched()
+            await asyncio.sleep(self._latency())
+            self._fault()
+            response = super().chat(messages, tools=tools)
+            content = response.content or ""
+            for index in range(0, len(content), 4):
+                if index:
+                    await asyncio.sleep(self.token_delay_ms / 1000.0)
+                yield {"type": "text", "data": content[index:index + 4]}
+            for call in response.tool_calls:
+                yield {"type": "tool_call", "data": {
+                    "id": call.id, "name": call.name, "arguments": call.arguments,
+                }}
+            usage_tokens = response.usage.total_tokens
+            yield {"type": "usage", "data": {
+                "prompt_tokens": response.usage.prompt_tokens,
+                "completion_tokens": response.usage.completion_tokens,
+                "estimated": response.usage.estimated,
             }}
-        yield {"type": "usage", "data": {
-            "prompt_tokens": response.usage.prompt_tokens,
-            "completion_tokens": response.usage.completion_tokens,
-            "estimated": response.usage.estimated,
-        }}
-        yield {"type": "finish", "data": {
-            "reason": response.finish_reason or ("tool_calls" if response.tool_calls else "stop"),
-        }}
+            yield {"type": "finish", "data": {
+                "reason": response.finish_reason or ("tool_calls" if response.tool_calls else "stop"),
+            }}
+            outcome = PermitOutcome.SUCCESS
+        except BaseException as exc:
+            # Gate rejection occurs before simulated dispatch and already has
+            # the correct dispatched=False marker for the run's token ledger.
+            if gate is not None and permit is None:
+                raise
+            outcome = _stream_outcome(exc)
+            if outcome in (PermitOutcome.THROTTLED, PermitOutcome.PROVIDER_FAILURE):
+                retry_after = retry_after_of(exc)
+                failure = TransientLLMError(f"LLM stream failed: {exc}")
+                failure.dispatched = True
+                raise failure from exc
+            raise
+        finally:
+            if permit is not None:
+                permit.complete(outcome, usage_tokens=usage_tokens)
+                if retry_after is not None:
+                    gate.note_retry_after(retry_after)
 
     async def astream_with_budget(
         self, messages: List[Dict[str, Any]],
@@ -534,9 +650,18 @@ class LatencyMockLLM(MockLLM):
     ) -> AsyncIterator[Dict[str, Any]]:
         # Like MockLLM, this simulates usage; it does not truncate canned answers.
         _positive_output_limit(max_output_tokens)
-        async with aclosing(self.astream(messages, tools=tools)) as stream:
-            async for event in stream:
+        stream = self.astream(messages, tools=tools)
+        try:
+            while True:
+                with _output_limit_scope(self, max_output_tokens):
+                    try:
+                        event = await anext(stream)
+                    except StopAsyncIteration:
+                        break
                 yield event
+        finally:
+            with _output_limit_scope(self, max_output_tokens):
+                await stream.aclose()
 
 
 # ---------------------------------------------------------------------------
@@ -563,6 +688,7 @@ class OpenAILLM(BaseLLM):
         api_key: str | None = None,
         max_output_tokens: Optional[int] = None,
         client_pool: Optional[LLMClientPool] = None,
+        gate: Optional[ProviderGate] = None,
     ) -> None:
         try:
             from openai import OpenAI  # type: ignore
@@ -581,6 +707,7 @@ class OpenAILLM(BaseLLM):
 
         base_url = base_url or os.environ.get("OPENAI_BASE_URL")
         self.retry_policy = retry_policy or RetryPolicy()
+        self._gate = gate
         self._make_client(api_key=api_key, base_url=base_url, pool=client_pool or get_default_client_pool())
         self.model = model or os.environ.get("OPENAI_MODEL", "").strip() or "gpt-4o-mini"
         self.temperature = temperature
@@ -649,6 +776,7 @@ class OpenAILLM(BaseLLM):
             ),
             policy=self.retry_policy,
             operation="chat",
+            **_gate_options(self, messages, tools, output_limit),
         )
         choice = resp.choices[0].message
 
@@ -746,6 +874,11 @@ class OpenAILLM(BaseLLM):
             kwargs.update(tools=tools, tool_choice="auto")
 
         stream = None
+        gate = getattr(self, "_gate", None)
+        permit = None
+        permit_outcome = PermitOutcome.CANCELLED
+        retry_after = None
+        deadline = _stream_deadline(self.retry_policy) if gate is not None else None
         try:
             pool = getattr(self, "_client_pool", None)
             if getattr(self, "_client_pooled", False) and pool is not None:
@@ -759,6 +892,14 @@ class OpenAILLM(BaseLLM):
                     api_key=self._client.api_key, base_url=str(self._client.base_url),
                     **client_kwargs(self.retry_policy),
                 )
+            if gate is not None:
+                estimated = rough_tokens(messages, tools, output_limit if output_limit is not None
+                                         else gate.limits.default_output_tokens)
+                permit = await gate.acquire_async(estimated, deadline=deadline)
+                control = get_execution_control()
+                if control is not None:
+                    control.check()
+                permit.mark_dispatched()
             stream = await aclient.chat.completions.create(**kwargs)
             tool_call_buf: Dict[int, Dict[str, Any]] = {}
             finish_reason = None
@@ -808,9 +949,20 @@ class OpenAILLM(BaseLLM):
                 finish_reason = "incomplete"
             outcome = "ok"
             yield {"type": "finish", "data": {"reason": finish_reason}}
-        except (asyncio.CancelledError, ExecutionCancelled, GeneratorExit):
+            permit_outcome = PermitOutcome.SUCCESS
+        except (asyncio.CancelledError, ControlSignal, GeneratorExit):
             if outcome != "ok":
                 outcome = "cancelled"
+            raise
+        except Exception as exc:
+            if permit is not None:
+                permit_outcome = _stream_outcome(exc)
+                if is_retryable(exc):
+                    retry_after = retry_after_of(exc)
+                    failure = TransientLLMError(f"LLM stream failed: {exc}")
+                    failure.dispatched = permit.dispatched
+                    failure.usage = final_usage
+                    raise failure from exc
             raise
         finally:
             try:
@@ -820,13 +972,26 @@ class OpenAILLM(BaseLLM):
                 finally:
                     if aclient is not None and not pooled:
                         await aclient.close()
-            except (asyncio.CancelledError, ExecutionCancelled):
+            except (asyncio.CancelledError, ControlSignal):
                 outcome = "cancelled"
+                permit_outcome = PermitOutcome.CANCELLED
                 raise
-            except Exception:
+            except Exception as exc:
                 outcome = "error"
+                if permit is not None:
+                    permit_outcome = _stream_outcome(exc)
+                    if is_retryable(exc):
+                        retry_after = retry_after_of(exc)
+                        failure = TransientLLMError(f"LLM stream failed: {exc}")
+                        failure.dispatched = permit.dispatched
+                        failure.usage = final_usage
+                        raise failure from exc
                 raise
             finally:
+                if permit is not None:
+                    permit.complete(permit_outcome, usage_tokens=final_usage.total_tokens if final_usage else None)
+                    if retry_after is not None:
+                        gate.note_retry_after(retry_after)
                 if final_usage is not None:
                     _record_tokens(final_usage)
                 _record_stream_time("agent_llm_stream_seconds", started, outcome=outcome)
@@ -884,6 +1049,7 @@ class DeepSeekLLM(OpenAILLM):
         retry_policy: Optional[RetryPolicy] = None,
         max_output_tokens: Optional[int] = None,
         client_pool: Optional[LLMClientPool] = None,
+        gate: Optional[ProviderGate] = None,
     ) -> None:
         try:
             from openai import OpenAI  # type: ignore
@@ -899,6 +1065,7 @@ class DeepSeekLLM(OpenAILLM):
             )
 
         self.retry_policy = retry_policy or RetryPolicy()
+        self._gate = gate
         self._make_client(
             api_key=api_key,
             base_url=os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
@@ -958,6 +1125,7 @@ class DeepSeekLLM(OpenAILLM):
             ),
             policy=self.retry_policy,
             operation="chat",
+            **_gate_options(self, messages, tools, output_limit),
         )
         choice = resp.choices[0].message
 
@@ -1055,6 +1223,7 @@ class BailianLLM(OpenAILLM):
         retry_policy: Optional[RetryPolicy] = None,
         max_output_tokens: Optional[int] = None,
         client_pool: Optional[LLMClientPool] = None,
+        gate: Optional[ProviderGate] = None,
     ) -> None:
         try:
             from openai import OpenAI  # type: ignore
@@ -1074,6 +1243,7 @@ class BailianLLM(OpenAILLM):
             "https://dashscope.aliyuncs.com/compatible-mode/v1",
         )
         self.retry_policy = retry_policy or RetryPolicy()
+        self._gate = gate
         self._make_client(
             api_key=api_key, base_url=base_url, pool=client_pool or get_default_client_pool(),
         )

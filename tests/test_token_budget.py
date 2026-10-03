@@ -436,6 +436,35 @@ def test_stream_reservation_cannot_dispatch_twice_or_refund_a_started_request():
     assert budget.snapshot()["uncertain_tokens"] == 280
 
 
+@pytest.mark.parametrize("earlier_dispatch", [False, True])
+def test_gate_rejection_refunds_only_when_no_retry_attempt_dispatched(earlier_dispatch):
+    from agent.metrics import MetricsRegistry
+    from agent.provider_gate import PermitOutcome, ProviderGate, ProviderLimits, ProviderUnavailable
+    from agent.retry import RetryPolicy, call_with_retry
+    gate = ProviderGate("react", ProviderLimits(breaker_failures=1), registry=MetricsRegistry())
+    if not earlier_dispatch:
+        permit = gate.acquire(1)
+        permit.mark_dispatched()
+        permit.complete(PermitOutcome.PROVIDER_FAILURE)
+
+    class FailedLLM(_ExactLLM):
+        def chat(self, messages, tools=None):
+            def fail(timeout):
+                class ProviderFailure(Exception):
+                    status_code = 503
+                raise ProviderFailure()
+            return call_with_retry(fail, operation="chat", gate=gate,
+                                   policy=RetryPolicy(initial_backoff=0, jitter=0))
+
+    budget = TokenBudget(1000)
+    with budget_scope(budget), pytest.raises(ProviderUnavailable) as caught:
+        budgeted_chat(FailedLLM(), [])
+    assert caught.value.dispatched is earlier_dispatch
+    assert budget.snapshot()["pending_requests"] == 0
+    assert budget.snapshot()["unknown_requests"] == int(earlier_dispatch)
+    assert budget.total_tokens == (280 if earlier_dispatch else 0)
+
+
 def test_stream_iteration_scope_restores_consumer_budget_between_chunks():
     budget = TokenBudget(1000)
     llm = _ExactLLM()

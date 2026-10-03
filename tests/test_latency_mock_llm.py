@@ -124,3 +124,92 @@ def test_provider_configuration_uses_latency_environment_only_when_selected(monk
     assert type(server._llm_for(SimpleNamespace(provider="mock"))) is MockLLM
     with pytest.raises(ValueError):
         server._llm_for(SimpleNamespace(provider="mock_latency"))
+
+
+def test_seeded_faults_are_reproducible_and_mixed_alternates_failures():
+    from agent.retry import RetryPolicy, TransientLLMError, status_of
+
+    def sequence():
+        model = LatencyMockLLM(min_ms=0, max_ms=0, seed=17, error_rate=0.5,
+                               retry_policy=RetryPolicy(max_attempts=1))
+        statuses = []
+        for _ in range(20):
+            try:
+                model.chat([])
+                statuses.append(None)
+            except TransientLLMError as exc:
+                statuses.append(status_of(exc.__cause__))
+        return statuses
+
+    first = sequence()
+    assert first == sequence()
+    failures = [status for status in first if status is not None]
+    assert 0 < len(failures) < len(first)
+    assert failures == [429 if index % 2 == 0 else 503 for index in range(len(failures))]
+
+
+def test_five_mock_provider_failures_open_breaker():
+    from agent.metrics import MetricsRegistry
+    from agent.provider_gate import ProviderGate, ProviderLimits, ProviderUnavailable
+    from agent.retry import RetryPolicy
+    gate = ProviderGate("react", ProviderLimits(), registry=MetricsRegistry())
+    model = LatencyMockLLM(min_ms=0, max_ms=0, gate=gate, error_rate=1,
+                           error_kind="503", retry_policy=RetryPolicy(max_attempts=6, initial_backoff=0, jitter=0))
+    with pytest.raises(ProviderUnavailable) as caught:
+        model.chat([])
+    assert caught.value.dispatched is True
+    assert gate.failures == 5
+    assert model._failures == 5
+    assert gate.snapshot()["inflight"] == 0
+
+
+def test_mock_attempt_wait_is_bounded_by_provider_timeout(monkeypatch):
+    from agent.retry import RetryPolicy, TransientLLMError
+    waits = []
+    monkeypatch.setattr(llm_module.time, "sleep", waits.append)
+    model = LatencyMockLLM(min_ms=10000, max_ms=10000,
+                           retry_policy=RetryPolicy(timeout_seconds=0.01, max_attempts=1))
+    with pytest.raises(TransientLLMError) as caught:
+        model.chat([])
+    assert type(caught.value.__cause__).__name__ == "APITimeoutError"
+    assert waits == [0.01]
+
+
+@pytest.mark.parametrize("kind", ["429", "503"])
+def test_mock_stream_fault_precedes_chunks_and_releases_permit(kind):
+    from agent.metrics import MetricsRegistry
+    from agent.provider_gate import ProviderGate, ProviderLimits
+    from agent.retry import TransientLLMError
+    gate = ProviderGate("react", ProviderLimits(), registry=MetricsRegistry())
+    model = LatencyMockLLM(min_ms=0, max_ms=0, gate=gate, error_rate=1, error_kind=kind)
+
+    async def run():
+        with pytest.raises(TransientLLMError) as caught:
+            await anext(model.astream([]))
+        assert caught.value.dispatched is True
+
+    asyncio.run(run())
+    assert gate.snapshot()["inflight"] == 0
+    assert gate.failures == int(kind == "503")
+    assert (gate.snapshot()["cooldown_remaining"] > 0) is (kind == "429")
+
+
+def test_mock_stream_cancellation_releases_gate_without_breaker_failure():
+    from agent.metrics import MetricsRegistry
+    from agent.provider_gate import ProviderGate, ProviderLimits
+    gate = ProviderGate("react", ProviderLimits(), registry=MetricsRegistry())
+    model = LatencyMockLLM(min_ms=10000, max_ms=10000, gate=gate)
+
+    async def run():
+        stream = model.astream([])
+        task = asyncio.create_task(anext(stream))
+        await asyncio.sleep(0)
+        assert gate.snapshot()["inflight"] == 1
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await stream.aclose()
+
+    asyncio.run(run())
+    assert gate.snapshot()["inflight"] == 0
+    assert gate.failures == 0

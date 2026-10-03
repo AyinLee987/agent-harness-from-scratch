@@ -1832,3 +1832,17 @@ contract that needed stating rather than behaviour that needed changing, and
 - **Fix**: offload validation and steering marking through the cancellation-draining `run_in_thread`. Keep reservation acquisition on the loop, and perform marking inside the accounting guard but before entering the first iteration scope. Cancellation during the write waits for its worker and releases the undispatched reservation.
 - **Regression tests**: `tests/test_steering_loop.py::test_stream_validation_and_steering_submission_do_not_block_the_event_loop` records both execution boundaries; `test_cancellation_during_steering_write_releases_undispatched_reservation` checks drained writes, unchanged token accounting, consistent steering cursor/receipt state, and no provider dispatch. Tests were written for lead execution, not run by the implementer.
 - **Limits**: a submission receipt records the durable pre-call boundary, not proof of provider execution. A completed steering write is not rolled back on cancellation. Reservation estimation remains on the event loop because abandoning a worker-returned reservation could leak its ownership.
+
+## 100. Provider retries ignored the server's Retry-After deadline
+
+- **Found**: 2026-10-03, static review of `call_with_retry` during Phase 2 Batch A. The next attempt depended only on policy backoff, even when a 429 or 503 specified a longer wait.
+- **Root cause**: provider response headers were never read, so a retry could repeat work before the provider permitted it.
+- **Fix**: parse seconds, milliseconds, and HTTP dates; wait for both backoff and the provider deadline. Give up when that wait exceeds the total deadline or Retry-After cap. Gated callers also publish the cooldown to their shared tier.
+- **Regression tests**: `tests/test_retry.py::test_retry_wait_never_shortens_provider_header`, `test_retry_after_beyond_cap_or_budget_stops_without_sleeping`, and `test_provider_retry_after_delays_other_callers_of_the_gate`. Written for lead execution; not run by the implementer.
+
+## 101. Rate-limit timestamps could precede actual admission under contention
+
+- **Found**: 2026-10-03, static review of the gateway rate limiter before switching its hit history to a deque.
+- **Root cause**: callers sampled monotonic time before taking the lock. A delayed caller could append an older timestamp after a newer one, and its freshly admitted request could expire early.
+- **Fix**: sample time under the same lock that prunes and appends hits. The resulting ordered deque can remove expired hits from its head without rebuilding the whole history.
+- **Regression test**: `tests/test_gateway.py::test_rate_limiter_samples_time_under_lock_and_prunes_deque`. Written for lead execution; not run by the implementer.

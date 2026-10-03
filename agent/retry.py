@@ -33,15 +33,20 @@ stay green, with no provider SDK installed at all).
 from __future__ import annotations
 
 import logging
+import math
 import random
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Optional, TypeVar
+from email.utils import parsedate_to_datetime
+from typing import Any, Callable, Dict, Optional, TYPE_CHECKING, TypeVar
 
 from .errors import ControlSignal
 from .execution_control import DeadlineExceeded, get_execution_control
 from .metrics import METRICS
 from .observability import get_logger, log_event
+
+if TYPE_CHECKING:
+    from .provider_gate import ProviderGate
 
 T = TypeVar("T")
 
@@ -187,6 +192,32 @@ def is_retryable(exc: BaseException) -> bool:
     return type(exc).__name__ in _RETRYABLE_NAMES
 
 
+def retry_after_of(exc: BaseException, *, now: Callable[[], float] = time.time) -> Optional[float]:
+    """Read either Retry-After header without depending on a provider SDK."""
+    headers = getattr(getattr(exc, "response", None), "headers", None)
+    if headers is None:
+        return None
+    try:
+        if hasattr(headers, "items"):
+            headers = {str(key).lower(): value for key, value in headers.items()}
+        milliseconds = headers.get("retry-after-ms")
+        value = headers.get("retry-after")
+    except Exception:
+        return None
+    for raw, divisor in ((milliseconds, 1000.0), (value, 1.0)):
+        try:
+            seconds = float(raw)
+            if math.isfinite(seconds) and seconds >= 0:
+                return seconds / divisor
+        except (TypeError, ValueError, OverflowError):
+            pass
+    try:
+        seconds = parsedate_to_datetime(value).timestamp() - now()
+        return max(0.0, seconds) if math.isfinite(seconds) else None
+    except (TypeError, ValueError, OverflowError, AttributeError):
+        return None
+
+
 def call_with_retry(
     fn: Callable[[float], T],
     *,
@@ -194,6 +225,9 @@ def call_with_retry(
     operation: str,
     sleep: Callable[[float], None] = time.sleep,
     rng: Optional[random.Random] = None,
+    gate: Optional[ProviderGate] = None,
+    estimated_tokens: int = 1,
+    usage_of: Optional[Callable[[T], Optional[int]]] = None,
 ) -> T:
     """Call ``fn`` under ``policy``, retrying only what is worth retrying.
 
@@ -225,110 +259,146 @@ def call_with_retry(
     exhausted budget stops the loop before the call is made. See BUGS.md #15.
     """
 
+    # Import after module initialization: gate errors inherit our error taxonomy.
+    from .provider_gate import PermitOutcome
+
     started = time.monotonic()
     last: Optional[BaseException] = None
     control = get_execution_control()
+    any_dispatched = False
+    not_before = 0.0
 
-    for attempt in range(1, policy.max_attempts + 1):
-        if control is not None:
-            control.check()
-        if attempt > 1:
-            wait = policy.backoff_for(attempt, rng=rng)
-            remaining = _remaining(policy, started)
-            if remaining is not None and remaining <= wait:
-                raise TransientLLMError(
-                    f"LLM {operation} gave up after {attempt - 1} attempt(s): "
-                    f"total deadline of {policy.total_deadline_seconds}s reached "
-                    f"({last})"
-                ) from last
-            log_event(
-                logger,
-                logging.WARNING,
-                "llm.call.retrying",
-                operation=operation,
-                attempt=attempt,
-                max_attempts=policy.max_attempts,
-                backoff_seconds=round(wait, 3),
-                error_type=type(last).__name__ if last else None,
-                status_code=status_of(last) if last else None,
-            )
-            if control is None:
-                sleep(wait)
-            else:
-                # Preserve the Worker's deadline and observe parent cancellation
-                # even when the child's own cancellation event is still clear.
-                control.wait(wait)
+    def _deadline_error(attempts: int) -> TransientLLMError:
+        return TransientLLMError(
+            f"LLM {operation} gave up after {attempts} attempt(s): "
+            f"total deadline of {policy.total_deadline_seconds}s reached ({last})"
+        )
 
-        attempt_timeout = policy.timeout_seconds
-        remaining = _remaining(policy, started)
-        if remaining is not None:
-            if remaining <= 0:
-                raise TransientLLMError(
-                    f"LLM {operation} gave up after {attempt - 1} attempt(s): "
-                    f"total deadline of {policy.total_deadline_seconds}s reached "
-                    f"({last})"
-                ) from last
-            # Never let one attempt outlive the budget for the whole call.
-            attempt_timeout = min(attempt_timeout, remaining)
-        if control is not None:
-            attempt_timeout = control.timeout(attempt_timeout)
-
-        attempt_started = time.perf_counter()
-        outcome = None
-        try:
-            # Preserve successful provider usage even if cancellation arrives
-            # during the request. budgeted_chat settles it before checking the
-            # control; non-chat adapters check at their next stage boundary.
-            result = fn(attempt_timeout)
-            outcome = "ok"
-            return result
-        except DeadlineExceeded:
-            outcome = "deadline"
-            raise
-        except ControlSignal:
-            raise
-        except Exception as exc:
+    try:
+        for attempt in range(1, policy.max_attempts + 1):
             if control is not None:
-                try:
-                    control.check()
-                except ControlSignal as stopped:
-                    outcome = "deadline" if isinstance(stopped, DeadlineExceeded) else None
-                    stopped.response = getattr(exc, "response", None)
-                    stopped.usage = getattr(exc, "usage", None)
-                    raise stopped from exc
-            last = exc
-            retryable = is_retryable(exc)
-            outcome = "retryable_error" if retryable else "permanent_error"
-            if not retryable:
+                control.check()
+            if attempt > 1:
+                wait = max(policy.backoff_for(attempt, rng=rng), not_before - time.monotonic())
+                remaining = _remaining(policy, started)
+                if remaining is not None and remaining <= wait:
+                    raise _deadline_error(attempt - 1) from last
                 log_event(
-                    logger,
-                    logging.ERROR,
-                    "llm.call.rejected",
-                    operation=operation,
-                    attempt=attempt,
-                    error_type=type(exc).__name__,
-                    status_code=status_of(exc),
+                    logger, logging.WARNING, "llm.call.retrying",
+                    operation=operation, attempt=attempt, max_attempts=policy.max_attempts,
+                    backoff_seconds=round(wait, 3),
+                    error_type=type(last).__name__ if last else None,
+                    status_code=status_of(last) if last else None,
                 )
-                raise PermanentLLMError(
-                    f"LLM {operation} was rejected and will not be retried: {exc}"
-                ) from exc
-        finally:
-            if outcome is not None:
-                _record_attempt(operation, outcome, attempt_started)
+                if control is None:
+                    sleep(wait)
+                else:
+                    control.wait(wait)
 
-    log_event(
-        logger,
-        logging.ERROR,
-        "llm.call.exhausted",
-        operation=operation,
-        attempts=policy.max_attempts,
-        elapsed_ms=round((time.monotonic() - started) * 1000, 2),
-        error_type=type(last).__name__ if last else None,
-        status_code=status_of(last) if last else None,
-    )
-    raise TransientLLMError(
-        f"LLM {operation} failed after {policy.max_attempts} attempt(s): {last}"
-    ) from last
+            permit = None
+            if gate is not None:
+                deadline = (started + policy.total_deadline_seconds
+                            if policy.total_deadline_seconds is not None else None)
+                if control is not None:
+                    control_deadline = time.monotonic() + control.remaining()
+                    deadline = min(deadline, control_deadline) if deadline is not None else control_deadline
+                permit = gate.acquire(estimated_tokens, deadline=deadline)
+
+            outcome = None
+            permit_outcome = PermitOutcome.CANCELLED
+            usage_tokens = None
+            retry_after = None
+            attempt_started = None
+            try:
+                # Admission can spend most of the remaining budget. Recompute
+                # here, with the permit already owned and protected by finally.
+                attempt_timeout = policy.timeout_seconds
+                remaining = _remaining(policy, started)
+                if remaining is not None:
+                    if remaining <= 0:
+                        raise _deadline_error(attempt - 1) from last
+                    attempt_timeout = min(attempt_timeout, remaining)
+                if control is not None:
+                    attempt_timeout = control.timeout(attempt_timeout)
+                attempt_started = time.perf_counter()
+                if permit is not None:
+                    permit.mark_dispatched()
+                any_dispatched = True
+                try:
+                    result = fn(attempt_timeout)
+                except BaseException as exc:
+                    usage = getattr(exc, "usage", None)
+                    if permit is not None and usage is not None:
+                        prompt = getattr(usage, "prompt_tokens", None)
+                        completion = getattr(usage, "completion_tokens", None)
+                        if all(isinstance(n, int) and not isinstance(n, bool) and n >= 0
+                               for n in (prompt, completion)):
+                            usage_tokens = prompt + completion
+                    raise
+                outcome = "ok"
+                permit_outcome = PermitOutcome.SUCCESS
+                if usage_of is not None:
+                    usage_tokens = usage_of(result)
+                return result
+            except DeadlineExceeded:
+                outcome = "deadline" if attempt_started is not None else None
+                raise
+            except ControlSignal:
+                raise
+            except Exception as exc:
+                if attempt_started is None:
+                    raise
+                if control is not None:
+                    try:
+                        control.check()
+                    except ControlSignal as stopped:
+                        outcome = "deadline" if isinstance(stopped, DeadlineExceeded) else None
+                        stopped.response = getattr(exc, "response", None)
+                        stopped.usage = getattr(exc, "usage", None)
+                        raise stopped from exc
+                last = exc
+                retryable = is_retryable(exc)
+                outcome = "retryable_error" if retryable else "permanent_error"
+                if not retryable:
+                    permit_outcome = PermitOutcome.REJECTED
+                    log_event(
+                        logger, logging.ERROR, "llm.call.rejected", operation=operation,
+                        attempt=attempt, error_type=type(exc).__name__, status_code=status_of(exc),
+                    )
+                    raise PermanentLLMError(
+                        f"LLM {operation} was rejected and will not be retried: {exc}"
+                    ) from exc
+                permit_outcome = (PermitOutcome.THROTTLED if status_of(exc) == 429
+                                  else PermitOutcome.PROVIDER_FAILURE)
+                retry_after = retry_after_of(exc)
+                if retry_after is not None:
+                    not_before = time.monotonic() + retry_after
+                    cap = gate.limits.max_retry_after_seconds if gate is not None else 60.0
+                    if retry_after > cap:
+                        raise TransientLLMError(
+                            f"LLM {operation} Retry-After exceeds the {cap}s wait cap: {exc}"
+                        ) from exc
+            finally:
+                if permit is not None:
+                    permit.complete(permit_outcome, usage_tokens=usage_tokens)
+                    if retry_after is not None:
+                        gate.note_retry_after(retry_after)
+                if outcome is not None:
+                    _record_attempt(operation, outcome, attempt_started)
+
+        log_event(
+            logger, logging.ERROR, "llm.call.exhausted", operation=operation,
+            attempts=policy.max_attempts,
+            elapsed_ms=round((time.monotonic() - started) * 1000, 2),
+            error_type=type(last).__name__ if last else None,
+            status_code=status_of(last) if last else None,
+        )
+        raise TransientLLMError(
+            f"LLM {operation} failed after {policy.max_attempts} attempt(s): {last}"
+        ) from last
+    except (TransientLLMError, PermanentLLMError) as exc:
+        exc.dispatched = any_dispatched
+        raise
 
 
 def _remaining(policy: RetryPolicy, started: float) -> Optional[float]:

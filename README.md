@@ -93,8 +93,9 @@ See [load testing, Windows smoke commands, and the metric glossary](docs/load-te
 The load tool reports separate run/stream/read percentiles, SSE first-byte/first-token
 timing, and selected metric deltas. One local smoke run (not a baseline) is recorded
 there: with four run slots fully queued, read requests stayed at p99 7.9 ms, and every
-rejected run/stream was a gateway 503/429. No baseline has been measured yet: the load
-tool retries rejected requests immediately instead of honouring `Retry-After`.
+rejected run/stream was a gateway 503/429. That historical run used immediate
+retries; the load tool now honours `Retry-After` and reports application outcomes
+and successful requests per second. A new baseline has not been measured yet.
 
 Known limits: streaming runtime/direct-agent construction and pre-admission fast
 model construction still occur on the event loop. Pre-warming reduces SDK setup
@@ -104,6 +105,47 @@ token reservation stays on-loop to preserve ownership if cancellation lands. Run
 build timing exposes part of the remaining setup cost. New code uses Python 3.10
 APIs, but execution on 3.10 is unverified and the pre-existing `Task.cancelling()`
 usage in `app/request_lifetime.py` remains outside this change's scope.
+
+### Provider protection & fairness
+
+`models.react.limits` and `models.fast.limits` configure process-wide provider
+gates shared by calls assigned to each tier, including retries and native streams.
+RPM, TPM, and provider in-flight caps default to `null` (unlimited) in both the
+library and checked-in YAML. RPM/TPM are token buckets with up to one minute of
+burst capacity, not rolling-minute ceilings. Divide account quotas across every
+tier and server process sharing that account. TPM reserves an estimate, settles
+known usage, retains estimates for dispatched calls with unknown usage, and
+refunds undispatched work; usage above the estimate creates debt.
+
+Provider `Retry-After` pauses the tier; retries wait at least the provider's delay
+or stop if it exceeds the remaining deadline or the configured cap (60 seconds
+by default). Provider admission waits at most 30 seconds by default. Five
+consecutive retryable provider failures open a tier's circuit for 30 seconds;
+429s, permanent rejections, and cancellation are neutral. After the window, the
+next acquisition closes the circuit and resets failures. Set `breaker_failures: 0`
+to disable it. Local gate rejection before dispatch releases the run's token
+reservation. Provider failures can end a run as `llm_unavailable`, including in an
+HTTP 200 response, so clients must inspect `stop_reason` or the SSE `done` payload.
+
+Explicit fast-tier resolution uses the fast gate even when its endpoint is copied
+from react. An unnamed `auto` fast tier falls back to `_build_llm()` and shares
+the react gate. `MockLLM` is ungated; `mock_latency` supports gates and seeded
+429/503 injection. Embeddings and RAG endpoints are outside provider admission.
+
+With authentication and the gateway enabled, the checked-in YAML allows four
+queued-plus-admitted runs and 60 admissions per 60 seconds per account. Library
+fallbacks leave both user caps disabled. The user lease precedes global admission
+and remains owned until the ticket is released; a later global rejection releases
+concurrency but still consumes the user's rate hit. User rejection returns 429
+with a rounded-up `Retry-After`. Anonymous mode skips user limits. Tracking is
+bounded at 10,000 users and fails open for new users when saturated.
+`/api/health` always includes provider snapshots and includes aggregate
+`gateway.users` when admission is enabled; it exposes no user IDs.
+See [load testing](docs/load-testing.md) for limits, fault variables, metrics,
+and the two Phase 2 smoke runs: with 20% injected faults, retried chat calls
+recovered and reads stayed at p99 64 ms; with 100% 503s, the breaker opened and
+runs failed fast as `llm_unavailable`. A fixed `MOCK_LLM_SEED` replays the same
+fault draws in every request, so leave it unset for partial error rates.
 
 ## Overall Architecture
 

@@ -21,6 +21,7 @@ Design:
 from __future__ import annotations
 
 import asyncio
+import math
 import time
 import threading
 import uuid
@@ -101,6 +102,33 @@ class GatewayError(Exception):
     """Raised when a request is rejected by the gateway."""
 
 
+class UserLimitExceeded(GatewayError):
+    """One account has exhausted its queued-and-admitted or rate allowance."""
+
+    def __init__(self, reason: str, retry_after: float) -> None:
+        self.reason = reason
+        self.retry_after = retry_after
+        super().__init__(f"User {reason} limit exceeded; retry after {retry_after:.1f}s")
+
+
+class _UserLease:
+    def __init__(self, gateway: AgentGateway, subject: str) -> None:
+        self._gateway = gateway
+        self._subject = subject
+        self._released = False
+
+    def release(self) -> None:
+        with self._gateway._user_lock:
+            if self._released:
+                return
+            self._released = True
+            remaining = self._gateway._user_inflight[self._subject] - 1
+            if remaining:
+                self._gateway._user_inflight[self._subject] = remaining
+            else:
+                del self._gateway._user_inflight[self._subject]
+
+
 class RateLimitExceeded(GatewayError):
     """Too many requests — retry after the ``retry_after`` window."""
 
@@ -135,7 +163,9 @@ def _record_admission(started: float, outcome: str) -> None:
 
 
 def _record_rejection(started: float, exc: BaseException) -> None:
-    if isinstance(exc, RateLimitExceeded):
+    if isinstance(exc, UserLimitExceeded):
+        _record_admission(started, "user_rate_limited" if exc.reason == "rate" else "user_concurrency")
+    elif isinstance(exc, RateLimitExceeded):
         _record_admission(started, "rate_limited")
     elif isinstance(exc, QueueFull):
         _record_admission(started, "queue_full")
@@ -159,16 +189,17 @@ class RateLimiter:
     def __init__(self, max_requests: int = 100, window_seconds: float = 1.0) -> None:
         self.max_requests = max_requests
         self.window_seconds = window_seconds
-        self._hits: list[float] = []
+        self._hits: Deque[float] = deque()
         self._lock = threading.Lock()
 
     def acquire(self) -> bool:
         """Try to acquire a rate-limit slot.  Returns ``True`` if allowed."""
-        now = time.monotonic()
         with self._lock:
+            now = time.monotonic()
             # Prune expired hits.
             cutoff = now - self.window_seconds
-            self._hits = [h for h in self._hits if h > cutoff]
+            while self._hits and self._hits[0] <= cutoff:
+                self._hits.popleft()
             if len(self._hits) >= self.max_requests:
                 return False
             self._hits.append(now)
@@ -369,13 +400,73 @@ class AgentGateway:
         rate_window_seconds: float = 1.0,
         trace_id_factory: Optional[Callable[[], str]] = None,
         max_queue: Optional[int] = None,
+        per_user_max_inflight: Optional[int] = None,
+        per_user_rate_limit: Optional[int] = None,
+        per_user_rate_window_seconds: float = 60.0,
+        max_tracked_users: int = 10000,
     ) -> None:
+        for name, value in (("per_user_max_inflight", per_user_max_inflight),
+                            ("per_user_rate_limit", per_user_rate_limit),
+                            ("max_tracked_users", max_tracked_users)):
+            if value is None and name != "max_tracked_users":
+                continue
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"{name} must be an integer >= 1.")
+        if not math.isfinite(per_user_rate_window_seconds) or per_user_rate_window_seconds <= 0:
+            raise ValueError("per_user_rate_window_seconds must be finite and positive.")
         self._rate_limiter = RateLimiter(
             max_requests=rate_limit, window_seconds=rate_window_seconds
         )
         self._concurrency_guard = ConcurrencyGuard(max_concurrency)
         self._queue = RequestQueue(queue_timeout=queue_timeout, max_size=max_queue)
         self._trace_id_factory = trace_id_factory or (lambda: uuid.uuid4().hex[:12])
+        self.per_user_max_inflight = per_user_max_inflight
+        self.per_user_rate_limit = per_user_rate_limit
+        self.per_user_rate_window_seconds = per_user_rate_window_seconds
+        self.max_tracked_users = max_tracked_users
+        self._user_lock = threading.Lock()
+        self._user_inflight: Dict[str, int] = {}
+        self._user_hits: Dict[str, Deque[float]] = {}
+
+    def _take_user_lease(self, subject: str) -> Optional[_UserLease]:
+        with self._user_lock:
+            now = time.monotonic()
+            cutoff = now - self.per_user_rate_window_seconds
+            hits = self._user_hits.get(subject)
+            if hits is None and len(self._user_hits) >= self.max_tracked_users:
+                for user, previous in list(self._user_hits.items()):
+                    while previous and previous[0] <= cutoff:
+                        previous.popleft()
+                    if not previous and not self._user_inflight.get(user, 0):
+                        del self._user_hits[user]
+            saturated = hits is None and len(self._user_hits) >= self.max_tracked_users
+            if not saturated:
+                if hits is None:
+                    hits = deque()
+                while hits and hits[0] <= cutoff:
+                    hits.popleft()
+                if self.per_user_rate_limit is not None and len(hits) >= self.per_user_rate_limit:
+                    raise UserLimitExceeded("rate", hits[0] + self.per_user_rate_window_seconds - now)
+                inflight = self._user_inflight.get(subject, 0)
+                if self.per_user_max_inflight is not None and inflight >= self.per_user_max_inflight:
+                    raise UserLimitExceeded("concurrency", 1.0)
+                lease = _UserLease(self, subject)
+                # An unlimited rate needs no hit history. Its table entry still
+                # tracks live leases, without unbounded hits from a busy account.
+                if self.per_user_rate_limit is not None:
+                    hits.append(now)
+                self._user_hits[subject] = hits
+                self._user_inflight[subject] = inflight + 1
+                return lease
+        try:
+            METRICS.counter("agent_gateway_user_table_saturated_total", "Per-user tracking table saturation").inc()
+        except Exception:
+            pass
+        return None
+
+    def snapshot_users(self) -> Dict[str, int]:
+        with self._user_lock:
+            return {"tracked": len(self._user_hits), "inflight": sum(self._user_inflight.values())}
 
     # -- properties ---------------------------------------------------------
     @property
@@ -392,7 +483,7 @@ class AgentGateway:
 
     # -- admission ----------------------------------------------------------
     @contextmanager
-    def admit(self, trace_id: Optional[str] = None) -> Iterator[Admission]:
+    def admit(self, trace_id: Optional[str] = None, *, subject: Optional[str] = None) -> Iterator[Admission]:
         """Hold a slot for a synchronous caller's block.
 
         Only this form blocks a worker while queued. The server uses
@@ -401,11 +492,14 @@ class AgentGateway:
         """
         started = time.monotonic()
         acquired = False
+        lease = None
         try:
             trace_id = trace_id or self._trace_id_factory()
             control = get_execution_control()
             if control is not None:
                 control.check()
+            if subject is not None:
+                lease = self._take_user_lease(subject)
             if not self._rate_limiter.acquire():
                 raise RateLimitExceeded(retry_after=self._rate_limiter.window_seconds)
             queued = self._queue.enqueue(trace_id)
@@ -438,26 +532,37 @@ class AgentGateway:
             admission = Admission(trace_id, (time.monotonic() - queued.enqueued_at) * 1000)
             _record_admission(started, "admitted")
         except BaseException as exc:
-            if acquired:
-                self._concurrency_guard.release()
+            try:
+                if acquired:
+                    self._concurrency_guard.release()
+            finally:
+                if lease is not None:
+                    lease.release()
             _record_rejection(started, exc)
             raise
         try:
             yield admission
         finally:
-            self._concurrency_guard.release()
+            try:
+                self._concurrency_guard.release()
+            finally:
+                if lease is not None:
+                    lease.release()
 
-    async def admit_async(self, trace_id: Optional[str] = None) -> AdmissionTicket:
+    async def admit_async(self, trace_id: Optional[str] = None, *, subject: Optional[str] = None) -> AdmissionTicket:
         """Wait without occupying a thread, then transfer ownership in a ticket.
 
         Rate limiting precedes queue capacity, so QueueFull consumes a token.
         """
         started = time.monotonic()
+        lease = None
         try:
             trace_id = trace_id or self._trace_id_factory()
             control = get_execution_control()
             if control is not None:
                 control.check()
+            if subject is not None:
+                lease = self._take_user_lease(subject)
             if not self._rate_limiter.acquire():
                 raise RateLimitExceeded(retry_after=self._rate_limiter.window_seconds)
             queued = self._queue.enqueue(trace_id)
@@ -474,9 +579,17 @@ class AgentGateway:
                     raise QueueTimeout(f"Request {trace_id} timed out in queue")
                 if control is not None:
                     control.check()
+
+                def release() -> None:
+                    try:
+                        self._concurrency_guard.release()
+                    finally:
+                        if lease is not None:
+                            lease.release()
+
                 ticket = AdmissionTicket(
                     trace_id, (time.monotonic() - queued.enqueued_at) * 1000,
-                    release=self._concurrency_guard.release,
+                    release=release,
                 )
                 _record_admission(started, "admitted")
                 return ticket
@@ -485,6 +598,8 @@ class AgentGateway:
                     self._concurrency_guard.release()
                 raise
         except BaseException as exc:
+            if lease is not None:
+                lease.release()
             _record_rejection(started, exc)
             raise
 

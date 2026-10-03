@@ -17,6 +17,7 @@ from .gateway import (
     QueueFull,
     RateLimiter,
     RequestQueue,
+    UserLimitExceeded,
 )
 from .graph import StateGraph
 from .react_loop import (
@@ -68,6 +69,7 @@ __all__ = [
     "StateGraph",
     "StaticRouter",
     "ToolDispatcher",
+    "UserLimitExceeded",
     "is_failure_observation",
     "wants_escalation",
 ]

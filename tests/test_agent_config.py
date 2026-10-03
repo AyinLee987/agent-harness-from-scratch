@@ -7,7 +7,8 @@ from dataclasses import asdict
 import yaml
 import pytest
 
-from app.config import AgentConfig, GatewayConfig, ServerConfig, load_agent_config
+from agent.provider_gate import ProviderLimits
+from app.config import AgentConfig, GatewayConfig, ProviderLimitsConfig, ServerConfig, load_agent_config
 
 
 def test_missing_file_falls_back_to_every_shipped_default(tmp_path):
@@ -199,3 +200,93 @@ def test_invalid_server_yaml_fails_during_loading(tmp_path):
     path.write_text("server:\n  io_threads: false\n", encoding="utf-8")
     with pytest.raises(ValueError, match="io_threads"):
         load_agent_config(path)
+
+
+def test_provider_and_user_library_defaults_preserve_optional_limits(tmp_path):
+    config = load_agent_config(tmp_path / "missing.yaml")
+    for tier in ("react", "fast"):
+        assert getattr(config.models, tier).limits.to_limits(tier) == ProviderLimits()
+    assert config.models.react.limits is not config.models.fast.limits
+    assert config.gateway.per_user_max_inflight is None
+    assert config.gateway.per_user_rate_limit is None
+    assert config.gateway.per_user_rate_window_seconds == 60.0
+
+
+def test_provider_limits_load_separately_with_partial_defaults_and_unknown_keys(tmp_path):
+    path = tmp_path / "agent.yaml"
+    path.write_text("""
+models:
+  react:
+    provider: mock_latency
+    limits:
+      rpm: 60
+      tpm: 12000
+      max_inflight: 2
+      max_wait_seconds: 3
+      breaker_failures: 0
+      breaker_open_seconds: 4
+      max_retry_after_seconds: 5
+      default_output_tokens: 256
+      unknown: ignored
+  fast:
+    limits:
+      rpm: 20
+      tpm: null
+gateway:
+  per_user_max_inflight: 4
+  per_user_rate_limit: 60
+  per_user_rate_window_seconds: 30
+""", encoding="utf-8")
+    config = load_agent_config(path)
+    assert config.models.react.provider == "mock_latency"
+    assert config.models.react.limits.to_limits("react") == ProviderLimits(
+        rpm=60, tpm=12000, max_inflight=2, max_wait_seconds=3, breaker_failures=0,
+        breaker_open_seconds=4, max_retry_after_seconds=5, default_output_tokens=256,
+    )
+    assert config.models.fast.limits.to_limits("fast") == ProviderLimits(rpm=20)
+    assert config.gateway.per_user_max_inflight == 4
+    assert config.gateway.per_user_rate_limit == 60
+    assert config.gateway.per_user_rate_window_seconds == 30
+
+
+@pytest.mark.parametrize("section", ["models: null", "models: {react: null, fast: null}",
+                                      "models: {react: {limits: null}, fast: {limits: {}}}"])
+def test_null_or_empty_model_limits_keep_defaults(tmp_path, section):
+    path = tmp_path / "agent.yaml"
+    path.write_text(section, encoding="utf-8")
+    assert load_agent_config(path).models == AgentConfig().models
+
+
+@pytest.mark.parametrize("tier", ["react", "fast"])
+@pytest.mark.parametrize("name, value", [
+    ("rpm", 0), ("tpm", -1), ("max_inflight", True), ("rpm", 1.5), ("tpm", "2"),
+    ("breaker_failures", -1), ("breaker_failures", None), ("default_output_tokens", 0),
+    ("max_wait_seconds", float("nan")), ("breaker_open_seconds", float("inf")),
+    ("max_retry_after_seconds", 0), ("max_wait_seconds", True),
+])
+def test_invalid_provider_limits_name_the_tier_and_field(tmp_path, tier, name, value):
+    with pytest.raises(ValueError, match=rf"Invalid models\.{tier}\.limits: {name}"):
+        ProviderLimitsConfig(**{name: value}).to_limits(tier)
+    path = tmp_path / "agent.yaml"
+    path.write_text(yaml.safe_dump({"models": {tier: {"limits": {name: value}}}}), encoding="utf-8")
+    with pytest.raises(ValueError, match=rf"Invalid models\.{tier}\.limits: {name}"):
+        load_agent_config(path)
+
+
+@pytest.mark.parametrize("name", ["per_user_max_inflight", "per_user_rate_limit"])
+@pytest.mark.parametrize("value", [0, -1, True, 1.5, "2"])
+def test_gateway_rejects_invalid_per_user_limits(name, value):
+    with pytest.raises(ValueError, match=name):
+        GatewayConfig(**{name: value})
+
+
+@pytest.mark.parametrize("value", [0, -1, True, "60", None, float("nan"), float("inf")])
+def test_gateway_requires_a_positive_finite_user_window(value):
+    with pytest.raises(ValueError, match="per_user_rate_window_seconds"):
+        GatewayConfig(per_user_rate_window_seconds=value)
+
+
+def test_yaml_null_disables_per_user_limits(tmp_path):
+    path = tmp_path / "agent.yaml"
+    path.write_text("gateway: {per_user_max_inflight: null, per_user_rate_limit: null}", encoding="utf-8")
+    assert load_agent_config(path).gateway == GatewayConfig()

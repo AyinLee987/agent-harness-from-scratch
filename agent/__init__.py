@@ -178,12 +178,23 @@ from .observability import (
     run_log_file,
     sanitize,
 )
+from .provider_gate import (
+    BreakerState,
+    Permit,
+    PermitOutcome,
+    ProviderGate,
+    ProviderLimits,
+    ProviderThrottled,
+    ProviderUnavailable,
+    rough_tokens,
+)
 from .retry import (
     LLMCallError,
     PermanentLLMError,
     RetryPolicy,
     TransientLLMError,
     call_with_retry,
+    retry_after_of,
 )
 from .rag import (
     AssetStore, ContentBlock, DocumentParser, HTTPDocumentParser, InMemoryAssetStore,
@@ -278,6 +289,7 @@ from .trigger.gateway import (
     GatewayResult,
     QueueTimeout,
     RateLimitExceeded,
+    UserLimitExceeded,
 )
 
 __version__ = "0.2.0"
@@ -347,6 +359,7 @@ __all__ = [
     "QueueFull",
     "QueueTimeout",
     "RateLimitExceeded",
+    "UserLimitExceeded",
     # Multi-agent
     "AgentRegistry",
     "AgentSelection",
@@ -506,11 +519,20 @@ __all__ = [
     "get_default_client_pool",
     "set_default_client_pool",
     # Provider call resilience
-    "RetryPolicy",
-    "call_with_retry",
+    "BreakerState",
     "LLMCallError",
-    "TransientLLMError",
     "PermanentLLMError",
+    "Permit",
+    "PermitOutcome",
+    "ProviderGate",
+    "ProviderLimits",
+    "ProviderThrottled",
+    "ProviderUnavailable",
+    "RetryPolicy",
+    "TransientLLMError",
+    "call_with_retry",
+    "retry_after_of",
+    "rough_tokens",
     # Local workspace tools
     "LocalToolConfig", "ReadFileTool", "WriteFileTool", "ListFilesTool",
     "RunCommandTool", "create_local_tools",

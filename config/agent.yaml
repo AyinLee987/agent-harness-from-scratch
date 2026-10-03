@@ -119,6 +119,15 @@ models:
   # this is the tier that should stay strong.
   react:
     provider: auto
+    limits:
+      # Your provider account limit ÷ tiers sharing it ÷ server processes.
+      rpm: null
+      tpm: null
+      max_inflight: null
+      breaker_failures: 5
+      breaker_open_seconds: 30
+      max_wait_seconds: 30
+      max_retry_after_seconds: 60
     # Per-call completion ceiling, separate from the cumulative run budget.
     # Covers generated tool arguments as well as text (and provider reasoning).
     max_output_tokens: 4096
@@ -127,6 +136,15 @@ models:
   # titles, and session-history summarization.
   fast:
     provider: auto
+    limits:
+      # Your provider account limit ÷ tiers sharing it ÷ server processes.
+      rpm: null
+      tpm: null
+      max_inflight: null
+      breaker_failures: 5
+      breaker_open_seconds: 30
+      max_wait_seconds: 30
+      max_retry_after_seconds: 60
     # An unnamed auto fast tier inherits the complete ReAct configuration.
     max_output_tokens: 4096
 
@@ -259,6 +277,10 @@ gateway:
   # Excess waiters get 503 immediately, after consuming a rate-limit token.
   # null preserves the library's unbounded queue default.
   max_queue: 64
+  # Applies only when auth is enabled; counts queued and admitted runs together.
+  per_user_max_inflight: 4
+  per_user_rate_limit: 60
+  per_user_rate_window_seconds: 60
 
 server:
   # Default pool for short storage and I/O calls.

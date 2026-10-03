@@ -191,6 +191,25 @@ def test_a_streaming_provider_emits_token_events():
     assert tokens == ["he", "ll", "o"]
 
 
+def test_streaming_gate_rejection_releases_undispatched_budget_reservation():
+    from agent.provider_gate import ProviderThrottled
+    from agent.token_budget import TokenBudget, budget_scope
+
+    class RejectedStream(_StreamingLLM):
+        async def astream(self, messages, tools=None):
+            raise ProviderThrottled("rpm", retry_after=60)
+            yield  # Keep this a streaming provider without sending a chunk.
+
+    budget = TokenBudget(10000)
+    with budget_scope(budget):
+        result = _run_async(RejectedStream(), "hello")
+    assert not result.success
+    assert result.tokens == 0
+    assert budget.snapshot()["pending_requests"] == 0
+    assert budget.snapshot()["unknown_requests"] == 0
+    assert budget.total_tokens == 0
+
+
 def test_a_non_streaming_provider_emits_no_token_events():
     """``BaseLLM.astream``'s default just wraps ``chat()``; driving it would
     block the loop while pretending to stream, so the driver must not."""

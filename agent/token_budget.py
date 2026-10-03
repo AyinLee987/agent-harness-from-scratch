@@ -297,9 +297,10 @@ class PendingCall:
         for budget, reservation in self._reservations:
             budget.mark_unknown(reservation)
 
-    def release(self) -> None:
+    def release(self, *, dispatched: Optional[bool] = None) -> None:
+        """Refund before starting, or after a provider confirms no dispatch."""
         self._check_pending()
-        if self._started:
+        if self._started and dispatched is not False:
             raise ValueError("A dispatched model request cannot be released as unbilled.")
         self._finished = True
         for budget, reservation in self._reservations:
@@ -415,7 +416,9 @@ def budgeted_chat(
                 response = llm.chat(messages, tools=tools)
     except BaseException as exc:
         usage = getattr(exc, "usage", None)
-        if _usage_tokens(usage) is None:
+        if getattr(exc, "dispatched", True) is False:
+            pending.release(dispatched=False)
+        elif _usage_tokens(usage) is None:
             pending.mark_unknown()
         else:
             # Generation can fail after a valid usage block was returned.
