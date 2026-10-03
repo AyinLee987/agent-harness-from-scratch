@@ -101,6 +101,7 @@ def _row(item: Evidence, rank: int) -> Dict[str, Any]:
         ("parent_chunk_id", item.chunk.parent_chunk_id, 256),
         ("title", item.document.title, 512),
         ("publisher", item.document.publisher, 256),
+        ("version", item.document.version, 128),
     ):
         row[key], truncated = _bounded(value, limit)
         metadata_truncated = metadata_truncated or truncated
@@ -220,6 +221,30 @@ def _source_window(raw: Dict[str, Any]) -> Dict[str, Any]:
                     spans_truncated = spans_truncated or shortened
             row["source_spans"].append(bounded_span)
     row["source_spans_truncated"] = spans_truncated
+    if any(key in raw for key in ("asset_id", "extraction_methods", "page_start", "page_end")):
+        row["asset_id"], shortened = _bounded(raw.get("asset_id"), 128)
+        metadata_truncated = metadata_truncated or shortened
+        methods = raw.get("extraction_methods", [])
+        row["extraction_methods"] = []
+        if not isinstance(methods, list):
+            methods = []
+            metadata_truncated = True
+        metadata_truncated = metadata_truncated or len(methods) > 16
+        for method in methods[:16]:
+            if not isinstance(method, str):
+                metadata_truncated = True
+                continue
+            text, shortened = _bounded(method, 128)
+            row["extraction_methods"].append(text)
+            metadata_truncated = metadata_truncated or shortened
+        for key in ("page_start", "page_end"):
+            page = raw.get(key)
+            valid = type(page) is int and 0 < page <= 1_000_000
+            row[key] = page if valid else None
+            metadata_truncated = metadata_truncated or page is not None and not valid
+        if row["page_start"] is not None and row["page_end"] is not None and row["page_end"] < row["page_start"]:
+            row["page_start"] = row["page_end"] = None
+            metadata_truncated = True
     row["metadata_truncated"] = metadata_truncated or spans_truncated
     return row
 

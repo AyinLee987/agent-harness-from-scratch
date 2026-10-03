@@ -37,6 +37,7 @@ from agent.memory.session import SessionMemoryStore, SQLiteSessionStore
 from agent.rag.repository import SQLiteRAGRepository
 from agent.sandbox.store import SandboxStore, SQLiteSandboxStore
 from agent.state.checkpoints import CheckpointStore, SQLiteCheckpointStore
+from agent.state.steering import SQLiteSteeringStore, SteeringStore
 
 SUPPORTED_BACKENDS = ("sqlite",)
 
@@ -59,6 +60,7 @@ class StorageSettings:
     memory_db_path: str
     memory_dictionary_db_path: str
     rag_db_path: str
+    steering_db_path: str = "data/steering.sqlite"
 
     @classmethod
     def from_env(cls, environ: Optional[Mapping[str, str]] = None) -> "StorageSettings":
@@ -81,6 +83,7 @@ class StorageSettings:
                 "MEMORY_DICTIONARY_DB_PATH", "data/memory_dictionary.sqlite",
             ),
             rag_db_path=env.get("RAG_DB_PATH", "data/rag.sqlite"),
+            steering_db_path=env.get("STEERING_DB_PATH", "data/steering.sqlite"),
         )
 
 
@@ -102,6 +105,10 @@ def build_experience_repository(settings: Optional[StorageSettings] = None) -> E
 
 def build_checkpoint_store(settings: Optional[StorageSettings] = None) -> CheckpointStore:
     return SQLiteCheckpointStore(_settings(settings).checkpoint_db_path)
+
+
+def build_steering_store(settings: Optional[StorageSettings] = None) -> SteeringStore:
+    return SQLiteSteeringStore(_settings(settings).steering_db_path)
 
 
 def build_job_store(settings: Optional[StorageSettings] = None) -> JobStore:

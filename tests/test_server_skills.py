@@ -16,6 +16,11 @@ from agent.state.checkpoints import RunCheckpoint
 from agent.trigger.router import Route
 from app import server
 from app.config import AgentConfig, JobsConfig, RouterConfig, SkillsConfig, ToolRouterConfig, load_agent_config
+from agent.token_budget import TokenBudget
+
+def _resumable(checkpoint):
+    """Add the root ledger the server stores with every resumable checkpoint."""
+    return {**checkpoint, server.ROOT_BUDGET_CHECKPOINT_KEY: TokenBudget(100_000).snapshot()}
 
 
 _ALPHA_BODY = "ALPHA_PROCEDURE_MARKER: Follow this local workflow."
@@ -248,7 +253,7 @@ def test_resume_uses_checkpoint_skill_selection_or_fails_closed(monkeypatch, ski
     try:
         context = leader._loop._prepare_context("Use $alpha to answer.", None)
         server.CHECKPOINT_STORE.save(RunCheckpoint(
-            run_id="skill-resume", task="Use $alpha to answer.", checkpoint=context.checkpoint(),
+            run_id="skill-resume", task="Use $alpha to answer.", checkpoint=_resumable(context.checkpoint()),
         ))
     finally:
         orchestrator.close()
@@ -276,7 +281,7 @@ def test_resume_uses_checkpoint_skill_selection_or_fails_closed(monkeypatch, ski
         saved = server.CHECKPOINT_STORE.load("skill-resume")
         assert saved is not None
         assert saved.claim_owner is None
-        assert saved.checkpoint == context.checkpoint()
+        assert saved.checkpoint == _resumable(context.checkpoint())
         claimed = server.CHECKPOINT_STORE.claim("skill-resume", "inspect-owner")
         assert claimed is not None
         assert server.CHECKPOINT_STORE.release_claim("skill-resume", "inspect-owner", claimed.revision)
@@ -320,7 +325,7 @@ def test_runtime_context_failure_after_a_side_effect_cannot_replay_the_checkpoin
     try:
         context = leader._loop._prepare_context("Run the side-effecting action.", None)
         server.CHECKPOINT_STORE.save(RunCheckpoint(
-            run_id="side-effect-resume", task="Run the side-effecting action.", checkpoint=context.checkpoint(),
+            run_id="side-effect-resume", task="Run the side-effecting action.", checkpoint=_resumable(context.checkpoint()),
         ))
     finally:
         orchestrator.close()

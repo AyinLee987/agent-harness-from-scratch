@@ -23,6 +23,11 @@ from app.experience import (
     FeedbackDeleteRequest, FeedbackRequest, LessonDeleteRequest,
     LessonPublishRequest, LessonVerifyRequest,
 )
+from agent.token_budget import TokenBudget
+
+def _resumable(checkpoint):
+    """Add the root ledger the server stores with every resumable checkpoint."""
+    return {**checkpoint, server.ROOT_BUDGET_CHECKPOINT_KEY: TokenBudget(100_000).snapshot()}
 
 
 class _AnswerLLM(MockLLM):
@@ -218,7 +223,7 @@ def test_resume_rebuilds_selected_lessons_and_links_the_original_stream_question
     try:
         context = leader._loop._prepare_context("Original task", None)
         server.CHECKPOINT_STORE.save(RunCheckpoint(
-            run_id="resume-experience", task="Original task", checkpoint=context.checkpoint(),
+            run_id="resume-experience", task="Original task", checkpoint=_resumable(context.checkpoint()),
             conversation_id="resume-conversation", user_message_recorded=True,
         ))
     finally:
@@ -287,7 +292,7 @@ def test_resume_preserves_checkpoint_if_selected_experience_was_withdrawn(experi
     try:
         context = leader._loop._prepare_context("Original task", None)
         server.CHECKPOINT_STORE.save(RunCheckpoint(
-            run_id="withdrawn-experience", task="Original task", checkpoint=context.checkpoint(),
+            run_id="withdrawn-experience", task="Original task", checkpoint=_resumable(context.checkpoint()),
         ))
     finally:
         orchestrator.close()
@@ -307,7 +312,7 @@ def test_resume_preserves_checkpoint_if_selected_experience_was_withdrawn(experi
     assert result.resume_available
     stored = server.CHECKPOINT_STORE.load("withdrawn-experience")
     assert stored is not None and stored.claim_owner is None
-    assert stored.checkpoint == context.checkpoint()
+    assert stored.checkpoint == _resumable(context.checkpoint())
 
 
 def test_selected_lessons_require_an_explicit_scenario_before_execution(experience_server):

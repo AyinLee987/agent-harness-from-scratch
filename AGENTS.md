@@ -281,3 +281,14 @@ Root cause, how it was found, the fix, and the regression test that now
 guards it — same format the existing entries use. The point is that a
 defect already diagnosed here should never need rediscovering from scratch
 later; a quiet fix with no entry defeats that.
+
+## 12. Keep README current when a feature is complete
+
+Before declaring a feature complete, compare the shipped behavior with the
+repository-root `README.md` and update the feature description, entry points,
+setup, defaults, diagrams, and material limitations in the same change. If the
+backend playground changed, update `web/README.md` too; keep linked guides
+consistent. Describe implemented behavior rather than a plan, distinguish the
+checked-in configuration from dataclass fallback defaults, and verify new
+commands and local links. If the README already covers the feature accurately,
+state that it was checked when reporting completion.

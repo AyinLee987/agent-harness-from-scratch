@@ -34,8 +34,10 @@ def test_stream_initialization_failure_releases_admission(monkeypatch, point):
     monkeypatch.setattr(server, point, fail)
 
     async def check():
+        response = await server.stream("calculate 2 + 2")
+        assert "event: request_started" in await response.body_iterator.__anext__()
         with pytest.raises(ValueError, match="fixture initialization"):
-            await server.stream("calculate 2 + 2")
+            await response.body_iterator.__anext__()
         _assert_available(gateway)
 
     asyncio.run(check())
@@ -93,6 +95,8 @@ def test_runtime_cleanup_error_cannot_skip_admission_cleanup(monkeypatch):
 
     async def check():
         response = await server.stream("hello")
+        assert "event: request_started" in await response.body_iterator.__anext__()
+        await response.body_iterator.__anext__()
         with pytest.raises(RuntimeError, match="fixture close"):
             await response.body_iterator.aclose()
         _assert_available(gateway)
@@ -306,6 +310,8 @@ def test_closing_stream_after_attachment_receipt_releases_admission(monkeypatch)
         response = await server._stream_response(
             uploaded.task, conversation_id=uploaded.conversation_id, uploaded=uploaded,
         )
+        first = await response.body_iterator.__anext__()
+        assert "event: request_started" in first
         first = await response.body_iterator.__anext__()
         assert "event: attachments" in first
         assert gateway.concurrency_guard.available == 0

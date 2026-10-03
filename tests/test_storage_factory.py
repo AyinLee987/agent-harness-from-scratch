@@ -13,6 +13,7 @@ from agent.memory.session import InMemorySessionStore, SQLiteSessionStore
 from agent.rag.repository import SQLiteRAGRepository
 from agent.sandbox.store import SQLiteSandboxStore
 from agent.state.checkpoints import InMemoryCheckpointStore, SQLiteCheckpointStore
+from agent.state.steering import SQLiteSteeringStore
 from app import storage
 
 # (builder, implementation, environment variable, historical default path).
@@ -23,6 +24,7 @@ BUILDERS = [
     (storage.build_session_store, SQLiteSessionStore, "SESSION_DB_PATH", "data/sessions.sqlite"),
     (storage.build_experience_repository, SQLiteExperienceRepository, "EXPERIENCE_DB_PATH", "data/experience.sqlite"),
     (storage.build_checkpoint_store, SQLiteCheckpointStore, "CHECKPOINT_DB_PATH", "data/checkpoints.sqlite"),
+    (storage.build_steering_store, SQLiteSteeringStore, "STEERING_DB_PATH", "data/steering.sqlite"),
     (storage.build_job_store, SQLiteJobStore, "JOBS_DB_PATH", "data/jobs.sqlite"),
     (storage.build_sandbox_store, SQLiteSandboxStore, "SANDBOX_DB_PATH", "data/sandboxes.sqlite"),
     (storage.build_memory_repository, SQLiteMemoryRepository, "MEMORY_DB_PATH", "data/memory.sqlite"),

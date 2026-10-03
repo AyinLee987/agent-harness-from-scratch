@@ -161,12 +161,19 @@ from agent.trigger.events import (
     THINK_COMPLETED,
     THINK_STARTED,
     TOOL_COMPLETED,
+    TOOL_STARTED,
 )
 from agent.trigger.react_loop import SUSPENDED_STOP_REASON
 from app.config import load_agent_config, retry_policy
+from app.citations import build_citation_snapshot
 from app.request_lifetime import RequestCancellationMiddleware
 from app.run_recovery import RequestRun
 from agent.state.checkpoints import RunStatus
+from agent.state.steering import (
+    InMemorySteeringStore, Steering, SteeringClosedError, SteeringNotFoundError,
+    SteeringOwnershipError, SteeringStore, use_steering,
+)
+from agent.multi_agent.orchestrator import ROOT_BUDGET_CHECKPOINT_KEY
 from app.streaming import OwnedStreamingResponse, StreamLifetime
 from app.worker_cleanup import close_worker_runtime
 
@@ -366,6 +373,7 @@ SESSION_STORE: SessionMemoryStore = InMemorySessionStore()
 # touch disk or start threads. lifespan() swaps in the durable versions.
 JOB_RUNNER: Optional[JobRunner] = None
 CHECKPOINT_STORE: CheckpointStore = InMemoryCheckpointStore()
+STEERING_STORE: SteeringStore = InMemorySteeringStore()
 
 def _auto_llm(spec):
     """The historical environment chain: DeepSeek > OpenAI > MockLLM."""
@@ -811,6 +819,7 @@ def _build_leader_runtime(
     attach_rag: bool = True,
     skill_names: Optional[Sequence[str]] = None,
     conversation_id: Optional[str] = None,
+    citation_start: int = 1,
 ):
     """Create a request-scoped Leader whose delegation ability is a tool set.
 
@@ -1073,10 +1082,7 @@ def _build_leader_runtime(
             max_depth=CONFIG.run_budget.max_depth,
             max_repeated_task=CONFIG.run_budget.max_repeated_task,
             subagent_timeout_seconds=CONFIG.run_budget.subagent_timeout_seconds,
-            max_total_tokens=(
-                CONFIG.leader.max_tokens if CONFIG.run_budget.max_total_tokens is None
-                else CONFIG.run_budget.max_total_tokens
-            ),
+            max_total_tokens=_root_token_limit(),
         ),
         capacity=WORKER_CAPACITY,
     )
@@ -1085,7 +1091,8 @@ def _build_leader_runtime(
     # One counter shared between the Leader's mandatory RAG injection and
     # its medical_evidence_search tool, scoped to this one run -- see
     # CitationCounter's docstring for the [E1]/[E1] collision this avoids.
-    leader_citation_counter = CitationCounter()
+    # A resumed run continues the numbering its checkpointed evidence used.
+    leader_citation_counter = CitationCounter(citation_start)
     if RAG_PIPELINE:
         leader_registry.register(create_rag_search_tool(
             RAG_PIPELINE, citation_counter=leader_citation_counter,
@@ -1143,7 +1150,50 @@ def _build_leader_runtime(
         memory_namespace=MEMORY_NAMESPACE,
         memory_subject_id=subject_id,
     )
+    # Read back by _attach_citation_state when this run suspends.
+    leader.citation_counter = leader_citation_counter
     return orchestrator, leader
+
+
+#: Checkpoint key for the Leader's next [E#] index. Evidence already in the
+#: checkpointed transcript keeps its numbers; a resumed search continues them.
+CITATION_CHECKPOINT_KEY = "rag_citation_next"
+
+
+def _attach_citation_state(checkpoint: Optional[Dict[str, Any]], leader: Any) -> Optional[Dict[str, Any]]:
+    counter = getattr(leader, "citation_counter", None)
+    if checkpoint is None or counter is None:
+        return checkpoint
+    return {**checkpoint, CITATION_CHECKPOINT_KEY: counter.next_index}
+
+
+def _restored_citation_start(checkpoint: Dict[str, Any]) -> int:
+    value = checkpoint.get(CITATION_CHECKPOINT_KEY, 1)
+    return value if type(value) is int and value >= 1 else 1
+
+
+def _root_token_limit() -> int:
+    if CONFIG.run_budget.max_total_tokens is None:
+        return CONFIG.leader.max_tokens
+    return CONFIG.run_budget.max_total_tokens
+
+
+def _has_root_ledger(checkpoint: Dict[str, Any]) -> bool:
+    """Whether a checkpoint carries the whole run's token ledger.
+
+    Checkpoints written before the ledger was persisted cannot be restored:
+    Worker and tool-internal model calls (RAG query decomposition, reranking)
+    were charged only to the root ledger, so the Leader's own ``tokens_used``
+    undercounts the run. Such a record is treated as interrupted, not resumed.
+    """
+    return isinstance(checkpoint.get(ROOT_BUDGET_CHECKPOINT_KEY), dict)
+
+
+LEGACY_CHECKPOINT_MESSAGE = (
+    "This task was saved by an earlier version that did not record its full token "
+    "usage, so it cannot be resumed safely. Review the original task before "
+    "restarting; earlier actions may already have completed."
+)
 
 
 RAG_DOMAIN_HINT = os.getenv(
@@ -1225,25 +1275,45 @@ def _routing_payload(plan: RunPlan, *, phase: str = "planned") -> Dict[str, Any]
     }
 
 
-def _run_direct(plan: RunPlan) -> Optional[MultiAgentRunResult]:
-    """Answer a ``direct``-routed request with one tool-less model call.
-
-    Returns ``None`` when the model replies with the escalation sentinel,
-    which is the caller's signal to fall through to the full loop. That
-    escape hatch is what makes the route safe to act on: the failure mode
-    of a misroute is one wasted fast call, not a confidently wrong answer.
-    """
-
+def _direct_agent(max_steps: Optional[int] = None) -> ReActAgent:
     agent = ReActAgent(
         llm=_build_llm(),
         tools=ToolRegistry([]),
         system_prompt=DIRECT_SYSTEM_PROMPT,
-        max_steps=CONFIG.router.direct_max_steps,
-        max_tokens=CONFIG.leader.max_tokens,
+        max_steps=(CONFIG.router.direct_max_steps if max_steps is None else
+                   min(CONFIG.router.direct_max_steps, max_steps)),
+        max_tokens=min(CONFIG.leader.max_tokens, _root_token_limit()),
         agent_name="direct",
     )
+    agent._loop.answer_requires_handoff = wants_escalation
+    agent._loop.handoff_on_steer = True
+    return agent
+
+
+def _handoff_checkpoint(result: Any, max_steps: Optional[int] = None) -> Optional[Dict[str, Any]]:
+    checkpoint = getattr(result, "checkpoint", None)
+    if not checkpoint or not checkpoint.get("state", {}).get("__direct_handoff__"):
+        return None
+    accounting = dict(result.token_budget or {})
+    if accounting:
+        accounting["max_total_tokens"] = _root_token_limit()
+    return {
+        **checkpoint,
+        "max_steps": CONFIG.leader.max_steps if max_steps is None else max_steps,
+        ROOT_BUDGET_CHECKPOINT_KEY: accounting,
+    }
+
+
+def _run_direct(plan: RunPlan, max_steps: Optional[int] = None) -> MultiAgentRunResult:
+    """Answer a ``direct``-routed request with one tool-less model call.
+
+    An escalation or an accepted addition carries a continuation checkpoint
+    into the Leader, including every token and step already consumed.
+    """
+
+    agent = _direct_agent(max_steps)
     result = agent.run(plan.task)
-    if wants_escalation(result.answer):
+    if _handoff_checkpoint(result) is not None:
         log_event(
             logger,
             logging.INFO,
@@ -1251,14 +1321,14 @@ def _run_direct(plan: RunPlan) -> Optional[MultiAgentRunResult]:
             reason="direct answer requested tools",
             task_chars=len(plan.task),
         )
-        return None
-    log_event(
-        logger,
-        logging.INFO,
-        "router.route.direct_answered",
-        steps=result.steps,
-        tokens=result.tokens,
-    )
+    else:
+        log_event(
+            logger,
+            logging.INFO,
+            "router.route.direct_answered",
+            steps=result.steps,
+            tokens=result.tokens,
+        )
     return MultiAgentRunResult(
         root_run_id="",
         answer=result.answer,
@@ -1268,6 +1338,8 @@ def _run_direct(plan: RunPlan) -> Optional[MultiAgentRunResult]:
         stop_reason=result.stop_reason,
         trajectory=result.trajectory,
         subagents=[],
+        checkpoint=result.checkpoint,
+        token_budget=result.token_budget,
     )
 
 
@@ -1489,7 +1561,7 @@ async def lifespan(_app: FastAPI):
     """Connect explicitly enabled MCP servers and close them on shutdown."""
 
     global MCP_MANAGER, RAG_REPOSITORY, RAG_PIPELINE, RAG_INGESTION, MEMORY_MANAGER, SESSION_STORE
-    global JOB_RUNNER, CHECKPOINT_STORE, RAG_EMBEDDINGS, SKILL_REPOSITORY
+    global JOB_RUNNER, CHECKPOINT_STORE, STEERING_STORE, RAG_EMBEDDINGS, SKILL_REPOSITORY
     global SANDBOX_MANAGER, EXPERIENCE_SERVICE
     manager = None
     try:
@@ -1503,6 +1575,7 @@ async def lifespan(_app: FastAPI):
         SESSION_STORE = await asyncio.to_thread(_start_session_store)
         EXPERIENCE_SERVICE = await asyncio.to_thread(_start_experience)
         JOB_RUNNER, CHECKPOINT_STORE = await asyncio.to_thread(_start_jobs)
+        STEERING_STORE = await asyncio.to_thread(storage.build_steering_store)
         await asyncio.to_thread(_migrate_checkpoint_users)
         if _fetch_mcp_enabled():
             try:
@@ -1541,6 +1614,8 @@ async def lifespan(_app: FastAPI):
         JOB_RUNNER = None
         await asyncio.to_thread(storage.close_store, CHECKPOINT_STORE)
         CHECKPOINT_STORE = InMemoryCheckpointStore()
+        await asyncio.to_thread(storage.close_store, STEERING_STORE)
+        STEERING_STORE = InMemorySteeringStore()
         if manager is not None:
             await asyncio.to_thread(manager.close)
         MCP_MANAGER = None
@@ -1616,6 +1691,11 @@ class RunRequest(BaseModel):
     )
 
 
+class SteerRequest(BaseModel):
+    submission_id: str = Field(min_length=1, max_length=128)
+    text: str = Field(min_length=1, max_length=16000)
+
+
 class RAGDocumentRequest(BaseModel):
     logical_id: str = Field(min_length=1, max_length=300)
     title: str = Field(min_length=1, max_length=500)
@@ -1643,6 +1723,14 @@ class RAGDocumentResponse(BaseModel):
     warnings: list[str]
 
 
+def _result_citations(result: Any) -> Dict[str, Any]:
+    """Only this Leader's evidence can resolve this answer's bare [E#] labels."""
+    return build_citation_snapshot(
+        getattr(result, "rag_results", []),
+        truncated=getattr(result, "rag_trace_truncated", False),
+    )
+
+
 class RunResponse(BaseModel):
     answer: str
     success: bool
@@ -1656,6 +1744,9 @@ class RunResponse(BaseModel):
     routing: Optional[Dict[str, Any]] = None
     rag_results: List[Dict[str, Any]] = Field(default_factory=list)
     rag_trace_truncated: bool = False
+    citations: Dict[str, Any] = Field(default_factory=lambda: build_citation_snapshot([]))
+    request_run_id: Optional[str] = None
+    steering: Dict[str, Any] = Field(default_factory=dict)
     root_run_id: Optional[str] = None
     subagents: List[dict[str, Any]] = Field(default_factory=list)
     usage_complete: bool = True
@@ -1708,6 +1799,7 @@ class RunResponse(BaseModel):
             routing=routing,
             rag_results=list(getattr(r, "rag_results", [])),
             rag_trace_truncated=getattr(r, "rag_trace_truncated", False),
+            citations=_result_citations(r),
             root_run_id=getattr(r, "root_run_id", None),
             usage_complete=getattr(
                 r, "usage_complete", (getattr(r, "token_budget", None) or {}).get("usage_complete", True),
@@ -1735,6 +1827,9 @@ def _worker_result_snapshot(
     result = replace(
         result, subagents=children, token_budget=accounting,
         usage_complete=usage_complete,
+        # run_leader's ledger snapshot predates Worker cleanup; a request it
+        # still held would be restored as unknown usage and block the resume.
+        checkpoint=orchestrator.attach_root_budget(result.root_run_id, result.checkpoint),
         tokens=(accounting["total_tokens"] if accounting is not None else
                 result.tokens - sum(child.tokens for child in result.subagents)
                 + sum(child.tokens for child in children)),
@@ -2007,17 +2102,60 @@ async def reject_pending_memory(candidate_id: str) -> Dict[str, Any]:
 @app.post("/api/run", response_model=RunResponse)
 async def run(req: RunRequest):
     recovery = _new_request_run(req.task, req.conversation_id, req.max_steps)
+    steering = Steering(STEERING_STORE, recovery.record.run_id)
+    keep_open = False
+    steering_registered = False
     try:
         await run_in_thread(recovery.begin)
-        response = await _run_request(req, recovery)
+        await run_in_thread(steering.store.register, steering.request_run_id, recovery.record.user_id)
+        steering_registered = True
+        with use_steering(steering):
+            response = await _run_request(req, recovery)
+        keep_open = response.stop_reason == SUSPENDED_STOP_REASON
         if response.stop_reason == "finished":
             await run_in_thread(recovery.complete)
+        if not keep_open:
+            await run_in_thread(steering.store.close, steering.request_run_id, response.stop_reason)
+        response.request_run_id = steering.request_run_id
+        response.steering = await run_in_thread(
+            steering.store.snapshot, steering.request_run_id, recovery.record.user_id,
+        )
         return response
     except HTTPException:
         await run_in_thread(recovery.complete)
         raise
     finally:
+        if steering_registered and not keep_open:
+            await run_in_thread(steering.store.close, steering.request_run_id, "interrupted")
         await run_in_thread(recovery.interrupt)
+
+
+@app.post("/api/runs/{request_run_id}/steer")
+async def steer_run(request_run_id: str, req: SteerRequest) -> Dict[str, Any]:
+    """Accept once under the same store lock that commits the final answer."""
+    user = current_user.get()
+    try:
+        return await run_in_thread(
+            STEERING_STORE.enqueue, request_run_id, req.submission_id, req.text,
+            user.user_id if user else None,
+        )
+    except (SteeringNotFoundError, SteeringOwnershipError):
+        raise HTTPException(404, "Run not found.") from None
+    except SteeringClosedError:
+        raise HTTPException(409, "This task has ended and no longer accepts supplemental instructions.") from None
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.get("/api/runs/{request_run_id}/steer")
+async def steer_status(request_run_id: str) -> Dict[str, Any]:
+    user = current_user.get()
+    try:
+        return await run_in_thread(
+            STEERING_STORE.snapshot, request_run_id, user.user_id if user else None,
+        )
+    except (SteeringNotFoundError, SteeringOwnershipError):
+        raise HTTPException(404, "Run not found.") from None
 
 
 async def _run_request(req: RunRequest, recovery: RequestRun):
@@ -2052,6 +2190,7 @@ async def _run_request(req: RunRequest, recovery: RequestRun):
         # than in the coroutine keeps the event loop free.
         with _admission():
             plan = _plan_run(req.task)
+            resume_from = None
             routing = _routing_payload(plan)
             if req.lesson_ids:
                 routing["reason"] = "Selected lessons require the standard context-aware route."
@@ -2059,8 +2198,9 @@ async def _run_request(req: RunRequest, recovery: RequestRun):
                 if plan.route is Route.DIRECT:
                     routing["execution_route"] = Route.REACT.value
             if plan.route is Route.DIRECT and CONFIG.router.act_on_direct and not req.lesson_ids:
-                direct = _run_direct(plan)
-                if direct is not None:
+                direct = _run_direct(plan, req.max_steps)
+                resume_from = _handoff_checkpoint(direct, req.max_steps)
+                if resume_from is None:
                     return direct, [], routing
                 routing = _routing_payload(plan, phase="escalated")
             orchestrator, leader = _build_leader_runtime(
@@ -2071,7 +2211,9 @@ async def _run_request(req: RunRequest, recovery: RequestRun):
                 conversation_id=req.conversation_id,
             )
             try:
-                result = orchestrator.run_leader(leader, plan.task)
+                run_options = {"resume_from": resume_from} if resume_from is not None else {}
+                result = orchestrator.run_leader(leader, plan.task, **run_options)
+                result = replace(result, checkpoint=_attach_citation_state(result.checkpoint, leader))
             finally:
                 try:
                     unfinished = close_worker_runtime(orchestrator, execution_policy=getattr(leader, "tool_execution", None))
@@ -2114,6 +2256,7 @@ async def _run_request(req: RunRequest, recovery: RequestRun):
             user_message_id, stored_assistant_id = await run_in_thread(
                 session_provider.record_turn, req.task, result.answer,
                 completed=result.stop_reason == "finished", request_run_id=recovery.record.run_id,
+                citations=_result_citations(result),
             )
             if result.stop_reason == "finished":
                 assistant_message_id = stored_assistant_id
@@ -2201,6 +2344,9 @@ def _unfinished_payload(stored: RunCheckpoint) -> Dict[str, Any]:
                 jobs.append({"job_id": job.job_id, "tool_name": job.tool_name,
                              "status": job.status.value, "progress": job.progress[:1000]})
     state = RunStatus(stored.status)
+    legacy = state == RunStatus.SUSPENDED and not _has_root_ledger(stored.checkpoint)
+    if legacy:
+        state = RunStatus.INTERRUPTED
     status = "claimed" if stored.claim_owner and state != RunStatus.RUNNING else state.value
     resumable = state == RunStatus.SUSPENDED and not stored.claim_owner
     ready = (resumable and len(jobs) == len(stored.pending_job_ids)
@@ -2213,6 +2359,7 @@ def _unfinished_payload(stored: RunCheckpoint) -> Dict[str, Any]:
     }
     return {
         "run_id": stored.run_id,
+        "request_run_id": stored.run_id,
         "status": status,
         "task": stored.task,
         "conversation_id": stored.conversation_id,
@@ -2222,7 +2369,7 @@ def _unfinished_payload(stored: RunCheckpoint) -> Dict[str, Any]:
         "ready": ready,
         "resume_available": resumable,
         "restart_available": state == RunStatus.INTERRUPTED and not stored.claim_owner,
-        "message": messages[status],
+        "message": LEGACY_CHECKPOINT_MESSAGE if legacy and status == "interrupted" else messages[status],
     }
 
 
@@ -2277,6 +2424,10 @@ async def dismiss_run(run_id: str) -> Dict[str, bool]:
             raise HTTPException(404, "Unfinished task not found.")
         if not store.delete(run_id):
             raise HTTPException(409, "This task is still owned by an execution and cannot be dismissed.")
+        try:
+            STEERING_STORE.close(run_id, "dismissed")
+        except SteeringNotFoundError:
+            pass
         return {"dismissed": True}
     return await run_in_thread(dismiss)
 
@@ -2292,6 +2443,7 @@ async def resume_run(run_id: str):
 
     checkpoint_store = CHECKPOINT_STORE
     control = get_execution_control()
+    steering = Steering(STEERING_STORE, run_id)
 
     def execute():
         owner_id = uuid.uuid4().hex[:12]
@@ -2305,12 +2457,29 @@ async def resume_run(run_id: str):
                 "reconciliation before it can be retried.",
             )
 
+        if not _has_root_ledger(stored.checkpoint):
+            # Nothing ran. Record the real state so the list offers Dismiss/restart.
+            if not checkpoint_store.release_claim(
+                run_id, owner_id, stored.revision,
+                checkpoint=replace(stored, status=RunStatus.INTERRUPTED),
+            ):
+                raise RuntimeError("Lost checkpoint ownership while marking a legacy checkpoint.")
+            try:
+                steering.store.close(run_id, "legacy_checkpoint")
+            except SteeringNotFoundError:
+                pass
+            raise HTTPException(409, LEGACY_CHECKPOINT_MESSAGE)
+
         execution_started = False
         cleanup_pending = False
         try:
+            steering.store.register(run_id, stored.user_id)
+            if steering.store.snapshot(run_id, stored.user_id)["status"] != "running":
+                raise HTTPException(409, "This task's instruction queue has ended and cannot be resumed.")
             with _admission():
                 build_options = {"max_steps": stored.max_steps} if stored.max_steps is not None else {}
                 build_options["conversation_id"] = stored.conversation_id
+                build_options["citation_start"] = _restored_citation_start(stored.checkpoint)
                 restored_providers = _restored_experience_providers(stored.checkpoint)
                 if restored_providers:
                     build_options["extra_context_providers"] = restored_providers
@@ -2320,6 +2489,7 @@ async def resume_run(run_id: str):
                     result = orchestrator.run_leader(
                         leader, stored.task, resume_from=stored.checkpoint
                     )
+                    result = replace(result, checkpoint=_attach_citation_state(result.checkpoint, leader))
                 finally:
                     # A cleanup exception leaves execution ownership unresolved.
                     cleanup_pending = True
@@ -2392,6 +2562,7 @@ async def resume_run(run_id: str):
                     stored_assistant_id = provider.record_assistant_message(
                         result.answer, in_reply_to=user_message_id,
                         completed=result.stop_reason == "finished",
+                        citations=_result_citations(result),
                     )
                     if result.stop_reason == "finished" and user_message_id is not None:
                         assistant_message_id = stored_assistant_id
@@ -2403,6 +2574,8 @@ async def resume_run(run_id: str):
                 feedback_message=feedback_message,
             )
         except BaseException:
+            if execution_started:
+                steering.store.close(run_id, "interrupted")
             if not execution_started:
                 checkpoint_store.release_claim(run_id, owner_id, stored.revision)
             elif control is not None and control.cancel_event.is_set() and not cleanup_pending:
@@ -2415,7 +2588,16 @@ async def resume_run(run_id: str):
 
     try:
         # Keep checkpoint finalization and admission owned until execution stops.
-        return await run_in_thread(execute)
+        with use_steering(steering):
+            response = await run_in_thread(execute)
+        if not response.resume_available:
+            await run_in_thread(steering.store.close, run_id, response.stop_reason)
+        user = current_user.get()
+        response.request_run_id = run_id
+        response.steering = await run_in_thread(
+            steering.store.snapshot, run_id, user.user_id if user else None,
+        )
+        return response
     except GatewayError as exc:
         raise _gateway_http_error(exc) from exc
 
@@ -2564,37 +2746,32 @@ async def _stream_response(
         )
         extra_providers.append(session_provider)
 
+    # Explicit skill validation is local; routing and context retrieval happen
+    # after the client has received the id it needs to steer this request.
+    try:
+        resolve_skill_selection(
+            RunPlan(route=Route.REACT, task=task, original_task=task, needs_retrieval=True),
+            SKILL_REPOSITORY, CONFIG.skills.max_selected,
+        )
+    except SkillSelectionError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
     # Metadata survives the connection; admission still precedes HTTP headers.
     recovery = _new_request_run(task, conversation_id)
+    steering = Steering(STEERING_STORE, recovery.record.run_id)
+    steering_registered = False
+    steering_suspended = False
     lifetime = StreamLifetime()
     lifetime.add_cleanup(recovery.interrupt)
+    def close_steering() -> None:
+        if steering_registered and not steering_suspended:
+            steering.store.close(steering.request_run_id, "interrupted")
+    lifetime.add_cleanup(close_steering)
     try:
         await run_in_thread(recovery.begin)
+        await run_in_thread(steering.store.register, steering.request_run_id, recovery.record.user_id)
+        steering_registered = True
         await lifetime.acquire(_admission)
-        plan = await run_in_thread(_plan_run, task)
-        take_direct = plan.route is Route.DIRECT and CONFIG.router.act_on_direct and not selected_ids and uploaded is None
-        orchestrator, agent = _build_leader_runtime(
-            extra_context_providers=extra_providers or None,
-            attach_rag=plan.needs_retrieval,
-            skill_names=plan.skill_names,
-            conversation_id=conversation_id,
-        )
-        runtime_closed = False
-        def close_runtime() -> None:
-            nonlocal runtime_closed
-            if runtime_closed:
-                return
-            runtime_closed = True
-            try:
-                unfinished = close_worker_runtime(orchestrator, execution_policy=getattr(agent, "tool_execution", None))
-            except BaseException:
-                recovery.preserve_claim()
-                raise
-            if unfinished:
-                recovery.preserve_claim()
-                raise RuntimeError("Worker cleanup is still pending; execution ownership is retained.")
-        lifetime.add_cleanup(close_runtime)
-        leader_registry = agent.tools
     except GatewayError as exc:
         await run_in_thread(recovery.complete)
         await lifetime.aclose()
@@ -2604,6 +2781,7 @@ async def _stream_response(
         raise
 
     async def event_stream() -> AsyncGenerator[str, None]:
+        nonlocal steering_suspended
         # No ExecutionContext, no dispatcher, no think/act loop here any
         # more: the run is ReActLoop.aiter_run() and this endpoint only
         # forwards its events. Everything this used to set up by hand --
@@ -2616,6 +2794,7 @@ async def _stream_response(
         suspended_run_id: Optional[str] = None
         user_message_id = assistant_message_id = feedback_message = None
         result = None
+        resume_from = None
 
         # Persist the question the moment the run starts, not after it
         # finishes — a disconnect (e.g. the client refreshing mid-stream) or
@@ -2630,6 +2809,34 @@ async def _stream_response(
                     request_run_id=recovery.record.run_id,
                 )
                 recovery.mark_user_message_recorded()
+            yield _sse("request_started", {
+                "request_run_id": steering.request_run_id,
+                "conversation_id": conversation_id,
+            })
+            plan = await run_in_thread(_plan_run, task)
+            take_direct = plan.route is Route.DIRECT and CONFIG.router.act_on_direct and not selected_ids and uploaded is None
+            orchestrator, agent = _build_leader_runtime(
+                extra_context_providers=extra_providers or None,
+                attach_rag=plan.needs_retrieval,
+                skill_names=plan.skill_names,
+                conversation_id=conversation_id,
+            )
+            runtime_closed = False
+            def close_runtime() -> None:
+                nonlocal runtime_closed
+                if runtime_closed:
+                    return
+                runtime_closed = True
+                try:
+                    unfinished = close_worker_runtime(orchestrator, execution_policy=getattr(agent, "tool_execution", None))
+                except BaseException:
+                    recovery.preserve_claim()
+                    raise
+                if unfinished:
+                    recovery.preserve_claim()
+                    raise RuntimeError("Worker cleanup is still pending; execution ownership is retained.")
+            lifetime.add_cleanup(close_runtime)
+            leader_registry = agent.tools
             if uploaded is not None:
                 yield _sse("attachments", {"files": uploaded.files, "conversation_id": conversation_id})
             routing = _routing_payload(plan)
@@ -2654,9 +2861,13 @@ async def _stream_response(
                 # the direct route is by definition the short answer.
                 buffered: List[tuple] = []
                 stats: Optional[Dict[str, Any]] = None
-                async for event, data in _stream_direct_answer(plan):
+                async for event, data in _stream_direct_answer(plan, steering=steering):
                     if event == "__stats__":
                         stats = data
+                    elif event == "__handoff__":
+                        resume_from = data
+                    elif event in {"steer_applied", "steer_submitted", "answer_superseded"}:
+                        yield _sse(event, data)
                     else:
                         buffered.append((event, data))
                 if stats is not None:
@@ -2682,9 +2893,11 @@ async def _stream_response(
                         assistant_message_id = await run_in_thread(
                             session_provider.record_assistant_message, final_answer,
                             in_reply_to=user_message_id,
+                            citations=_result_citations(None),
                         )
                     if stats["success"]:
                         await run_in_thread(recovery.complete)
+                    await run_in_thread(steering.store.close, steering.request_run_id, direct_stop)
                     yield _sse("done", {
                         **stats,
                         "root_run_id": "",
@@ -2694,11 +2907,17 @@ async def _stream_response(
                         "user_message_id": user_message_id,
                         "assistant_message_id": assistant_message_id,
                         "feedback_message": feedback_message,
+                        "citations": _result_citations(None),
+                        "request_run_id": steering.request_run_id,
+                        "steering": await run_in_thread(
+                            steering.store.snapshot, steering.request_run_id, recovery.record.user_id,
+                        ),
                     })
                     return
                 yield _sse("routing", _routing_payload(plan, phase="escalated"))
 
-            with orchestrator.leader_scope() as root_run_id:
+            scope_options = {"resume_from": resume_from} if resume_from is not None else {}
+            with orchestrator.leader_scope(**scope_options) as root_run_id:
                 stream_started = time.perf_counter()
                 log_event(
                     logger,
@@ -2716,7 +2935,9 @@ async def _stream_response(
                     "conversation_id": conversation_id,
                 })
 
-                async for name, data in _stream_leader_steps(task=plan.task, agent=agent):
+                async for name, data in _stream_leader_steps(
+                    task=plan.task, agent=agent, steering=steering, resume_from=resume_from,
+                ):
                     if name == "__stop__":
                         stop_reason = data["stop_reason"]
                         steps, tokens = data["steps"], data["tokens"]
@@ -2746,9 +2967,13 @@ async def _stream_response(
             # Do not publish a resumable snapshot until its old runtime stops.
             await run_in_thread(close_runtime)
             if stop_reason == SUSPENDED_STOP_REASON and result is not None:
+                result = replace(result, checkpoint=_attach_citation_state(
+                    orchestrator.attach_root_budget(root_run_id, result.checkpoint), agent,
+                ))
                 suspended_run_id = await run_in_thread(
                     _save_checkpoint, task, result, conversation_id, recovery=recovery
                 )
+                steering_suspended = True
                 yield _sse("suspended", {
                     "run_id": suspended_run_id,
                     "pending_job_ids": list(result.pending_job_ids),
@@ -2765,6 +2990,7 @@ async def _stream_response(
                 stored_assistant_id = await run_in_thread(
                     session_provider.record_assistant_message, final_answer,
                     in_reply_to=user_message_id, completed=stop_reason == "finished",
+                    citations=_result_citations(result),
                 )
                 if stop_reason == "finished":
                     assistant_message_id = stored_assistant_id
@@ -2790,6 +3016,8 @@ async def _stream_response(
             accounting = orchestrator.token_budget_for_run(root_run_id)
             if stop_reason == "finished":
                 await run_in_thread(recovery.complete)
+            if not steering_suspended:
+                await run_in_thread(steering.store.close, steering.request_run_id, stop_reason)
             yield _sse("done", {
                 "steps": steps,
                 "tokens": (accounting["total_tokens"] if accounting is not None else
@@ -2802,9 +3030,14 @@ async def _stream_response(
                 "subagents": subagents,
                 "conversation_id": conversation_id,
                 "rag_trace_truncated": getattr(result, "rag_trace_truncated", False),
+                "citations": _result_citations(result),
                 "user_message_id": user_message_id,
                 "assistant_message_id": assistant_message_id,
                 "feedback_message": feedback_message,
+                "request_run_id": steering.request_run_id,
+                "steering": await run_in_thread(
+                    steering.store.snapshot, steering.request_run_id, recovery.record.user_id,
+                ),
             })
         finally:
             await lifetime.aclose()
@@ -2820,42 +3053,36 @@ async def _stream_response(
     )
 
 
-async def _stream_direct_answer(plan: RunPlan):
+async def _stream_direct_answer(plan: RunPlan, *, steering: Optional[Steering] = None):
     """Stream one tool-less answer for a ``direct``-routed request.
 
     Yields the same ``(event, data)`` pairs as :func:`_stream_leader_steps`
-    plus a final ``("__stats__", {...})``, and yields **nothing at all**
-    when the model asks to escalate -- an empty result is the caller's
-    signal to fall through to the full loop. Reusing
+    plus a final ``("__stats__", {...})`` or a ``__handoff__`` checkpoint
+    when tools or supplemental instructions need the Leader. Reusing
     :func:`_stream_leader_steps` with an empty registry rather than writing
     a second think loop keeps the reflection/budget/logging behaviour
     identical on both paths.
     """
 
-    direct_agent = ReActAgent(
-        llm=_build_llm(),
-        tools=ToolRegistry([]),
-        system_prompt=DIRECT_SYSTEM_PROMPT,
-        max_steps=CONFIG.router.direct_max_steps,
-        max_tokens=CONFIG.leader.max_tokens,
-        agent_name="direct",
-    )
+    direct_agent = _direct_agent()
 
     collected: List[tuple] = []
-    answer: Optional[str] = None
     stats = {"steps": 0, "tokens": 0, "success": False, "stop_reason": "no_answer"}
-    async for event, data in _stream_leader_steps(task=plan.task, agent=direct_agent):
+    resume_from = None
+    async for event, data in _stream_leader_steps(task=plan.task, agent=direct_agent, steering=steering):
         if event == "__stop__":
+            resume_from = _handoff_checkpoint(data.get("result"))
             stats = {
                 "steps": data["steps"], "tokens": data["tokens"],
                 "success": data["success"], "stop_reason": data["stop_reason"],
             }
             continue
-        if event == "answer":
-            answer = data["text"]
+        if event in {"steer_applied", "steer_submitted", "answer_superseded"}:
+            yield event, data
+            continue
         collected.append((event, data))
 
-    if wants_escalation(answer):
+    if resume_from is not None:
         log_event(
             logger,
             logging.INFO,
@@ -2863,6 +3090,7 @@ async def _stream_direct_answer(plan: RunPlan):
             reason="direct answer requested tools",
             task_chars=len(plan.task),
         )
+        yield "__handoff__", resume_from
         return
 
     log_event(
@@ -2878,7 +3106,27 @@ async def _stream_direct_answer(plan: RunPlan):
     yield "__stats__", stats
 
 
-async def _stream_leader_steps(*, task, agent):
+async def _steered_events(
+    agent: ReActAgent, task: str, steering: Optional[Steering],
+    resume_from: Optional[Dict[str, Any]],
+):
+    """Bind each advance so closing a response from another task is safe."""
+    run_options = {"resume_from": resume_from} if resume_from is not None else {}
+    iterator = agent.aiter_run(task, **run_options)
+    try:
+        while True:
+            with use_steering(steering):
+                try:
+                    event = await iterator.__anext__()
+                except StopAsyncIteration:
+                    return
+            yield event
+    finally:
+        with use_steering(steering):
+            await iterator.aclose()
+
+
+async def _stream_leader_steps(*, task, agent, steering=None, resume_from=None):
     """Translate one run's events into the SSE pairs the playground reads.
 
     This used to be a hand-written second copy of the ReAct loop -- the only
@@ -2899,11 +3147,14 @@ async def _stream_leader_steps(*, task, agent):
 
     reported_error = False
 
-    async for event in agent.aiter_run(task):
+    async for event in _steered_events(agent, task, steering, resume_from):
         kind, data = event.kind, event.data
 
         if kind == THINK_STARTED:
-            yield "think_start", {"step": data["step"]}
+            yield "think_start", data
+
+        elif kind in {"steer_applied", "steer_submitted", "answer_superseded"}:
+            yield kind, data
 
         elif kind == RAG_COMPLETED:
             yield "rag_result", data
@@ -2913,8 +3164,9 @@ async def _stream_leader_steps(*, task, agent):
 
         elif kind == THINK_COMPLETED:
             calls = data.get("tool_calls") or []
+            version = {"instruction_version": data["instruction_version"]} if "instruction_version" in data else {}
             for call in calls:
-                yield "tool_call", {"step": data["step"], "tool": call}
+                yield "tool_call", {"step": data["step"], "tool": call, **version}
             if calls:
                 yield "act_start", {
                     "step": data["step"],
@@ -2924,9 +3176,13 @@ async def _stream_leader_steps(*, task, agent):
         elif kind == REFLECTION:
             yield "reflection", data
 
+        elif kind == TOOL_STARTED:
+            yield "tool_started", data
+
         elif kind == TOOL_COMPLETED:
             yield "tool_result", {
                 "step": data["step"],
+                "id": data["id"],
                 "tool": data["name"],
                 "result": data["observation"],
             }
@@ -2942,9 +3198,10 @@ async def _stream_leader_steps(*, task, agent):
             yield "error", data
 
         elif kind == RUN_COMPLETED:
-            if data["success"]:
+            handoff = _handoff_checkpoint(data.get("result")) is not None
+            if data["success"] and not handoff:
                 yield "answer", {"text": data["answer"]}
-            elif data["stop_reason"] != SUSPENDED_STOP_REASON and not reported_error:
+            elif not handoff and data["stop_reason"] != SUSPENDED_STOP_REASON and not reported_error:
                 # Budget, loop detection, cancellation and "ran out of steps
                 # without answering" all end the run without any node having
                 # emitted an error. Saying so explicitly matters: a run that

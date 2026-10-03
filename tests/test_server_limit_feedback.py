@@ -21,6 +21,11 @@ from agent.trigger.router import Route, RunPlan
 from app import server
 from app.config import AgentConfig, RouterConfig
 from app.experience import FeedbackRequest
+from agent.token_budget import TokenBudget
+
+def _resumable(checkpoint):
+    """Add the root ledger the server stores with every resumable checkpoint."""
+    return {**checkpoint, server.ROOT_BUDGET_CHECKPOINT_KEY: TokenBudget(100_000).snapshot()}
 
 
 PRIVATE_FRAGMENT = "PRIVATE_PARTIAL_MODEL_REASONING_NOT_AN_ANSWER"
@@ -142,7 +147,7 @@ def test_resumed_limit_stop_uses_the_exact_original_question(limit_server, monke
         messages=[{"role": "user", "content": "Original question"}],
     )
     server.CHECKPOINT_STORE.save(RunCheckpoint(
-        run_id="limit-resume", task="Original question", checkpoint=context.checkpoint(),
+        run_id="limit-resume", task="Original question", checkpoint=_resumable(context.checkpoint()),
         conversation_id="conversation", user_message_recorded=recorded,
     ))
     result = asyncio.run(server.resume_run("limit-resume")).model_dump()
@@ -155,7 +160,7 @@ def test_resumed_limit_stop_does_not_guess_a_legacy_unlinked_question(limit_serv
     provider.record_user_message("A nearby question with no run link")
     context = ExecutionContext(max_steps=0)
     server.CHECKPOINT_STORE.save(RunCheckpoint(
-        run_id="legacy-limit", task="Original question", checkpoint=context.checkpoint(),
+        run_id="legacy-limit", task="Original question", checkpoint=_resumable(context.checkpoint()),
         conversation_id="conversation", user_message_recorded=True,
     ))
     result = asyncio.run(server.resume_run("legacy-limit"))
@@ -173,7 +178,7 @@ def test_limit_stop_without_conversation_does_not_invent_a_feedback_identity(lim
         result = next(data for name, data in asyncio.run(_stream(None)) if name == "done")
     else:
         server.CHECKPOINT_STORE.save(RunCheckpoint(
-            run_id="stateless-limit", task="Original question", checkpoint=ExecutionContext(max_steps=0).checkpoint(),
+            run_id="stateless-limit", task="Original question", checkpoint=_resumable(ExecutionContext(max_steps=0).checkpoint()),
         ))
         result = asyncio.run(server.resume_run("stateless-limit")).model_dump()
     assert not result["success"]

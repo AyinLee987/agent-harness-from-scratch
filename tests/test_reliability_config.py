@@ -7,6 +7,7 @@ import asyncio
 from app import server
 from app.config import load_agent_config
 from agent import InMemoryCheckpointStore, InMemoryJobStore, Job, JobStatus, RunCheckpoint
+from agent.token_budget import TokenBudget
 
 
 def test_job_execution_configuration_reaches_the_runtime(tmp_path, monkeypatch):
@@ -38,7 +39,8 @@ def test_claimed_checkpoint_is_not_advertised_as_ready(monkeypatch):
     checkpoints = InMemoryCheckpointStore()
     jobs = InMemoryJobStore()
     jobs.put(Job(job_id="done", tool_name="fixture", fingerprint="f", status=JobStatus.SUCCEEDED))
-    checkpoints.save(RunCheckpoint("run", "task", {}, pending_job_ids=["done"]))
+    ledger = {server.ROOT_BUDGET_CHECKPOINT_KEY: TokenBudget(100_000).snapshot()}
+    checkpoints.save(RunCheckpoint("run", "task", ledger, pending_job_ids=["done"]))
     monkeypatch.setattr(server, "CHECKPOINT_STORE", checkpoints)
     monkeypatch.setattr(server, "JOB_RUNNER", jobs)
     claimed = checkpoints.claim("run", "owner")

@@ -1193,6 +1193,297 @@ function jsonResponse(value) {
   return { ok: true, status: 200, json: async () => value };
 }
 
+test('runtime Send queues requirements on the existing request without cancelling its stream or changing attachments', async () => {
+  const calls = [];
+  const receipt = deferred();
+  const harness = createHarness(async (url, options) => { calls.push({ url, options }); return receipt.promise; });
+  const run = harness.context.beginRunContext();
+  harness.context.handleStreamEvent(run, 'request_started', { request_run_id: 'request-1' });
+  harness.context.handleStreamEvent(run, 'think_start', { step: 4 });
+  harness.context.handleStreamEvent(run, 'text', { token: 'Original model call in progress' });
+  harness.evaluate("pendingAttachments = [{name:'original.pdf'}]");
+  harness.document.getElementById('task').value = 'Also include a table';
+  const sending = harness.context.run();
+  assert.equal(harness.document.getElementById('btn-run').hidden, false);
+  assert.equal(harness.document.getElementById('btn-run').disabled, false);
+  assert.equal(harness.document.getElementById('btn-attach').disabled, true);
+  assert.equal(run.controller.signal.aborted, false);
+  assert.equal(run.steps, 5);
+  assert.equal(run.streamingEl.querySelector('.event-content').textContent, 'Original model call in progress');
+  assert.equal(harness.evaluate('pendingAttachments[0].name'), 'original.pdf');
+  assert.equal(harness.evaluate('visibleMessages.length'), 0);
+  assert.equal(harness.document.getElementById('task').value, '');
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].url, /\/api\/runs\/request-1\/steer$/);
+  const body = JSON.parse(calls[0].options.body);
+  assert.equal(body.text, 'Also include a table');
+  assert.equal(calls[0].options.method, 'POST');
+  assert.equal(calls[0].options.signal, undefined);
+  receipt.resolve(jsonResponse({ ...body, sequence: 1, status: 'queued' }));
+  await sending;
+  assert.match(run.steerList.textContent, /Waiting/);
+  assert.equal(harness.evaluate('activeRun'), run);
+  harness.context.handleStreamEvent(run, 'done', { success: true, steering: { items: [{ ...body, sequence: 1, status: 'submitted' }], status: 'finished' } });
+  harness.context.stop();
+});
+
+test('requirements typed before registration stay in the composer and create no new task', async () => {
+  const harness = createHarness();
+  const run = harness.context.beginRunContext();
+  harness.document.getElementById('task').value = 'Keep this draft';
+  await harness.context.run();
+  assert.equal(harness.document.getElementById('btn-run').disabled, true);
+  assert.equal(harness.document.getElementById('task').value, 'Keep this draft');
+  assert.equal(run.steering.size, 0);
+  assert.equal(run.controller.signal.aborted, false);
+  harness.context.stop();
+});
+
+test('retrying an unconfirmed requirement reuses its submission ID and cannot double-send while pending', async () => {
+  const calls = [];
+  const receipt = deferred();
+  const harness = createHarness(async (_url, options) => {
+    calls.push(JSON.parse(options.body));
+    if (calls.length === 1) throw new Error('Connection lost after sending');
+    return receipt.promise;
+  });
+  const run = harness.context.beginRunContext();
+  harness.context.handleStreamEvent(run, 'start', { request_run_id: 'request-1' });
+  await harness.context.run('Keep the answer short');
+  const entry = [...run.steering.values()][0];
+  assert.equal(entry.status, 'unknown');
+  assert.equal(entry.retryable, true);
+  assert.match(entry.element.textContent, /Retry same submission/);
+  const retrying = harness.context.sendSteering(run, entry);
+  await harness.context.sendSteering(run, entry);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[0], calls[1]);
+  receipt.resolve(jsonResponse({ ...calls[1], sequence: 1, status: 'queued' }));
+  await retrying;
+  assert.equal(entry.status, 'queued');
+  assert.equal(run.steering.size, 1);
+  harness.context.handleStreamEvent(run, 'done', { success: true, steering: { items: [{ ...calls[1], status: 'submitted' }] } });
+  harness.context.stop();
+});
+
+test('model submission events win over delayed queued receipts and preserve ordered requirements', async () => {
+  const response = deferred();
+  let body;
+  const harness = createHarness(async (_url, options) => { body = JSON.parse(options.body); return response.promise; });
+  const run = harness.context.beginRunContext();
+  harness.context.handleStreamEvent(run, 'request_started', { request_run_id: 'request-1' });
+  const sending = harness.context.run('Use metric units');
+  harness.context.handleStreamEvent(run, 'steer_applied', { items: [{ ...body, sequence: 1, status: 'queued' }], instruction_version: 1 });
+  assert.match(run.steerList.textContent, /Waiting/);
+  harness.context.handleStreamEvent(run, 'steer_submitted', { items: [{ ...body, sequence: 1, status: 'submitted', instruction_version: 1 }], instruction_version: 1 });
+  response.resolve(jsonResponse({ ...body, sequence: 1, status: 'queued' }));
+  await sending;
+  assert.equal([...run.steering.values()][0].status, 'submitted');
+  assert.match(run.steerList.textContent, /Submitted to model/);
+  assert.equal(run.instructionVersion, 1);
+  assert.equal(run.steering.size, 1);
+  harness.context.handleStreamEvent(run, 'done', { success: true, steering: { items: [], status: 'finished' } });
+  harness.context.stop();
+});
+
+test('terminal and budget snapshots expose unprocessed requirements and HTTP rejection retains its reason', async () => {
+  const harness = createHarness(async () => ({ ok: false, status: 409, json: async () => ({ detail: 'This task has already finished.' }) }));
+  const run = harness.context.beginRunContext();
+  harness.context.handleStreamEvent(run, 'request_started', { request_run_id: 'request-1' });
+  await harness.context.run('A late requirement');
+  const rejected = [...run.steering.values()][0];
+  assert.equal(rejected.status, 'unprocessed');
+  assert.equal(rejected.retryable, false);
+  assert.match(rejected.element.textContent, /already finished/);
+  harness.context.handleStreamEvent(run, 'steer_applied', { items: [{ submission_id: 'budget-item', text: 'More detail', sequence: 2, status: 'queued' }] });
+  harness.context.handleStreamEvent(run, 'done', { success: false, stop_reason: 'max_steps', steering: { status: 'closed', instruction_version: 2, items: [{ submission_id: 'budget-item', text: 'More detail', sequence: 2, status: 'unprocessed', reason: 'max_steps' }] } });
+  assert.match(run.steering.get('budget-item').element.textContent, /Unprocessed.*max_steps/);
+  assert.equal(harness.document.getElementById('btn-run').disabled, true);
+  assert.equal(run.summary.success, false);
+  harness.context.stop();
+});
+
+test('superseded streamed and answer drafts are archived separately and only the new answer is exported', () => {
+  const harness = createHarness();
+  const run = harness.context.beginRunContext();
+  harness.context.handleStreamEvent(run, 'text', { token: 'Old streaming draft' });
+  harness.context.handleStreamEvent(run, 'answer', { text: 'Old answer [E1]' });
+  harness.context.handleStreamEvent(run, 'answer_superseded', { step: 0, instruction_version: 1 });
+  assert.equal(run.receivedAnswer, false);
+  assert.equal(run.answerElement, null);
+  assert.match(run.events.textContent, /Earlier draft · Superseded/);
+  assert.match(run.events.textContent, /Old answer/);
+  assert.equal(harness.evaluate('visibleMessages.length'), 0);
+  harness.context.handleStreamEvent(run, 'think_start', { step: 1 });
+  harness.context.handleStreamEvent(run, 'answer', { text: 'Revised answer' });
+  harness.context.handleStreamEvent(run, 'done', { success: true, assistant_message_id: 'final-message', steering: { items: [], status: 'finished' } });
+  assert.equal(harness.evaluate('visibleMessages.length'), 1);
+  assert.equal(run.answerElement.messageRecord.content, 'Revised answer');
+  assert.match(harness.context.conversationMarkdown(), /Revised answer/);
+  assert.doesNotMatch(harness.context.conversationMarkdown(), /Old answer/);
+  harness.context.stop();
+});
+
+test('disconnect reconciles pending requirements without claiming success or failure when status is unavailable', async () => {
+  let failStatus = true;
+  const harness = createHarness(async (_url, options) => {
+    if (options.method === 'POST') return jsonResponse({ ...JSON.parse(options.body), sequence: 1, status: 'queued' });
+    if (failStatus) throw new Error('Status temporarily unavailable');
+    return jsonResponse({ status: 'closed', items: [{ submission_id: [...run.steering.keys()][0], text: 'Keep this requirement', sequence: 1, status: 'unprocessed', reason: 'cancelled' }] });
+  });
+  const run = harness.context.beginRunContext();
+  harness.context.handleStreamEvent(run, 'request_started', { request_run_id: 'request-1' });
+  await harness.context.run('Keep this requirement');
+  harness.context.stop();
+  await new Promise(resolve => setImmediate(resolve));
+  const entry = [...run.steering.values()][0];
+  assert.equal(entry.status, 'queued');
+  assert.match(entry.element.textContent, /Status could not be checked/);
+  assert.match(entry.element.textContent, /Check status/);
+  failStatus = false;
+  await harness.context.refreshSteering(run);
+  assert.equal(entry.status, 'unprocessed');
+  assert.match(entry.element.textContent, /cancelled/);
+});
+
+test('late requirement receipts and old retry controls cannot cross account boundaries', async () => {
+  const pending = deferred();
+  let calls = 0;
+  const harness = createHarness(async () => { calls++; return pending.promise; });
+  const run = harness.context.beginRunContext();
+  harness.context.handleStreamEvent(run, 'request_started', { request_run_id: 'private-request' });
+  const sending = harness.context.run('Private requirement');
+  const entry = [...run.steering.values()][0];
+  harness.context.showLogin();
+  pending.resolve(jsonResponse({ submission_id: entry.submission_id, text: entry.text, sequence: 1, status: 'queued' }));
+  await sending;
+  await harness.context.sendSteering(run, entry);
+  assert.equal(calls, 1);
+  assert.equal(harness.document.getElementById('trace').children.length, 0);
+  assert.equal(entry.confirmed, false);
+});
+
+test('a delayed queue acknowledgement cannot hide the terminal unprocessed receipt', async () => {
+  const receipt = deferred();
+  let body;
+  const harness = createHarness(async (_url, options) => {
+    if (options.method === 'POST') { body = JSON.parse(options.body); return receipt.promise; }
+    return jsonResponse({ status: 'closed', items: [{ ...body, sequence: 1, status: 'unprocessed', reason: 'max_tokens' }] });
+  });
+  const run = harness.context.beginRunContext();
+  harness.context.handleStreamEvent(run, 'request_started', { request_run_id: 'request-1' });
+  const sending = harness.context.run('Also compare prices');
+  harness.context.handleStreamEvent(run, 'done', { success: false, stop_reason: 'max_tokens', steering: { status: 'closed', items: [{ ...body, sequence: 1, status: 'unprocessed', reason: 'max_tokens' }] } });
+  receipt.resolve(jsonResponse({ ...body, sequence: 1, status: 'queued' }));
+  await sending;
+  const entry = [...run.steering.values()][0];
+  assert.equal(entry.status, 'unprocessed');
+  assert.match(entry.element.textContent, /Unprocessed.*max_tokens/);
+  harness.context.stop();
+});
+
+test('HTTP recovery accepts new requirements using the saved request ID while resume is running', async () => {
+  const resumed = deferred();
+  const calls = [];
+  let body;
+  const harness = createHarness(async (url, options) => {
+    calls.push({ url, options });
+    if (url.includes('/api/conversations/')) return jsonResponse({ messages: [] });
+    if (url.endsWith('/resume')) return resumed.promise;
+    body = JSON.parse(options.body);
+    return jsonResponse({ ...body, sequence: 1, status: 'queued' });
+  });
+  seedUnfinished(harness);
+  harness.evaluate("unfinishedItems[0].request_run_id = 'original-request'");
+  const recovering = harness.context.recoverUnfinished('saved-run');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(harness.document.getElementById('btn-run').disabled, false);
+  const run = harness.evaluate('activeRun');
+  await harness.context.run('Include an executive summary');
+  assert.match(calls.at(-1).url, /\/api\/runs\/original-request\/steer$/);
+  assert.equal(run.controller.signal.aborted, false);
+  resumed.resolve(jsonResponse({ success: true, stop_reason: 'finished', answer: 'Resumed answer', conversation_id: 'saved-conversation', request_run_id: 'original-request', steering: { status: 'finished', items: [{ ...body, sequence: 1, status: 'submitted' }] } }));
+  await recovering;
+  assert.match(run.steerList.textContent, /Submitted to model/);
+  assert.equal(harness.evaluate('activeRun'), null);
+});
+
+test('worker results retain their instruction version when they return while steering is pending', () => {
+  const harness = createHarness();
+  const run = harness.context.beginRunContext();
+  harness.context.upsertSubagent(run, { task_id: 'worker-1', status: 'running', instruction_version: 0 });
+  assert.match(run.workers.get('worker-1').card.textContent, /Instruction version 0/);
+  assert.equal(run.workers.get('worker-1').card.classList.contains('failed'), false);
+  harness.context.upsertSubagent(run, { task_id: 'worker-1', status: 'succeeded', success: true, answer: 'Original result' });
+  assert.match(run.workers.get('worker-1').card.textContent, /Instruction version 0/);
+  assert.match(run.workers.get('worker-1').card.textContent, /Leader reviews/);
+  harness.context.stop();
+});
+
+test('superseded spawn plans cannot supply stale arguments or versions to a later Worker', () => {
+  const harness = createHarness();
+  const run = harness.context.beginRunContext();
+  harness.context.handleStreamEvent(run, 'think_start', { step: 0, instruction_version: 0 });
+  const oldCalls = ['first-old', 'second-old'].map(id => ({ id, name: 'spawn_subagent', arguments: { task: 'Obsolete task ' + id } }));
+  for (const tool of oldCalls) harness.context.handleStreamEvent(run, 'tool_call', { step: 0, tool });
+  harness.context.handleStreamEvent(run, 'act_start', { step: 0, tools: ['spawn_subagent', 'spawn_subagent'] });
+  harness.context.handleStreamEvent(run, 'answer_superseded', { step: 0, instruction_version: 2, tool_calls: oldCalls });
+  assert.equal(run.pendingSpawnArgs.length, 0);
+  assert.equal(run.workers.size, 0);
+  for (const call of run.plannedCalls) {
+    assert.equal(call.state, 'superseded');
+    assert.match(call.detail.querySelector('.label').textContent, /Superseded · Not executed/);
+  }
+  harness.context.handleStreamEvent(run, 'think_start', { step: 1, instruction_version: 2 });
+  harness.context.handleStreamEvent(run, 'tool_call', { step: 1, tool: { id: 'current-spawn', name: 'spawn_subagent', arguments: { task: 'Use the revised task' } } });
+  harness.context.handleStreamEvent(run, 'tool_started', { step: 1, id: 'current-spawn', name: 'spawn_subagent' });
+  harness.context.handleStreamEvent(run, 'tool_result', { step: 1, id: 'current-spawn', tool: 'spawn_subagent', result: JSON.stringify({ task_id: 'current-worker', status: 'running' }) });
+  const worker = run.workers.get('current-worker');
+  assert.equal(worker.data.instruction, 'Use the revised task');
+  assert.equal(worker.data.instruction_version, 2);
+  assert.doesNotMatch(worker.card.textContent, /Obsolete task/);
+  assert.match(worker.card.textContent, /Instruction version 2/);
+  assert.equal(run.pendingSpawnArgs.length, 0);
+  assert.equal(run.plannedCalls.at(-1).state, 'completed');
+  harness.context.stop();
+});
+
+test('superseding another draft never clears a started tool batch or its remaining spawn arguments', () => {
+  const harness = createHarness();
+  const run = harness.context.beginRunContext();
+  const calls = ['started-spawn', 'remaining-spawn'].map(id => ({ id, name: 'spawn_subagent', arguments: { task: id } }));
+  for (const tool of calls) harness.context.handleStreamEvent(run, 'tool_call', { step: 0, tool });
+  harness.context.handleStreamEvent(run, 'tool_started', { step: 0, id: 'started-spawn', name: 'spawn_subagent' });
+  harness.context.handleStreamEvent(run, 'answer_superseded', { step: 0, instruction_version: 1, tool_calls: calls });
+  assert.equal(run.pendingSpawnArgs.length, 2);
+  assert.equal(run.plannedCalls[0].state, 'started');
+  assert.equal(run.plannedCalls[1].state, 'planned');
+  assert.doesNotMatch(run.plannedCalls[0].detail.textContent, /Not executed/);
+  harness.context.handleStreamEvent(run, 'tool_result', { step: 0, id: 'started-spawn', tool: 'spawn_subagent', result: JSON.stringify({ task_id: 'first-worker', status: 'running' }) });
+  harness.context.handleStreamEvent(run, 'answer_superseded', { step: 1, instruction_version: 2, tool_calls: [] });
+  assert.equal(run.pendingSpawnArgs.length, 1);
+  assert.equal(run.plannedCalls[0].state, 'completed');
+  harness.context.handleStreamEvent(run, 'tool_result', { step: 0, id: 'remaining-spawn', tool: 'spawn_subagent', result: JSON.stringify({ task_id: 'second-worker', status: 'running' }) });
+  assert.equal(run.workers.get('second-worker').data.instruction, 'remaining-spawn');
+  assert.equal(run.workers.get('second-worker').data.instruction_version, 0);
+  harness.context.stop();
+});
+
+test('spawn results match call IDs and old result frames can still match by step and tool name', () => {
+  const harness = createHarness();
+  const run = harness.context.beginRunContext();
+  const calls = ['first', 'second'].map(id => ({ id, name: 'spawn_subagent', arguments: JSON.stringify({ task: id }) }));
+  for (const tool of calls) harness.context.handleStreamEvent(run, 'tool_call', { step: 0, tool });
+  harness.context.handleStreamEvent(run, 'tool_result', { step: 0, id: 'second', tool: 'spawn_subagent', result: JSON.stringify({ task_id: 'second-worker', status: 'running', instruction_version: 3 }) });
+  assert.equal(run.workers.get('second-worker').data.instruction, 'second');
+  assert.equal(run.workers.get('second-worker').data.instruction_version, 3);
+  assert.equal(run.pendingSpawnArgs.length, 1);
+  harness.context.handleStreamEvent(run, 'tool_result', { step: 0, tool: 'spawn_subagent', result: JSON.stringify({ task_id: 'first-worker', status: 'running' }) });
+  assert.equal(run.workers.get('first-worker').data.instruction, 'first');
+  assert.equal(run.pendingSpawnArgs.length, 0);
+  harness.context.stop();
+});
+
 test('memory review renders saved facts, conflict evidence and permission requests as literal text', async () => {
   const malicious = '<img src=x onerror="alert(1)"><script>alert(2)</script>';
   const requests = [];
@@ -1779,6 +2070,202 @@ function ragChunk(overrides = {}) {
     text_truncated: false, ...overrides,
   };
 }
+
+function citationSource(overrides = {}) {
+  return {
+    citation_index: 1, retrieval_id: 'retrieval-1', document_id: 'document-001', version: 'v5',
+    title: 'Migraine', publisher: 'MedlinePlus', source_url: 'https://medlineplus.gov/migraine.html',
+    section_path: ['Symptoms'], parent_chunk_id: 'section-001', chunk_ids: ['child-001', 'child-002'],
+    start: 100, end: 180, text: 'Delivered source window.', source_spans: [{ chunk_id: 'child-001', start: 100, end: 140 }],
+    text_truncated: false, metadata_truncated: false, ...overrides,
+  };
+}
+function citationSnapshot(sources = [citationSource()], extra = {}) {
+  return { version: 1, sources, truncated: false, ambiguous_indices: [], ...extra };
+}
+
+test('answer citations are native buttons scoped to their own saved source windows', () => {
+  const harness = createHarness();
+  const first = harness.context.addMessage('assistant', 'First answer [E1].', { citations: citationSnapshot() });
+  const second = harness.context.addMessage('assistant', 'Second answer [E1].', { citations: citationSnapshot([citationSource({ text: 'Another turn source.' })]) });
+  assert.match(first.answerBody.innerHTML, /<button type="button" class="citation-link" data-citation-index="1"/);
+  assert.match(first.answerBody.innerHTML, /aria-label="Show source E1"/);
+  assert.notEqual(first.citationTargets.get(1).getAttribute('id'), second.citationTargets.get(1).getAttribute('id'));
+  assert.match(first.citationPanel.textContent, /Delivered source window/);
+  assert.match(first.citationPanel.textContent, /Source versionv5/);
+  assert.match(first.citationPanel.textContent, /Source character range \[start, end\)100–180/);
+  assert.match(first.citationPanel.textContent, /Source spanschild-001: 100–140/);
+  let focused = false;
+  first.citationTargets.get(1).querySelector('summary').focus = () => { focused = true; };
+  // Native buttons dispatch click for keyboard activation as well as pointers.
+  const button = createElement('button');
+  button.className = 'citation-link';
+  button.setAttribute('data-citation-index', '1');
+  first.answerBody.appendChild(button);
+  first.answerBody.dispatchEvent({ type: 'click', target: button });
+  assert.equal(first.citationPanel.open, true);
+  assert.equal(first.citationTargets.get(1).open, true);
+  assert.equal(focused, true);
+  assert.equal(Boolean(second.citationTargets.get(1).open), false);
+});
+
+test('citation parsing skips inline and fenced code, escaped labels and ordinary links', () => {
+  const harness = createHarness();
+  const answer = harness.context.addMessage('assistant', '**Supported [E1]**\n\n`[E1]` and \\[E1] and [E1](https://example.com/source)\n\n```text\n[E1]\n```', { citations: citationSnapshot() });
+  assert.equal((answer.answerBody.innerHTML.match(/class="citation-link"/g) || []).length, 1);
+  assert.match(answer.answerBody.innerHTML, /<code>\[E1\]<\/code>/);
+  assert.match(answer.answerBody.innerHTML, /<a href="https:\/\/example.com\/source"[^>]*>E1<\/a>/);
+  assert.match(answer.answerBody.innerHTML, /<pre><code class="language-text">\[E1\]<\/code><\/pre>/);
+});
+
+test('old, missing and ambiguous citation labels stay explicitly unavailable', () => {
+  const harness = createHarness();
+  const legacy = harness.context.addMessage('assistant', 'Legacy [E1].');
+  assert.match(legacy.answerBody.innerHTML, /\[E1\] unavailable/);
+  assert.match(legacy.citationPanel.textContent, /Older conversations/);
+  const duplicate = harness.context.addMessage('assistant', 'Ambiguous [E1]; absent [E2].', {
+    citations: citationSnapshot([citationSource(), citationSource({ document_id: 'other-document' })], { truncated: true }),
+  });
+  assert.equal(duplicate.citationTargets.size, 0);
+  assert.doesNotMatch(duplicate.answerBody.innerHTML, /class="citation-link"/);
+  assert.match(duplicate.citationPanel.textContent, /Ambiguous citations: \[E1\]/);
+  assert.match(duplicate.citationPanel.textContent, /Source mapping unavailable: \[E2\]/);
+  assert.match(duplicate.citationPanel.textContent, /snapshot is truncated/);
+  const invalid = harness.context.addMessage('assistant', '[E1]', { citations: { version: 99, sources: [citationSource()] } });
+  assert.equal(invalid.citationTargets.size, 0);
+});
+
+test('citation source text stays literal and unsafe source links cannot become executable', () => {
+  const harness = createHarness();
+  const attack = '<img src=x onerror=alert(1)>';
+  const answer = harness.context.addMessage('assistant', 'Answer [E1].', { citations: citationSnapshot([citationSource({
+    title: attack, text: attack, source_url: 'javascript:alert(1)', text_truncated: true, metadata_truncated: true,
+    extraction_methods: ['image_model_description'], asset_id: 'asset-1', page_start: 2, page_end: 3,
+  })]) });
+  const card = answer.citationTargets.get(1);
+  assert.equal(card.querySelectorAll('img').length, 0);
+  assert.equal(card.querySelectorAll('a').length, 0);
+  assert.equal(card.querySelector('.rag-chunk-text').textContent, attack);
+  assert.match(card.textContent, /Non-HTTP\(S\) link/);
+  assert.match(card.textContent, /Display truncated/);
+  assert.match(card.textContent, /Source pages2–3/);
+  assert.match(card.textContent, /rather than verbatim source text/);
+  assert.equal(card.children[0].tagName, 'SUMMARY');
+  assert.equal(card.children[1], card.querySelector('.rag-chunk-text'));
+  const metadataPosition = card.children.indexOf(card.querySelector('dl'));
+  assert.ok(card.querySelectorAll('.rag-note').every(warning => card.children.indexOf(warning) < metadataPosition));
+});
+
+test('done citations bind live answers without borrowing Worker or earlier retrieval labels', async () => {
+  const worker = { retrieval_id: 'worker-retrieval', agent_name: 'researcher', evidence: [ragChunk({ text: 'Worker source' })], delivery: { source_windows: [citationSource({ text: 'Worker window' })] } };
+  const harness = createHarness(async () => streamResponse(
+    sseEvent('rag_result', worker) + sseEvent('answer', { text: 'Final answer [E1].' })
+    + sseEvent('done', { success: true, citations: citationSnapshot([citationSource({ text: 'Leader saved window' })]), subagents: [{ task_id: 'worker-1', rag_results: [worker] }] }),
+  ));
+  await harness.context.run('Research');
+  const answer = harness.document.getElementById('trace').querySelector('.answer');
+  assert.match(answer.citationPanel.textContent, /Leader saved window/);
+  assert.doesNotMatch(answer.citationPanel.textContent, /Worker window/);
+  assert.match(answer.answerBody.innerHTML, /class="citation-link"/);
+  assert.equal(answer.citationsPending, false);
+  const empty = createHarness(async () => streamResponse(
+    sseEvent('rag_result', worker) + sseEvent('answer', { text: '[E1]' })
+    + sseEvent('done', { success: true, citations: citationSnapshot([]) }),
+  ));
+  await empty.context.run('Research');
+  assert.equal(empty.document.getElementById('trace').querySelector('.answer').citationTargets.size, 0);
+  assert.match(empty.document.getElementById('trace').querySelector('.answer').answerBody.innerHTML, /unavailable/);
+});
+
+test('interrupted streams change pending citations to unavailable without inventing a mapping', async () => {
+  const harness = createHarness(async () => streamResponse(sseEvent('answer', { text: 'Partial [E1].' })));
+  await harness.context.run('Research');
+  const answer = harness.document.getElementById('trace').querySelector('.answer');
+  assert.equal(answer.citationsPending, false);
+  assert.match(answer.answerBody.innerHTML, /\[E1\] unavailable/);
+  assert.equal(answer.citationTargets.size, 0);
+});
+
+test('history and HTTP resume restore saved citation snapshots with independently scoped sources', async () => {
+  const history = createHarness(async () => jsonResponse({ messages: [
+    { role: 'assistant', content: 'Saved answer [E1].', citations: citationSnapshot([citationSource({ text: 'Historical window' })]) },
+    { role: 'assistant', content: 'Old answer [E1].' },
+  ] }));
+  await history.context.selectConversation('older-conversation');
+  const answers = history.document.getElementById('trace').querySelectorAll('.answer');
+  assert.match(answers[0].citationPanel.textContent, /Historical window/);
+  assert.match(answers[0].answerBody.innerHTML, /class="citation-link"/);
+  assert.match(answers[1].answerBody.innerHTML, /unavailable/);
+  const resumed = createHarness(async url => jsonResponse(url.includes('/api/conversations/') ? { messages: [] } : {
+    success: true, stop_reason: 'finished', answer: 'Recovered [E1].', conversation_id: 'saved-conversation',
+    citations: citationSnapshot([citationSource({ text: 'Resumed window' })]),
+  }));
+  seedUnfinished(resumed);
+  await resumed.context.recoverUnfinished('saved-run');
+  const recovered = resumed.document.getElementById('trace').querySelector('.answer');
+  assert.match(recovered.answerBody.innerHTML, /class="citation-link"/);
+  assert.match(recovered.citationPanel.textContent, /Resumed window/);
+});
+
+test('delivery cards display E labels and actual windows independently from rerank positions', async () => {
+  const harness = createHarness(async () => streamResponse(sseEvent('rag_result', {
+    retrieval_id: 'retrieval-7', evidence: [ragChunk({ text: 'Full reranked text', rank: 1 })],
+    delivery: { status: 'insufficient', selected_count: 2, omitted_count: 1, source_window_count: 1,
+      selected_ids: ['child-001', 'child-002'], omitted_ids: ['child-003'],
+      source_windows: [citationSource({ citation_index: 7, text: 'Actual delivered window', text_truncated: true })],
+      selected_ids_truncated: true, truncated: true,
+    },
+  }) + sseEvent('done', { success: true })));
+  await harness.context.run('Research');
+  const retrieval = harness.document.getElementById('trace').querySelector('.rag-result');
+  const delivery = retrieval.querySelector('.rag-delivery');
+  assert.match(delivery.textContent, /\[E7\]/);
+  assert.match(delivery.textContent, /Actual delivered window/);
+  assert.doesNotMatch(delivery.textContent, /Full reranked text/);
+  assert.match(delivery.textContent, /Selected chunks: 2 · Omitted chunks: 1 · Source windows: 1/);
+  assert.match(delivery.textContent, /Omitted chunk IDschild-003/);
+  assert.match(delivery.textContent, /Delivery display truncated/);
+  assert.match(delivery.textContent, /Delivery status: insufficient/);
+  assert.match(retrieval.textContent, /#1 · Migraine/);
+  assert.match(retrieval.textContent, /Full reranked text/);
+});
+
+test('delivery media metadata comes from the whole window and never borrows a matched chunk page range', () => {
+  const harness = createHarness();
+  const chunk = ragChunk({ asset_id: 'asset-1', page_start: 2, page_end: 2, extraction_methods: ['native_text'] });
+  const legacy = harness.context.renderDelivery({ delivery: { source_windows: [citationSource()] } }, [chunk]);
+  assert.match(legacy.textContent, /Extraction method and page coverage for this delivery window are incomplete/);
+  assert.doesNotMatch(legacy.textContent, /Source pages2/);
+  assert.doesNotMatch(legacy.textContent, /Extraction methodnative_text/);
+  const current = harness.context.renderDelivery({ delivery: { source_windows: [citationSource({
+    asset_id: 'asset-1', page_start: 2, page_end: 5, extraction_methods: ['native_text', 'image_model_description'],
+  })] } }, [chunk]);
+  assert.match(current.textContent, /Source pages2–5/);
+  assert.match(current.textContent, /image_model_description/);
+  assert.doesNotMatch(current.textContent, /page coverage for this delivery window are incomplete/);
+  const windowCard = current.querySelector('.rag-chunk');
+  assert.equal(windowCard.children[1], windowCard.querySelector('.rag-chunk-text'));
+  const ranked = harness.context.renderRagChunk(chunk, 0);
+  assert.match(ranked.textContent, /Source pages2/);
+  assert.ok(ranked.children.indexOf(ranked.querySelector('dl')) < ranked.children.indexOf(ranked.querySelector('.rag-chunk-text')));
+});
+
+test('Markdown exports retain each answer source snapshot, coordinates and unavailable warnings', () => {
+  const harness = createHarness();
+  harness.context.addMessage('assistant', 'First [E1].', { citations: citationSnapshot([citationSource({ text: '<script>source</script>\nSecond line', metadata_truncated: true })], { truncated: true }) });
+  harness.context.addMessage('assistant', 'Second [E1].', { citations: citationSnapshot([citationSource({ title: 'Different turn', text: 'Different source' })]) });
+  harness.context.addMessage('assistant', 'Legacy [E1].');
+  const exported = harness.context.conversationMarkdown();
+  assert.equal((exported.match(/### Sources for this answer/g) || []).length, 3);
+  assert.match(exported, /#### \[E1\] Migraine/);
+  assert.match(exported, /#### \[E1\] Different turn/);
+  assert.match(exported, /Source character range \[start, end\): 100–180/);
+  assert.match(exported, /Version: v5/);
+  assert.match(exported, /Source: <https:\/\/medlineplus.gov\/migraine.html>/);
+  assert.match(exported, /> \\<script\\>source\\<\/script\\>/);
+  assert.match(exported, /Source mapping unavailable for this answer/);
+  assert.match(exported, /Source snapshot truncated/);
+});
 
 test('routing appears before start, preserves normalized input, and updates repeated phases', async () => {
   const planned = {

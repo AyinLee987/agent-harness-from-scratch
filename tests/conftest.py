@@ -41,3 +41,12 @@ def _server_tests_use_a_fake_model(monkeypatch):
     monkeypatch.setattr(
         server, "_build_fast_llm", lambda: server._build_llm(), raising=False
     )
+
+
+@pytest.fixture(autouse=True)
+def _server_steering_is_isolated(monkeypatch):
+    """Fixed recovery ids in unrelated tests must not share receipt ownership."""
+    from app import server
+    from agent.state.steering import InMemorySteeringStore
+
+    monkeypatch.setattr(server, "STEERING_STORE", InMemorySteeringStore())

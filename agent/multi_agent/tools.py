@@ -28,6 +28,8 @@ def create_leader_tools(orchestrator: "MultiAgentOrchestrator") -> List[BaseTool
             "Choose an explicit role, or auto for capability selection; "
             "ambiguous selection requires a more specific task or role. "
             "An optional contract requests output structure and tighter limits. "
+            "Workers retain their dispatch instruction_version when later user additions arrive. "
+            "Decide whether their results still satisfy the current requirements. "
             "Available roles: " + roles
         )
 
@@ -64,7 +66,11 @@ def create_leader_tools(orchestrator: "MultiAgentOrchestrator") -> List[BaseTool
 
     @tool
     def wait_subagents(task_ids: list, timeout_seconds: float = 60.0) -> str:
-        """Wait until all selected Worker tasks finish and return their results.
+        """Wait for Worker results, or return current progress when user additions arrive.
+
+        A steering wakeup has wait_reason='steering' and preserves running
+        Workers. Their success is null until finished; inspect or wait again
+        to reuse work produced under an earlier instruction_version.
 
         Args:
             task_ids: Task ids returned by spawn_subagent.

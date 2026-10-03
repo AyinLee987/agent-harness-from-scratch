@@ -19,23 +19,47 @@ from .chroma_store import ChromaVectorStore, VectorStoreConfigurationError
 from .context import ExecutionContext, Step
 from .faiss_store import FaissVectorStore
 from .memory import LongTermMemory, MemoryRecord, ShortTermMemory
+from .steering import (
+    InMemorySteeringStore,
+    SQLiteSteeringStore,
+    Steering,
+    SteeringClosedError,
+    SteeringNotFoundError,
+    SteeringOwnershipError,
+    SteeringRunStatus,
+    SteeringStatus,
+    SteeringStore,
+    get_steering,
+    use_steering,
+)
 from .store import BaseVectorStore, NumPyVectorStore, SQLiteVectorStore
 
 __all__ = [
     "BaseVectorStore",
     "CheckpointStore",
-    "InMemoryCheckpointStore",
-    "RunCheckpoint",
-    "RunStatus",
-    "SQLiteCheckpointStore",
     "ChromaVectorStore",
     "ExecutionContext",
     "FaissVectorStore",
+    "InMemoryCheckpointStore",
+    "InMemorySteeringStore",
     "LongTermMemory",
     "MemoryRecord",
     "NumPyVectorStore",
-    "ShortTermMemory",
+    "RunCheckpoint",
+    "RunStatus",
+    "SQLiteCheckpointStore",
+    "SQLiteSteeringStore",
     "SQLiteVectorStore",
+    "ShortTermMemory",
+    "Steering",
+    "SteeringClosedError",
+    "SteeringNotFoundError",
+    "SteeringOwnershipError",
+    "SteeringRunStatus",
+    "SteeringStatus",
+    "SteeringStore",
     "Step",
     "VectorStoreConfigurationError",
+    "get_steering",
+    "use_steering",
 ]

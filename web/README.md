@@ -10,9 +10,11 @@ The project contains two frontends:
 
 ## Backend-connected playground
 
-Accounts are created by an administrator with `python -m app.users USERNAME`
-from the repository root. The page requires sign-in by default and provides
-sign-out; self-registration is disabled. Browser conversation metadata is keyed
+The checked-in configuration requires sign-in and currently allows account
+creation on the sign-in page. An administrator can also provision an account
+with `python -m app.users USERNAME` from the repository root. Set
+`auth.allow_registration: false` in `config/agent.yaml` and restart to require
+administrator provisioning. Browser conversation metadata is keyed
 by user ID, and the backend scopes conversation history, memory, Jobs, and
 checkpoint access to the authenticated account. Sessions use an HttpOnly cookie.
 Use the same origin as the backend. See [account setup and current isolation limits](../docs/auth-and-sandboxes.md).
@@ -23,6 +25,30 @@ dependencies are required. It includes searchable conversation history, safe
 Markdown answers, collapsible tool and Subagent details, runtime metrics,
 light/dark themes, and a responsive layout. Example cards fill the composer;
 the task runs only after you send it.
+
+While a turn is running, the composer sends **additional requirements** to the
+same task as soon as its request ID is available. Each submission shows **Waiting**,
+**Submitted to model**, or **Unprocessed**, with rejection and budget reasons when
+available. Current model calls and complete tool batches finish before the Leader
+applies queued requirements; existing actions are not rolled back. Requirements
+do not reset the task's step or token budget.
+
+If a receipt cannot be confirmed, **Retry same submission** reuses its submission
+ID to avoid duplicates. Pending receipts refresh while the turn runs, and completion
+reconciles the saved queue; disconnected turns
+offer **Check status** for pending receipts. Earlier answer drafts superseded by
+new requirements remain labeled in the execution trace, separate from the final
+answer. Worker cards show the instruction version used when the backend supplies
+it; already dispatched Workers continue their original tasks for Leader review.
+
+With a configured sandbox, attach up to four PDF or image files to a message
+(20 MiB each, 40 MiB combined). Sending uses multipart `POST /api/stream` and
+stores originals under `/session/upload` in the signed-in conversation's sandbox.
+Available extracted text is provided to that run as untrusted context;
+attachments do not become shared RAG documents. The default sandbox file mode
+is ephemeral, so see
+[file location and retention](../docs/sandbox-file-platform.md) before relying
+on a saved file after the sandbox is destroyed.
 
 **Read image** uploads a PNG/JPEG/WebP (up to 20 MiB) to the configured OCR service.
 Review and edit the extracted text, then select **Use this text** to add it to
@@ -44,8 +70,10 @@ retrieval evidence:
   describe execution decisions, not the model's private chain of thought.
 - Each **RAG retrieval** card represents one retrieval call, with its query, agent,
   evidence status, candidate/final counts, and any degraded components or missing
-  information. Final evidence is listed first; expand **View candidates (before reranking)**
-  to inspect the fused candidates before reranking.
+  information. **Retrieval delivery windows** show the actual formatter windows,
+  their `[E#]` labels, source coordinates, and selected or omitted chunks.
+  Reranked evidence uses separate `#rank` labels; expand
+  **View candidates (before reranking)** to inspect the fused candidates.
 - Expand a chunk to read its text, section, source, available retrieval scores,
   **Parent document ID (`document_id`)**, **Child chunk ID (`chunk_id`)**, and
   **Parent section chunk ID (`parent_chunk_id`)**. The document ID and parent-section ID
@@ -66,7 +94,21 @@ promised as live Worker progress. Retrieval IDs deduplicate repeated updates.
 A direct answer with no retrieval does not create a synthetic RAG card. Older
 backends that omit these events continue to show their existing execution trace.
 
-Conversation export downloads the currently displayed messages as Markdown.
+Answer citations such as `[E1]` open and focus a source window in **Sources for
+this answer**. Each answer has its own mapping, supplied by the Leader's final
+response; Worker evidence and other turns cannot resolve its labels. The server
+saves a bounded source snapshot with the answer, including source versions and
+the full window's available page and extraction metadata. Refreshing history and
+exporting Markdown retain that snapshot even if the corpus changes. Missing,
+ambiguous, or legacy citations without a saved mapping are shown as unavailable;
+the UI never infers a citation number from a retrieval rank. Citations inside
+code and ordinary Markdown links remain literal or retain their link behavior.
+
+Source snapshots record formatter delivery, not claim-support validation or the
+exact input after later context compression. Truncation is visible. Display-only
+snapshots are excluded from future model requests.
+
+Conversation export downloads the displayed messages and saved sources as Markdown.
 Execution details and metrics describe the current live run; reloading history
 restores messages, not previously displayed runtime traces. Stop disconnects
 the output stream; a synchronous tool already executing may still finish.
@@ -80,7 +122,8 @@ node --test web/tests/playground.test.cjs
 
 The tests load the actual inline script from `playground.html` and use fake
 responses for request races, fragmented SSE, error states, Markdown safety,
-routing, RAG metadata and content safety, truncation, and trace isolation.
+routing, RAG metadata and content safety, truncation, trace isolation, answer
+citation scopes, history restoration, keyboard navigation, and source export.
 They do not call a model. The React build below tests the separate demo.
 
 ## React demo

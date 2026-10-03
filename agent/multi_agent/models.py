@@ -140,6 +140,7 @@ class SubagentTask:
     cancel_requested_at: Optional[float] = None
     stopped_at: Optional[float] = None
     selection_reason: str = ""
+    instruction_version: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
         data = dict(self.__dict__)
@@ -172,6 +173,7 @@ class SubagentResult:
     selection_reason: str = ""
     rag_results: List[Dict[str, Any]] = field(default_factory=list)
     rag_trace_truncated: bool = False
+    instruction_version: int = 0
 
     def to_dict(self, include_trajectory: bool = False) -> Dict[str, Any]:
         data: Dict[str, Any] = {
@@ -193,6 +195,7 @@ class SubagentResult:
             "cancel_requested_at": self.cancel_requested_at,
             "stopped_at": self.stopped_at,
             "selection_reason": self.selection_reason,
+            "instruction_version": self.instruction_version,
         }
         if include_trajectory:
             data["trajectory"] = list(self.trajectory)

@@ -16,6 +16,7 @@ from agent.rag.pipeline import CitationCounter, RAGPipeline, assemble_evidence_c
 from agent.rag.repository import InMemoryRAGRepository
 from agent.rag.retrieval import BM25Retriever
 from agent.rag.trace import capture_retrieval_trace
+from app.citations import build_citation_snapshot
 
 
 class _Retriever:
@@ -74,6 +75,41 @@ def test_initial_delivery_trace_matches_actual_expanded_prompt_once() -> None:
     assert "purple" not in traces[0]["evidence"][0]["text"]
     assert "purple" in delivery["source_windows"][0]["text"]
     assert delivery["source_windows"][0]["text"] in messages[0]["content"]
+
+
+@pytest.mark.parametrize("merge_children", [False, True])
+def test_answer_snapshot_keeps_neighbor_generated_warning_and_full_window_pages(merge_children: bool) -> None:
+    repository, child, pipeline = _parsed_bundle()
+    if merge_children:
+        ids = [chunk.id for chunk in repository.chunks_for_document(child.document_id) if chunk.chunk_type == "child"]
+        pipeline = RAGPipeline(repository, _Retriever(ids), None)
+    traces = []
+    with capture_retrieval_trace(traces.append):
+        messages = RAGContextProvider(pipeline).prepare("What protocol does Atlas use?")
+    result = build_citation_snapshot(traces)
+    assert len(result["sources"]) == 1
+    source = result["sources"][0]
+    assert source["asset_id"] == "asset"
+    assert source["extraction_methods"] == ["native_text", "image_model_description"]
+    assert (source["page_start"], source["page_end"]) == (1, 2)
+    assert "purple" in source["text"]
+    assert source["text"] in messages[0]["content"]
+    assert not source["metadata_truncated"]
+    assert not result["truncated"]
+    if merge_children:
+        assert len(source["chunk_ids"]) > 1
+
+
+def test_unexpanded_parsed_window_uses_its_chunk_provenance_and_pages() -> None:
+    _, _, pipeline = _parsed_bundle()
+    bundle = pipeline.retrieve("Atlas")
+    bundle.evidence[0].chunk.metadata.pop("context_spans")
+    assembled = assemble_evidence_context(bundle)
+    window = assembled.source_windows[0]
+    assert window["asset_id"] == "asset"
+    assert window["extraction_methods"] == ["native_text"]
+    assert (window["page_start"], window["page_end"]) == (1, 1)
+    assert "purple" not in window["text"]
 
 
 @pytest.mark.parametrize("corruption", ["outside-parent", "wrong-document", "missing-provenance"])

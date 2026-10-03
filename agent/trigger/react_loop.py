@@ -19,7 +19,7 @@ import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, AsyncIterator, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from ..async_utils import run_in_thread
 from ..compression import ContextCompressor
@@ -39,6 +39,7 @@ from ..observability import bind_log_context, get_logger, log_event, run_log_fil
 from ..retry import TransientLLMError
 from ..safety import ToolOutputGuard
 from ..state.context import ExecutionContext, Step
+from ..state.steering import get_steering
 from ..state.memory import LongTermMemory, ShortTermMemory
 from ..tools import ToolRegistry
 from ..tool_execution import (
@@ -48,11 +49,14 @@ from ..tool_outputs import OUTPUT_SCHEMA, READ_OUTPUT_TOOL, bounded_observation,
 from ..token_budget import BudgetExceeded, TokenBudget, budget_scope, budgeted_chat, reserve_model_call
 from .dispatch import ToolDispatcher, is_failure_observation
 from .events import (
+    ANSWER_SUPERSEDED,
     ERROR,
     REFLECTION,
     RUN_COMPLETED,
     RUN_STARTED,
     SUSPENDED,
+    STEER_APPLIED,
+    STEER_SUBMITTED,
     TEXT,
     THINK_COMPLETED,
     THINK_STARTED,
@@ -60,7 +64,9 @@ from .events import (
     TOOL_STARTED,
     CallModel,
     CallTool,
+    CommitAnswer,
     ManageContext,
+    ReadSteering,
     RunEvent,
 )
 from .graph import StateGraph
@@ -211,6 +217,8 @@ class ReActLoop:
         self.output_reserve_tokens = output_reserve_tokens
         self.progress_policy = progress_policy
         self.max_tool_output_chars = max_tool_output_chars
+        self.answer_requires_handoff: Optional[Callable[[str], bool]] = None
+        self.handoff_on_steer = False
         if tool_timeout_seconds is not None:
             tool_execution = ProcessToolExecution(tool_timeout_seconds, process_safe_tools)
         self._dispatcher = ToolDispatcher(
@@ -358,6 +366,8 @@ class ReActLoop:
                 self._log_completed(result, started)
                 return result
             except Exception:
+                if ctx.steering is not None:
+                    ctx.steering.store.close(ctx.steering.request_run_id, "failed")
                 log_event(
                     logger,
                     logging.ERROR,
@@ -425,6 +435,8 @@ class ReActLoop:
                 yield RunEvent(RUN_COMPLETED, payload)
                 self._log_completed(result, started)
             except Exception:
+                if ctx.steering is not None:
+                    await run_in_thread(ctx.steering.store.close, ctx.steering.request_run_id, "failed")
                 log_event(
                     logger,
                     logging.ERROR,
@@ -471,6 +483,7 @@ class ReActLoop:
                 to_send = self._perform(request, ctx)
             except Exception as exc:  # noqa: BLE001 - handed to the node
                 to_throw = exc
+            yield from self._drain_steer_events(ctx)
             yield from drain_retrieval_events(ctx)
 
     async def _adrive(
@@ -515,6 +528,8 @@ class ReActLoop:
                 to_throw = exc
             else:
                 to_send = produced[0] if produced else None
+            for event in self._drain_steer_events(ctx):
+                yield event
             for event in drain_retrieval_events(ctx):
                 yield event
 
@@ -537,13 +552,20 @@ class ReActLoop:
 
     def _perform_effect(self, effect: Any, ctx: ExecutionContext) -> Any:
 
+        if isinstance(effect, ReadSteering):
+            return ([] if ctx.steering is None else
+                    ctx.steering.store.pending(ctx.steering.request_run_id, ctx.steer_cursor))
+        if isinstance(effect, CommitAnswer):
+            return (ctx.steering is None or
+                    ctx.steering.store.try_finish(ctx.steering.request_run_id, ctx.steer_cursor))
         if isinstance(effect, ManageContext):
             with self._model_budget(ctx):
                 return self._manage_context(ctx)
         if isinstance(effect, CallModel):
             self._validate_model_context(ctx, effect.messages)
             with self._model_budget(ctx):
-                return budgeted_chat(self.llm, _wire_messages(effect.messages), tools=effect.tools)
+                return budgeted_chat(self.llm, _wire_messages(effect.messages), tools=effect.tools,
+                                     on_start=lambda: self._mark_steer_submitted(ctx))
         if isinstance(effect, CallTool):
             if effect.name == READ_OUTPUT_TOOL:
                 try:
@@ -583,7 +605,7 @@ class ReActLoop:
         saved = 0
         if self.compressor is not None and self._near_budget(managed):
             managed, saved = self.compressor.compress_messages(
-                managed, self._latest_user(ctx)
+                managed, ctx.effective_requirements()
             )
         self._validate_model_context(ctx, managed)
         return managed, saved
@@ -607,7 +629,7 @@ class ReActLoop:
         can emit :data:`TEXT` events as tokens arrive instead of after.
         """
 
-        if isinstance(effect, ManageContext):
+        if isinstance(effect, (ManageContext, ReadSteering, CommitAnswer)):
             produced.append(await run_in_thread(self._perform, effect, ctx))
             return
 
@@ -646,6 +668,7 @@ class ReActLoop:
                   if bounded_stream is not None else self.llm.astream(messages, tools=effect.tools))
         measured_usage = None
         finish_reason = None
+        model_started = False
         try:
             while True:
                 try:
@@ -654,11 +677,16 @@ class ReActLoop:
                     with pending_call.iteration_scope(), use_execution_control(control):
                         if control is not None:
                             control.check()
+                        if not model_started:
+                            self._mark_steer_submitted(ctx)
+                            model_started = True
                         chunk = await self._next_stream_chunk(stream, control)
                 except StopAsyncIteration:
                     break
                 if chunk.get("type") == "usage":
                     measured_usage = Usage(**chunk["data"])
+                for event in self._drain_steer_events(ctx):
+                    yield event
                 if control is not None:
                     control.check()
                 if chunk.get("type") == "text":
@@ -690,7 +718,9 @@ class ReActLoop:
             produced.append(response)
         except BaseException:
             if pending_call.active:
-                if measured_usage is not None:
+                if not model_started:
+                    pending_call.release()
+                elif measured_usage is not None:
                     pending_call.settle(measured_usage)
                 else:
                     pending_call.mark_unknown()
@@ -730,44 +760,68 @@ class ReActLoop:
         self, task: str, resume_from: Optional[Dict[str, Any]],
         execution_control: Optional[ExecutionControl] = None,
     ) -> ExecutionContext:
+        handoff_messages = None
         if resume_from is not None:
             ctx = ExecutionContext.restore(copy.deepcopy(resume_from))
+            ctx.resume_attempt = True
+            ctx.steering = get_steering()
+            ctx.original_task = ctx.original_task or task
             self._restore_pending_tools(ctx)
             ctx.token_budget = TokenBudget(max(1, ctx.max_tokens), output_reserve_tokens=self.output_reserve_tokens,
                                            initial_tokens=ctx.tokens_used)
             self._attach_control(ctx, execution_control)
-            try:
-                required = ctx.state.get("__context_provider_keys__", [])
-                available = {getattr(provider, "state_key", None): provider
-                             for provider in self.context_providers}
-                if not isinstance(required, list) or not all(isinstance(key, str) for key in required):
-                    raise ContextIntegrityError("Checkpoint context provider manifest is malformed.")
-                if len(required) != len(set(required)):
-                    raise ContextIntegrityError("Checkpoint context provider manifest contains duplicates.")
-                for message in ctx.messages:
-                    if "_context_key" in message:
-                        owner = message.get("_context_provider")
-                        if not isinstance(owner, str) or owner not in required:
-                            raise ContextIntegrityError("Checkpoint context lost its required provider manifest.")
-                for key in available:
-                    if key is not None and key in ctx.state and key not in required:
-                        raise ContextIntegrityError("Checkpoint run context is absent from its provider manifest.")
-                for key in required:
-                    provider = available.get(key)
-                    restore = getattr(provider, "restore_run", None)
-                    if restore is None or key not in ctx.state:
-                        raise ContextIntegrityError("Checkpoint requires an unavailable context provider: " + key)
-                    restore(ctx)
-            except (ContextIntegrityError, BudgetExceeded) as exc:
-                ctx.state["__preparation_error__"] = {
-                    "reason": "context_integrity" if isinstance(exc, ContextIntegrityError) else "budget",
-                    "message": str(exc),
-                }
-            return ctx
-        ctx = ExecutionContext(max_steps=self.max_steps, max_tokens=self.max_tokens)
-        ctx.token_budget = TokenBudget(max(1, ctx.max_tokens), output_reserve_tokens=self.output_reserve_tokens)
-        self._attach_control(ctx, execution_control)
+            if ctx.state.pop("__direct_handoff__", False):
+                handoff_messages = [message for message in ctx.messages if message.get("role") != "system"]
+                ctx.messages = []
+                ctx.state.pop("__preparation_error__", None)
+            else:
+                self._restore_providers(ctx)
+                return ctx
+        else:
+            ctx = ExecutionContext(max_steps=self.max_steps, max_tokens=self.max_tokens,
+                                   original_task=task, steering=get_steering())
+            ctx.token_budget = TokenBudget(max(1, ctx.max_tokens), output_reserve_tokens=self.output_reserve_tokens)
+            self._attach_control(ctx, execution_control)
         ctx.add_message("system", self.system_prompt)
+        self._prepare_providers(task, ctx, execution_control)
+        if handoff_messages is not None:
+            ctx.messages.extend(handoff_messages)
+        else:
+            ctx.add_message("user", task, _protected_context=True)
+        return ctx
+
+    def _restore_providers(self, ctx: ExecutionContext) -> None:
+        try:
+            required = ctx.state.get("__context_provider_keys__", [])
+            available = {getattr(provider, "state_key", None): provider
+                         for provider in self.context_providers}
+            if not isinstance(required, list) or not all(isinstance(key, str) for key in required):
+                raise ContextIntegrityError("Checkpoint context provider manifest is malformed.")
+            if len(required) != len(set(required)):
+                raise ContextIntegrityError("Checkpoint context provider manifest contains duplicates.")
+            for message in ctx.messages:
+                if "_context_key" in message:
+                    owner = message.get("_context_provider")
+                    if not isinstance(owner, str) or owner not in required:
+                        raise ContextIntegrityError("Checkpoint context lost its required provider manifest.")
+            for key in available:
+                if key is not None and key in ctx.state and key not in required:
+                    raise ContextIntegrityError("Checkpoint run context is absent from its provider manifest.")
+            for key in required:
+                provider = available.get(key)
+                restore = getattr(provider, "restore_run", None)
+                if restore is None or key not in ctx.state:
+                    raise ContextIntegrityError("Checkpoint requires an unavailable context provider: " + key)
+                restore(ctx)
+        except (ContextIntegrityError, BudgetExceeded) as exc:
+            ctx.state["__preparation_error__"] = {
+                "reason": "context_integrity" if isinstance(exc, ContextIntegrityError) else "budget",
+                "message": str(exc),
+            }
+
+    def _prepare_providers(
+        self, task: str, ctx: ExecutionContext, execution_control: Optional[ExecutionControl],
+    ) -> None:
         try:
             with self._model_budget(ctx), use_execution_control(execution_control), capture_run_retrievals(ctx, self.agent_name):
                 if execution_control is not None:
@@ -806,8 +860,6 @@ class ReActLoop:
                 "reason": "context_integrity" if isinstance(exc, ContextIntegrityError) else "budget",
                 "message": str(exc),
             }
-        ctx.add_message("user", task, _protected_context=True)
-        return ctx
 
     @staticmethod
     def _restore_pending_tools(ctx: ExecutionContext) -> None:
@@ -931,6 +983,10 @@ class ReActLoop:
                 stop_reason = "no_answer"
 
         suspended = stop_reason == SUSPENDED_STOP_REASON
+        handoff = bool(state.get("__handoff__"))
+        retryable_preparation = ctx.resume_attempt and bool(ctx.state.get("__preparation_error__"))
+        if ctx.steering is not None and not suspended and not handoff and not retryable_preparation:
+            ctx.steering.store.close(ctx.steering.request_run_id, stop_reason)
         result = AgentResult(
             answer=answer,
             success=stop_reason in ("finished",),
@@ -938,14 +994,14 @@ class ReActLoop:
             tokens=ctx.tokens_used,
             stop_reason=stop_reason,
             trajectory=ctx.trajectory(),
-            checkpoint=ctx.checkpoint() if suspended else None,
+            checkpoint=ctx.checkpoint() if suspended or handoff else None,
             pending_job_ids=list(state.get("__pending_job_ids__", [])),
             token_budget=ctx.token_budget.snapshot(),
             preparation_failed=bool(ctx.state.get("__preparation_error__")),
             rag_results=retrieval_records(ctx),
             rag_trace_truncated=retrieval_trace_truncated(ctx),
         )
-        if not suspended and stop_reason not in ("cancelled", "timed_out"):
+        if not suspended and not handoff and stop_reason not in ("cancelled", "timed_out"):
             # A suspended run has not completed, so it has nothing to offer
             # durable memory yet -- writing now would record a half-finished
             # conclusion as a fact.
@@ -1080,6 +1136,8 @@ class ReActLoop:
             state["__next__"] = "tools"
             return state
 
+        yield from self._poll_steering(ctx)
+
         if ctx.over_budget():
             state["__next__"] = "finish"
             state["__answer__"] = None
@@ -1097,6 +1155,7 @@ class ReActLoop:
         reflect = ctx.state.pop(REFLECT_AFTER_FAILURE_STATE_KEY, False)
 
         step = ctx.new_step()
+        step.instruction_version = ctx.instruction_version
 
         try:
             managed, saved = yield ManageContext()
@@ -1112,7 +1171,8 @@ class ReActLoop:
 
         offered = None if reflect else self._offered_schemas(ctx)
 
-        if not reflect and ctx.state.pop("__reflection_receipt_pending__", False):
+        reflection_receipt = not reflect and ctx.state.get("__reflection_receipt_pending__", False)
+        if reflection_receipt:
             managed = list(managed) + [{
                 "role": "system",
                 "content": (
@@ -1164,7 +1224,17 @@ class ReActLoop:
             registry_size=len(self.tools),
             forced_reflection=reflect,
         )
-        yield RunEvent(THINK_STARTED, {"step": step.index})
+        yield RunEvent(THINK_STARTED, {"step": step.index, "instruction_version": ctx.instruction_version})
+        # Management and THINK_STARTED can both yield control to producers.
+        # Rebuild the prompt if an addition arrived after it was prepared.
+        if (yield from self._poll_steering(ctx)):
+            ctx.steps.pop()
+            if reflect:
+                ctx.state[REFLECT_AFTER_FAILURE_STATE_KEY] = True
+            state["__next__"] = "think"
+            return state
+        if reflection_receipt:
+            ctx.state.pop("__reflection_receipt_pending__", None)
         try:
             response = yield CallModel(managed, offered, step.index)
         except (DeadlineExceeded, ExecutionCancelled):
@@ -1234,6 +1304,11 @@ class ReActLoop:
             elapsed_ms=round((time.perf_counter() - llm_started) * 1000, 2),
         )
         # Main calls and context summaries already settle into the run ledger.
+        step.thought = response.content or ""
+        step.proposed_tool_calls = [
+            {"id": tc.id, "name": tc.name, "arguments": tc.arguments}
+            for tc in response.tool_calls
+        ]
         yield RunEvent(
             THINK_COMPLETED,
             {
@@ -1246,6 +1321,7 @@ class ReActLoop:
                 ],
                 "tokens": response.usage.total_tokens,
                 "estimated_usage": response.usage.estimated,
+                "instruction_version": step.instruction_version,
             },
         )
 
@@ -1267,6 +1343,12 @@ class ReActLoop:
             step.error = message
             yield RunEvent(ERROR, {"step": step.index, "type": reason, "message": message})
             state.update(__next__="finish", __answer__=None, __stop_reason__=reason)
+            return state
+
+        if (yield from self._poll_steering(ctx)):
+            if reflect:
+                ctx.state[REFLECT_AFTER_FAILURE_STATE_KEY] = True
+            yield from self._supersede_answer(state, ctx, step)
             return state
 
         if reflect:
@@ -1320,6 +1402,14 @@ class ReActLoop:
                 )
                 state["__next__"] = "think"
                 return state
+            handoff = self.answer_requires_handoff is not None and self.answer_requires_handoff(answer)
+            if handoff:
+                ctx.state["__direct_handoff__"] = True
+                state["__handoff__"] = True
+            elif not (yield CommitAnswer()):
+                yield from self._poll_steering(ctx)
+                yield from self._supersede_answer(state, ctx, step)
+                return state
             step.observation = "final_answer"
             ctx.add_message("assistant", answer)
             state["__answer__"] = answer
@@ -1340,6 +1430,10 @@ class ReActLoop:
         step = ctx.steps[pending["step_index"]]
 
         if not pending["assistant_recorded"]:
+            if (yield from self._poll_steering(ctx)):
+                ctx.state.pop(PENDING_TOOLS_STATE_KEY)
+                yield from self._supersede_answer(state, ctx, step)
+                return state
             thought_preview = step.thought
             if len(thought_preview) > 1024:
                 thought_preview = thought_preview[:1024] + "\n[Intermediate reasoning shortened; the full text remains in the execution trace.]"
@@ -1490,6 +1584,54 @@ class ReActLoop:
         return state
 
     # -- helpers ------------------------------------------------------------
+    def _poll_steering(self, ctx: ExecutionContext) -> Iterator[Any]:
+        if ctx.steering is None:
+            return False
+        items = yield ReadSteering()
+        for item in items:
+            ctx.add_message("user", item["text"], _protected_context=True,
+                            _steer_sequence=item["sequence"], _submission_id=item["submission_id"])
+            ctx.steer_cursor = item["sequence"]
+            ctx.instruction_version = item["sequence"]
+        if items:
+            yield RunEvent(STEER_APPLIED, {"items": items, "instruction_version": ctx.instruction_version,
+                                          "request_run_id": ctx.steering.request_run_id})
+        return bool(items)
+
+    def _supersede_answer(
+        self, state: Dict[str, Any], ctx: ExecutionContext, step: Step,
+    ) -> Iterator[Any]:
+        # Preserve the full reply in the trajectory, without putting unexecuted
+        # tool_calls into the transcript where they would need fake tool replies.
+        step.observation = "superseded_by_steer"
+        yield RunEvent(ANSWER_SUPERSEDED, {
+            "step": step.index, "text": step.thought, "tool_calls": step.proposed_tool_calls,
+            "instruction_version": ctx.instruction_version,
+            "previous_instruction_version": step.instruction_version,
+        })
+        if self.handoff_on_steer:
+            ctx.state["__direct_handoff__"] = True
+            state.update(__handoff__=True, __next__="finish", __answer__=None, __stop_reason__="steer_handoff")
+        else:
+            state["__next__"] = "think"
+
+    @staticmethod
+    def _mark_steer_submitted(ctx: ExecutionContext) -> None:
+        if ctx.steering is None or ctx.steer_cursor <= ctx.state.get("__steer_submitted_cursor__", 0):
+            return
+        ctx.steering.store.mark_submitted(ctx.steering.request_run_id, ctx.steer_cursor)
+        ctx.state["__steer_submitted_cursor__"] = ctx.steer_cursor
+        items = [item for item in ctx.steering.store.pending(ctx.steering.request_run_id, 0)
+                 if item["sequence"] <= ctx.steer_cursor]
+        ctx.state.setdefault("__steer_events__", []).append(RunEvent(STEER_SUBMITTED, {
+            "items": items, "instruction_version": ctx.instruction_version,
+            "request_run_id": ctx.steering.request_run_id,
+        }))
+
+    @staticmethod
+    def _drain_steer_events(ctx: ExecutionContext) -> Iterator[RunEvent]:
+        yield from ctx.state.pop("__steer_events__", [])
+
     def _reflection_prompt(self, ctx: ExecutionContext) -> str:
         """Keep a tool-less reflection from implying that recovery tools vanished.
 
@@ -1563,7 +1705,7 @@ class ReActLoop:
 
     def _force_finish(self, ctx: ExecutionContext) -> str:
         for step in reversed(ctx.steps):
-            if step.observation and step.observation not in ("final_answer", "reflection"):
+            if step.observation and step.observation not in ("final_answer", "reflection", "superseded_by_steer"):
                 text = str(step.observation)
                 return f"(stopped) Last observation: {text[:2000]}" + ("\n[Truncated; inspect the execution trace for details.]" if len(text) > 2000 else "")
         return "(stopped) No answer was produced within the configured budget."
@@ -1619,15 +1761,11 @@ def _selection_query(ctx: ExecutionContext) -> str:
     it), so the last few thoughts and observations are appended.
     """
 
-    parts: List[str] = []
-    for message in ctx.messages:
-        if message.get("role") == "user":
-            parts.append(str(message.get("content") or ""))
-            break
+    parts: List[str] = [ctx.effective_requirements()]
     for step in ctx.steps[-_SELECTION_TRAJECTORY_WINDOW:]:
         if step.thought:
             parts.append(step.thought)
-        if step.observation and step.observation not in ("final_answer", "reflection"):
+        if step.observation and step.observation not in ("final_answer", "reflection", "superseded_by_steer"):
             parts.append(step.observation[:500])
     return "\n".join(part for part in parts if part)
 

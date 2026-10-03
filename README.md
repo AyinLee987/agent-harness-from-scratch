@@ -29,19 +29,42 @@ a shared ReAct runtime, medical RAG, conversation memory, bounded tools, and
 optional Leader/Worker delegation. These are modules of the backend, not separate
 microservices.
 
+## Run Locally
+
+Requires Python 3.10 or newer. From the repository root, install the Python
+dependencies and start the backend-connected playground:
+
+```powershell
+python -m pip install -r requirements.txt
+python -m uvicorn app.server:app --host 127.0.0.1 --port 8000
+```
+
+Open `http://127.0.0.1:8000`. With no model provider configured, the application
+uses `MockLLM`. To use a real model, copy `.env.example` to `.env`, configure its
+provider and API key, and restart the server. The checked-in configuration
+requires sign-in and currently allows account creation on the sign-in page.
+Accounts can also be created locally with `python -m app.users USERNAME`.
+Set `auth.allow_registration: false` in `config/agent.yaml` and restart to
+require local provisioning. Run the backend tests with `python -m pytest -q`.
+
 ## Overall Architecture
 
-The backend now requires an account by default. From the repository root, an
-administrator runs `python -m app.users alice` and enters the password twice
-without terminal echo. Start/restart the backend and sign in at its root URL.
-Self-registration is disabled. See [accounts, isolation, and the sandbox design](docs/auth-and-sandboxes.md)
+The checked-in configuration requires an account and currently permits
+self-registration. Local account provisioning is also available with
+`python -m app.users USERNAME`; this prompts twice for the password without
+terminal echo. See [accounts, isolation, and the sandbox design](docs/auth-and-sandboxes.md)
 for configuration, API clients, existing-data behavior, and temporary tool restrictions.
 
 Authenticated code execution can use [tenant-owned CubeSandbox workspaces](docs/cubesandbox.md).
 Install `requirements-sandbox.txt`, configure an existing cluster, and set
-`ENABLE_SANDBOX=1`. The default retrieval backend is now SQLite FTS5 BM25 plus
-Faiss C++ exact cosine search; install `requirements-vectors.txt` before enabling
-RAG. Reference backends remain selectable with `RAG_BM25_BACKEND=python` and
+`ENABLE_SANDBOX=1`; verify a configured cluster with
+`python -m app.sandbox_smoke`. Files are ephemeral in the default sandbox mode;
+see [file location and retention](docs/sandbox-file-platform.md) for the local
+persistent option. RAG is disabled by default. To enable it, install
+`requirements-vectors.txt`, set `ENABLE_RAG=1`, configure the embedding endpoint,
+and import a corpus as described in the [medical corpus guide](docs/medical-corpus.md).
+The retrieval backend is SQLite FTS5 BM25 plus Faiss C++ exact cosine search.
+Reference backends remain selectable with `RAG_BM25_BACKEND=python` and
 `RAG_VECTOR_BACKEND=numpy`. See the [measured performance and concurrency report](docs/performance-2026-09-12.md)
 for benchmark scope, ranking changes, and reproduction commands.
 
@@ -49,6 +72,8 @@ for benchmark scope, ranking changes, and reproduction commands.
 flowchart TD
     UI["Browser chat UI"] --> API["FastAPI /api/run and /api/stream"]
     API --> G["Gateway: admission, concurrency, cancellation"]
+    API --> SQ["Durable supplemental-instruction queue"]
+    API --> ATT["Optional session attachments in sandbox"]
     G --> R["Query router: intent, normalization, Skill selection"]
     SK["Local Skill repository: metadata catalog"] --> R
     R -->|"direct, no selected Skill"| D["Tool-free direct answer"]
@@ -56,6 +81,7 @@ flowchart TD
     RAG -->|"Evidence and citations"| C["Context preparation"]
     R -->|"react or selected Skill"| C
     MEM["Conversation history and summaries"] --> C
+    ATT --> C
     SK -->|"Selected full instructions"| C
     C --> L["Leader: ReAct loop"]
     D -->|"NEEDS_TOOLS escalation"| C
@@ -67,6 +93,7 @@ flowchart TD
     T <--> W["Optional Researcher / Analyst workers"]
     T <--> EXT["Configured local tools, MCP tools, Jobs"]
     L <--> ST["ExecutionContext: budgets, active Skills, checkpoints"]
+    L <--> SQ
     ING["Offline corpus import and parent-child chunking"] --> DB["SQLite corpus and embedding cache"]
     PARSE["File parsing: local PDF/text, opt-in image/audio adapters"] --> REVIEW["Saved source + parsed JSON; explicit review"]
     REVIEW --> ING
@@ -93,7 +120,12 @@ the original route's `needs_retrieval` decision is retained.
 The backend-connected playground includes **Read image** for PNG/JPEG/WebP OCR.
 Configure the image parser, restart the server, then review the extracted text
 and select **Use this text** to add it to your draft. Sending remains a separate
-action; uploads do not automatically become shared RAG documents.
+action. With an authenticated, configured sandbox, a message can also include
+up to four PDF or image attachments (20 MiB each, 40 MiB combined). Originals
+are saved in the conversation's sandbox under `/session/upload`; any extracted
+text is provided as untrusted context for that run. Neither path automatically
+publishes files to the shared RAG corpus. See
+[message attachments and file location](docs/sandbox-file-platform.md).
 
 Skills are opt-in (`ENABLE_SKILLS=1`) and provide operating instructions, not
 medical facts or additional permissions. Selected instructions are loaded in
@@ -143,6 +175,56 @@ successful answers or executing partial tool calls. Check `finish_reason` in
 `llm.call.completed` logs; a statement promising to dispatch Workers is not an
 execution receipt. An unnamed automatic fast tier inherits the ReAct limit too.
 
+## Supplemental Instructions During a Run
+
+See the [steering insertion-point guide](docs/steering-insertion-points.md) for
+all five code locations, the three logical safe-point categories, and the exact
+final-commit cutoff.
+
+The backend playground keeps the composer available while a task runs. Send an
+additional requirement to steer the same running task. The SSE `request_started`
+event provides `request_run_id` before routing or context preparation. The JSON response
+and unfinished-run discovery expose the same request ID.
+
+Submit `POST /api/runs/{request_run_id}/steer` with JSON such as
+`{"submission_id":"addition-1","text":"Include the operating costs."}`.
+Reuse the submission ID and identical text when retrying an uncertain response.
+The response acknowledges durable queue acceptance; `GET` on the same URL returns
+the ordered receipts. Their status is `queued`, `submitted` at the model-call
+boundary (which does not guarantee provider success), or `unprocessed` with a
+reason. A changed payload with the same ID is rejected; a new
+submission after the task ends returns HTTP 409. Exact retries retain their
+original identity, even after completion. Queues are scoped to the run's user.
+
+Both `/api/run` and `/api/stream` use the same ReAct boundaries: before the next
+model call, after a complete model response but before its tool batch begins,
+and before final answer commitment. A started batch is committed when the loop
+records its assistant tool-call message, before the first `tool_started` event.
+On normal continuation, the complete batch of tool results is recorded before
+any new user message is injected. Additions never interrupt model generation or
+an active tool. When an unstarted plan or answer
+is superseded, its full reply remains in the trajectory and the UI labels the
+old draft separately. Original instructions and ordered additions are protected
+from windowing and jointly guide tool selection and context compression.
+
+The durable queue serializes admission with final commitment. An addition that
+wins that race causes further reasoning, subject to the existing step and token
+budgets. Exhaustion reports remaining additions as unprocessed. Direct answers
+can hand off to the Leader with the same consumed budget and instruction cursor.
+`steer_applied`, `steer_submitted`, and `answer_superseded` events expose progress;
+the final response includes the authoritative `steering` snapshot.
+
+Existing Workers continue with their dispatched instructions. Their results
+include `instruction_version`, so the Leader can decide whether to reuse them.
+`wait_subagents` may return current progress with `wait_reason="steering"` and
+`success=null` for running Workers; this does not fail or cancel their work.
+
+`STEERING_DB_PATH` defaults to `data/steering.sqlite`. Suspension keeps the queue
+open; checkpoints retain the addition cursor, instruction version, and existing
+tool cursor. Resume does not re-inject saved additions or repeat completed tool
+results. This does not add automatic crash replay: uncertain execution claims
+still require reconciliation, and external side effects are never rolled back.
+
 ## Live Process Inspection
 
 In the backend-connected playground, expand a turn's execution process to see
@@ -151,8 +233,9 @@ pre-rerank candidates and final evidence. Each expandable chunk includes its
 text, source, scores, document_id (whole parent document), and parent_chunk_id
 (parent section chunk). See [the frontend guide](web/README.md) for the controls.
 
-The API emits routing before start, and rag_result after a completed Leader
-retrieval. POST /api/run exposes the same snapshots as routing and rag_results.
+The API emits `request_started` before routing, `routing` before `start`, and
+`rag_result` after a completed Leader retrieval. `POST /api/run` exposes the
+same routing and retrieval snapshots.
 Worker retrievals appear in the final subagent snapshot, not as live Worker
 events. These diagnostics do not trigger extra retrieval/model calls and are
 not appended to model messages. Each retrieval display is limited to 60
@@ -162,11 +245,27 @@ within a 2 MB serialized budget. Truncation is explicitly marked and does not
 change the actual evidence used by the model. Conversation history restores
 messages, not these live process cards.
 
+Final answers can also include a bounded `citations` snapshot. In the playground,
+an `[E#]` label opens the source window saved for that answer; missing or
+ambiguous mappings are marked unavailable. Saved conversation answers retain
+their own source snapshots for history and export. The mapping identifies
+delivered evidence windows; it does not verify that a claim is supported or
+reconstruct the model input after later compression. See the
+[frontend source guide](web/README.md).
+
 ## Request Lifecycle
 
-Standalone references: [English](docs/request-sequence-diagrams.en.md) / [Chinese](docs/request-sequence-diagrams.md).
+Standalone baseline references: [English](docs/request-sequence-diagrams.en.md) /
+[Chinese](docs/request-sequence-diagrams.md). They predate steering, message
+attachments, and saved answer sources; the current additions are described in
+this README and the [steering guide](docs/steering-insertion-points.md).
 
-Verified against the local implementation on 2026-09-17. These diagrams cover the main reachable branches and error exits of a question-answering request, rather than every exception type in third-party libraries. Initialization, corpus ingestion, and memory-management endpoints do not run on every question.
+The original request diagrams were verified against the local implementation on
+2026-09-17 and updated for steering, attachments, and answer-source snapshots on
+2026-09-24. They cover the main reachable branches and error exits of a
+question-answering request, rather than every exception type in third-party
+libraries. Initialization, corpus ingestion, and memory-management endpoints do
+not run on every question.
 
 Skill routing, protected context, and checkpoint-validation branches were added on 2026-09-08.
 
@@ -184,43 +283,58 @@ sequenceDiagram
     participant L as ReAct Runtime
     participant S as SQLite Storage
     U->>A: Submit question, optionally with conversation_id
-    Note over U,A: POST /api/run or GET /api/stream
+    Note over U,A: POST /api/run, GET /api/stream for text, or multipart POST /api/stream for attachments
     alt Invalid request fields
         A-->>U: HTTP 422, runtime not entered
     else Valid request
+        opt Multipart stream request with attachments
+            A->>A: Validate and save files in the authenticated conversation sandbox
+            Note over A,L: Bounded extracted text becomes untrusted context, not shared RAG data
+        end
+        opt Streaming request with explicit Skill names
+            A->>A: Validate selected names before admission; invalid names return HTTP 422
+        end
         A->>G: Acquire execution slot if Gateway is enabled
         alt Rate limited / Queue full / Service unavailable
             G-->>A: GatewayError
             A-->>U: HTTP 429 / 503
         else Admission granted
+            opt SSE endpoint
+                A-->>U: request_started with request_run_id before routing
+            end
             opt Skills enabled
                 A->>A: Parse explicit dollar-name selections from the original question
-                A->>A: Validate explicit names and selection limit before routing
+                Note over A,R: JSON requests validate here; SSE selections were validated before admission
                 Note over A,R: Invalid explicit selection returns HTTP 422 without a router model call
             end
-            A->>R: Plan question with enabled Skill name/description catalog
             alt Router disabled
-                R-->>A: ReAct with initial RAG injection allowed
-            else Valid classification
-                R-->>A: direct / retrieval / react, normalized question, skill_names
-            else Classification fails or output is invalid
-                R-->>A: ReAct with original question, no mandatory initial retrieval
+                A->>A: Build local ReAct fallback; no router model call
+            else Router enabled
+                A->>R: Plan question with enabled Skill name/description catalog
+                alt Valid classification
+                    R-->>A: direct / retrieval / react, normalized question, skill_names
+                else Classification fails or output is invalid
+                    R-->>A: ReAct with original question, no mandatory initial retrieval
+                end
             end
             opt Skills enabled
                 A->>A: Re-resolve original explicit selections and merge valid router selections
                 Note over A,R: Explicit selections have priority and survive disabled or failed routing
                 A->>A: Selected Skill disables direct, preserves needs_retrieval
             end
-            opt direct route, act_on_direct enabled, and no selected Skill
+            Note over A,L: SSE prepares the Leader before its buffered direct attempt; JSON builds it on handoff
+            opt direct route, act_on_direct enabled, no selected Skill, attachment, or lesson
                 A->>L: Direct answer path without tools
                 alt Escalation sentinel returned
                     L-->>A: Tools needed, enter full ReAct
+                else Steering supersedes buffered direct answer
+                    L-->>A: Handoff state and consumed budget to the Leader
                 else No escalation requested
                     L-->>A: Direct-path run result
                 end
             end
-            opt No direct return, or direct path escalates
-                A->>L: Build Leader, tools, root budget, and context providers
+            opt No direct return, or direct path hands off
+                A->>L: Execute Leader with tools, root budget, and context providers
                 Note over A,L: retrieval injects RAG first, react can still invoke the search tool
                 L->>L: Prepare context and execute loop, Diagrams 2-7
                 L-->>A: answer / stop_reason / usage / trajectory
@@ -354,6 +468,7 @@ sequenceDiagram
     participant C as Context / Session / Compression
     participant M as Budgeted Model Call, Diagram 4
     participant T as Tool Execution, Diagrams 5-7
+    participant S as SteeringStore
     A->>L: run / iter_run / aiter_run
     alt Resume from checkpoint
         L->>L: Restore history, trajectory, consumed budget, tool cursor, and active Skills
@@ -378,6 +493,7 @@ sequenceDiagram
         L->>L: Append current user question
     end
     loop Until completion, suspension, stop, or exception
+        Note over L,S: With no unfinished tool batch, accepted additions enter as protected user messages before budget and prompt checks
         alt Cancellation or context integrity error
             L->>L: Stop with cancelled / context_integrity
         else Unfinished tool batch exists
@@ -390,8 +506,11 @@ sequenceDiagram
             C->>C: Compress history, preserving constraints, active Skill instructions, and tool_call/result pairs
             C-->>L: Bounded input, stop if it cannot fit or validation fails
             L->>L: Select tool schemas, completed pagination tools may be hidden
+            L->>S: Recheck additions before model call
+            Note over L,S: A new addition rebuilds the unsent prompt; context-management costs remain spent
             L->>M: CallModel with messages and tool schemas
             M-->>L: Model response / Controlled error / Exception
+            Note over L,S: After a valid complete reply, steering can supersede an unstarted tool plan or answer
             alt Budget rejected
                 L->>L: Stop for budget, skip this round's tool branch
             else Transient model errors exhausted
@@ -406,6 +525,7 @@ sequenceDiagram
                 L->>L: Restore tools next round, report zero tools executed in reflection
             else Model requests tools
                 L->>L: Save tool_calls batch and next_call cursor
+                Note over L,T: Recheck before batch commitment; once committed, steer waits for normal batch completion
                 L->>T: Execute calls in this batch sequentially
                 T-->>L: Per-call results, recorded in history and trajectory
                 opt Successful read_skill or read_skill_resource
@@ -416,7 +536,13 @@ sequenceDiagram
                 alt A started pagination collection has no observed terminal page
                     L->>L: Reject early completion, provide the actual next cursor
                 else No unfinished pagination constraint
-                    L->>L: Accept final answer, finished
+                    L->>S: Atomically try final commitment at current steer cursor
+                    alt New addition won the race
+                        S-->>L: Continue and include the addition next round
+                    else No newer addition
+                        S-->>L: Run closed to further additions
+                        L->>L: Accept final answer, finished
+                    end
                 end
             end
         end
@@ -620,6 +746,8 @@ sequenceDiagram
                 L->>O: wait_subagents(task_ids, timeout)
                 alt All selected tasks are terminal
                     O-->>L: succeeded / failed / cancelled / timed_out and results
+                else Steering queued while Workers are still running
+                    O-->>L: Current progress with wait_reason=steering; Workers continue
                 else Wait window expires with unfinished tasks
                     O-->>L: RecoverableToolError, Leader decides next action
                 end
@@ -636,9 +764,16 @@ sequenceDiagram
     Note over O,W2: Local orchestration, not an implemented cross-service A2A protocol
 ```
 
-`par` indicates permitted concurrency, bounded by the thread-pool limit. Leader inspection and cancellation can interleave with Worker execution. A `wait_subagents` timeout is a recoverable error; unlike `await_jobs`, it does not automatically produce a resumable checkpoint.
+`par` indicates permitted concurrency, bounded by the thread-pool limit. Leader inspection and cancellation can interleave with Worker execution. A queued addition may wake `wait_subagents` with progress, without cancelling Workers. A timeout is a recoverable error; unlike `await_jobs`, it does not automatically produce a resumable checkpoint.
 
-The fallback `generalist` has every enabled business tool, including optional MCP, local files/CLI, RAG, memory and Skill reading. `auto` prefers eligible specialists; `generalist` handles tasks they cannot cover. It remains a leaf Worker and does not automatically retry failed tasks.
+The fallback `generalist` gets tools allowed by the current account mode. With
+authentication enabled, host-level MCP and local file/CLI tools are filtered
+out; configured, tenant-scoped sandbox tools and optional RAG, memory, and Skill
+reading are added separately. Unauthenticated legacy mode can expose enabled
+host-level tools. `auto` prefers eligible specialists; `generalist` handles
+tasks they cannot cover. It remains a leaf Worker and does not automatically
+retry failed tasks. Existing Workers retain their dispatch instruction version
+when the Leader receives a new supplemental requirement.
 
 Workers now share one execution deadline across their calls, with process isolation for explicitly safe local tools and separate resource-stop state. `spawn_subagent` accepts an optional output contract and `role="auto"` for capability selection. See [Worker execution, contracts, and capability selection](docs/multi-agent-reliability.md) for interfaces, examples, and cancellation limits.
 
@@ -876,12 +1011,13 @@ sequenceDiagram
         A->>S: record_user_message
     end
     opt SSE path
+        A-->>U: request_started with request_run_id before routing
         A-->>U: routing (classification, normalized question, actual plan)
     end
     loop Events during execution
-        L-->>A: RAG_COMPLETED / THINK / TEXT / TOOL / REFLECTION / ERROR
+        L-->>A: RAG_COMPLETED / THINK / TEXT / TOOL / REFLECTION / STEER / ERROR
         opt SSE path
-            A-->>U: rag_result / think_start / text / tool_call / tool_result / reflection / error
+            A-->>U: rag_result / think_start / text / tool_call / tool_result / steer progress / error
         end
     end
     L->>L: Assemble AgentResult
@@ -943,14 +1079,14 @@ sequenceDiagram
         else conversation_id provided
             A->>S: record_turn or record user message plus limit feedback
         end
-        A-->>U: RunResponse
+        A-->>U: RunResponse with request_run_id, steering receipts and answer citations
     else SSE normal completion
         A-->>U: answer
         A->>A: Close Worker runtime while StreamLifetime still owns admission
         opt conversation_id provided
-            A->>S: Record actual final answer
+            A->>S: Record actual final answer and bounded citation source snapshot
         end
-        A-->>U: done, including main-task and subtask terminal states
+        A-->>U: done with steering receipts, citations and terminal states
     else SSE suspended
         A->>A: Close Worker runtime while StreamLifetime still owns admission
         A->>S: Save checkpoint, cursor, and pending_job_ids
@@ -1197,6 +1333,9 @@ database/cache configuration.
 | Evidence states | Heuristic checks and response rules, not hard guarantees of factual correctness or business authorization |
 | Full traces | Core events/logs and evaluation JSONL Spans are not the same default persistence switch |
 | Skills | Opt-in local, read-only workflow packages for Leader and fallback generalist; bounded loading, protected instructions, independent activation state; specialist Workers do not inherit them |
+| Supplemental instructions | Durable run-scoped queue; safe-point insertion and final-commit race are serialized; started calls and tool batches continue, and existing Workers retain their original dispatch instructions |
+| Message attachments | Authenticated multipart stream path with a configured sandbox; extracted text is untrusted run context, not corpus publication; file lifetime follows sandbox mode |
+| Answer sources | Bounded, answer-scoped mappings of delivered evidence windows; citation presence does not verify claim support or reproduce the prompt after compression |
 
 ## Code References
 
@@ -1211,4 +1350,5 @@ database/cache configuration.
 - `agent/tools.py`, `agent/tool_execution.py`, and `agent/progress.py`: tool validation, execution isolation, pagination, and stagnation.
 - `agent/multi_agent/orchestrator.py`, `agent/jobs/runner.py`, and `agent/jobs/tools.py`: distinct Worker and Job lifecycles.
 - `agent/state/checkpoints.py`, `agent/memory/context.py`, and `agent/memory/manager.py`: checkpoints, conversations, and long-term memory.
+- `agent/state/steering.py`, `app/attachments.py`, and `app/citations.py`: supplemental instructions, session attachments, and answer-scoped source mappings.
 - `docs/reliability-fixes.md`, `docs/agent-design-bug-fixes.md`, and `BUGS.md`: known limitations and repair records.

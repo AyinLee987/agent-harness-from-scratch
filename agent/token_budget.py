@@ -16,7 +16,7 @@ import uuid
 from contextlib import contextmanager, ExitStack
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, TYPE_CHECKING
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple, TYPE_CHECKING
 
 from .errors import ControlSignal
 from .execution_control import check_execution_control
@@ -376,6 +376,7 @@ def budgeted_chat(
     *,
     estimated_input_tokens: Optional[int] = None,
     output_reserve_tokens: Optional[int] = None,
+    on_start: Optional[Callable[[], None]] = None,
 ) -> "LLMResponse":
     """Account a single provider request once, even through nested adapters.
 
@@ -384,8 +385,12 @@ def budgeted_chat(
     """
     check_execution_control()
     if _in_model_call.get():
+        if on_start is not None:
+            on_start()
         return llm.chat(messages, tools=tools)
     if not active_budgets():
+        if on_start is not None:
+            on_start()
         response = llm.chat(messages, tools=tools)
         _check_response_control(response)
         return response
@@ -396,7 +401,9 @@ def budgeted_chat(
     )
     try:
         check_execution_control()
-    except ControlSignal:
+        if on_start is not None:
+            on_start()
+    except BaseException:
         pending.release()
         raise
     try:

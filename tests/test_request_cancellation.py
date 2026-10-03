@@ -27,6 +27,11 @@ from agent.tool_execution import ProcessToolExecution, TOOL_EXECUTION_EVENTS_KEY
 from agent.trigger.dispatch import ToolDispatcher
 from app import server
 from app.request_lifetime import RequestCancellationMiddleware
+from agent.token_budget import TokenBudget
+
+def _resumable(checkpoint):
+    """Add the root ledger the server stores with every resumable checkpoint."""
+    return {**checkpoint, server.ROOT_BUDGET_CHECKPOINT_KEY: TokenBudget(100_000).snapshot()}
 
 
 @pytest.mark.parametrize("stage", ["checkpoint", "session"])
@@ -165,7 +170,11 @@ def test_disconnect_during_routing_waits_for_owned_thread_cleanup(monkeypatch: A
             await _wait_until(work.cancel_observed.is_set)
             assert not request.done()
             assert gateway.concurrency_guard.available == 0
-            assert not connection.sent
+            if path == "/api/stream":
+                assert any(b"event: request_started" in item.get("body", b"") for item in connection.sent)
+                assert not any(b"event: done" in item.get("body", b"") for item in connection.sent)
+            else:
+                assert not connection.sent
         finally:
             work.release_cleanup.set()
             connection.disconnect()
@@ -185,7 +194,7 @@ def test_disconnect_during_nonstream_execution_drains_runtime(monkeypatch: Any, 
     gateway = AgentGateway(max_concurrency=1)
     monkeypatch.setattr(server, "GATEWAY", gateway)
     checkpoints = InMemoryCheckpointStore()
-    checkpoints.save(RunCheckpoint(run_id="checkpoint", task="work", checkpoint={}, pending_job_ids=[]))
+    checkpoints.save(RunCheckpoint(run_id="checkpoint", task="work", checkpoint=_resumable({}), pending_job_ids=[]))
     monkeypatch.setattr(server, "CHECKPOINT_STORE", checkpoints)
     _fake_runtime(monkeypatch, work, closed)
 
@@ -250,7 +259,8 @@ def test_stream_disconnect_while_no_tokens_arrive_cancels_and_drains(monkeypatch
     asyncio.run(exercise())
 
 
-def test_stream_send_failure_signals_cancellation_before_runtime_cleanup(monkeypatch: Any) -> None:
+@pytest.mark.parametrize("before_runtime", [False, True])
+def test_stream_send_failure_signals_cancellation_before_runtime_cleanup(monkeypatch: Any, before_runtime: bool) -> None:
     closed = threading.Event()
     observed = []
     monkeypatch.setattr(server, "GATEWAY", None)
@@ -264,11 +274,14 @@ def test_stream_send_failure_signals_cancellation_before_runtime_cleanup(monkeyp
     monkeypatch.setattr(server, "close_worker_runtime", close)
 
     async def exercise() -> None:
-        connection = _Connection("/api/stream", fail_send=lambda message: message["type"] == "http.response.body")
+        connection = _Connection("/api/stream", fail_send=lambda message: (
+            message["type"] == "http.response.body"
+            and (before_runtime or b"event: routing" in message.get("body", b""))
+        ))
         result = await asyncio.gather(connection.start(_routes()), return_exceptions=True)
         assert result[0] is None or isinstance(result[0], (OSError, ClientDisconnect, asyncio.CancelledError))
-        assert closed.is_set()
-        assert observed == [True]
+        assert closed.is_set() is not before_runtime
+        assert observed == ([] if before_runtime else [True])
 
     asyncio.run(exercise())
 
@@ -321,7 +334,7 @@ def test_queued_disconnect_never_starts_agent_work(monkeypatch: Any, path: str) 
     monkeypatch.setattr(server, "_plan_run", lambda *args: calls.append("planned"))
     monkeypatch.setattr(server, "_build_leader_runtime", lambda *args, **kwargs: calls.append("built"))
     checkpoints = InMemoryCheckpointStore()
-    checkpoints.save(RunCheckpoint(run_id="checkpoint", task="work", checkpoint={}, pending_job_ids=[]))
+    checkpoints.save(RunCheckpoint(run_id="checkpoint", task="work", checkpoint=_resumable({}), pending_job_ids=[]))
     monkeypatch.setattr(server, "CHECKPOINT_STORE", checkpoints)
 
     async def exercise() -> None:

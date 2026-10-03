@@ -156,3 +156,41 @@ def test_native_react_and_delegation_tools_share_request_budget_before_worker_ca
 def test_invalid_root_token_budget_is_rejected_at_setup(limit):
     with pytest.raises(ValueError, match="max_total_tokens"):
         RunBudget(max_total_tokens=limit)
+
+
+def test_resume_restores_shared_root_budget_including_worker_spend():
+    registry = AgentRegistry()
+    registry.register(AgentSpec("w", "worker"), lambda: _BudgetWorker(_ExactLLM(1400), None))
+    attempts = []
+
+    class Leader(ReActAgent):
+        def run(self, task, resume_from=None, **kwargs):
+            if resume_from is None:
+                budgeted_chat(_ExactLLM(1400), [])
+                spawned = orchestrator.spawn_subagent("w", "work")
+                orchestrator.wait_subagents([spawned["task_id"]], 2)
+                return SimpleNamespace(
+                    success=False, answer="", steps=1, tokens=1500, trajectory=[],
+                    stop_reason="suspended", checkpoint={"cursor": 1},
+                )
+            try:
+                budgeted_chat(_ExactLLM(2900), [])
+                attempts.append("spent")
+            except BudgetExceeded:
+                attempts.append("refused")
+            return _outcome(LLMResponse(content="done", usage=Usage(0, 0)))
+
+    budget = RunBudget(max_total_tokens=5000)
+    with MultiAgentOrchestrator(registry, budget) as orchestrator:
+        suspended = orchestrator.run_leader(Leader(llm=MockLLM(), tools=ToolRegistry()), "task")
+    assert suspended.token_budget["spent_tokens"] == 3000
+    checkpoint = json.loads(json.dumps(suspended.checkpoint))  # Survives a durable store.
+
+    with MultiAgentOrchestrator(registry, budget) as orchestrator:
+        resumed = orchestrator.run_leader(
+            Leader(llm=MockLLM(), tools=ToolRegistry()), "task", resume_from=checkpoint,
+        )
+
+    assert attempts == ["refused"]
+    assert resumed.tokens == 3000
+    assert resumed.token_budget["max_total_tokens"] == 5000

@@ -106,6 +106,9 @@ class SessionContextProvider:
                 "start an explicit new conversation or raise the configured cap."
             )
         for message in messages:
+            # Source snapshots belong to the saved answer UI, not to the next
+            # model request (whose evidence has a new citation namespace).
+            message.pop("citations", None)
             message.pop(CONTEXT_INTEGRITY_KEY, None)
             message.pop(PROTECTED_CONTEXT_KEY, None)
             if message.get("role") == "user":
@@ -158,12 +161,13 @@ class SessionContextProvider:
     def record_turn(
         self, user_message: str, assistant_message: str, *, completed: bool = True,
         request_run_id: Optional[str] = None,
+        citations: Optional[Dict[str, Any]] = None,
     ) -> Tuple[str, str]:
         """Persist one completed turn. Call this after every ``run()``."""
 
         user_message_id = self.record_user_message(user_message, request_run_id=request_run_id)
         assistant_message_id = self.record_assistant_message(
-            assistant_message, in_reply_to=user_message_id, completed=completed,
+            assistant_message, in_reply_to=user_message_id, completed=completed, citations=citations,
         )
         return user_message_id, assistant_message_id
 
@@ -190,6 +194,7 @@ class SessionContextProvider:
         self, assistant_message: str, *, in_reply_to: Optional[str] = None,
         completed: bool = True, feedback_eligible: bool = False,
         stop_reason: Optional[str] = None, message_kind: Optional[str] = None,
+        citations: Optional[Dict[str, Any]] = None,
     ) -> str:
         """Persist just the assistant's side of a turn (pair with
         :meth:`record_user_message`)."""
@@ -205,6 +210,8 @@ class SessionContextProvider:
             message["stop_reason"] = stop_reason
         if message_kind is not None:
             message["message_kind"] = message_kind
+        if citations is not None:
+            message["citations"] = copy.deepcopy(citations)
         return self.store.append_message(self.conversation_id, message)
 
     def _summary_message(

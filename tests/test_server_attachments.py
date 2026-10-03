@@ -92,8 +92,9 @@ def test_one_multipart_send_uploads_and_streams_with_attachment_context(upload_s
                                                ("files", ("chart.png", b"\x89PNG\r\n\x1a\nfixture", "image/png"))])
             assert response.status_code == 200, response.text
             events = _events(response)
-            assert events[0][0] == "attachments"
-            files = events[0][1]["files"]
+            assert events[0][0] == "request_started"
+            assert events[1][0] == "attachments"
+            files = events[1][1]["files"]
             assert len(files) == 2
             assert {item["name"] for item in files} == {"report.pdf", "chart.png"}
             assert all(item["path"].startswith("/session/upload/") for item in files)

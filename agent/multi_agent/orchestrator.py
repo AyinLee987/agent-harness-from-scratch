@@ -23,6 +23,7 @@ from ..execution_control import (
     get_execution_control, use_execution_control,
 )
 from ..observability import bind_log_context, get_logger, log_event, run_log_file
+from ..state.steering import SteeringStatus, get_steering, use_steering
 from ..token_budget import (
     TokenBudget, budget_scope, capture_budget_context, use_budget_context,
 )
@@ -41,6 +42,10 @@ from .models import (
 from .registry import AgentRegistry
 
 logger = get_logger(__name__)
+
+#: Checkpoint key holding the root's shared token ledger. The Leader's own
+#: context snapshot only records its local spend; Worker spend lives here.
+ROOT_BUDGET_CHECKPOINT_KEY = "root_token_budget"
 
 
 @dataclass
@@ -81,6 +86,7 @@ class _TaskRecord:
     execution_finished: bool = False
     execution_policy: Optional[ToolExecution] = None
     usage_complete: bool = True
+    instruction_version: int = 0
 
 
 class MultiAgentOrchestrator:
@@ -129,7 +135,7 @@ class MultiAgentOrchestrator:
     ) -> MultiAgentRunResult:
         """Run a Leader with an isolated root id and clean up orphan Workers."""
 
-        with self.leader_scope() as root_run_id:
+        with self.leader_scope(resume_from=resume_from) as root_run_id:
             leader_result = leader.run(task, resume_from=resume_from)
             leader_accounting = getattr(leader_result, "token_budget", None)
             with self._condition:
@@ -154,7 +160,9 @@ class MultiAgentOrchestrator:
             stop_reason=leader_result.stop_reason,
             trajectory=leader_result.trajectory,
             subagents=subagents,
-            checkpoint=getattr(leader_result, "checkpoint", None),
+            checkpoint=self.attach_root_budget(
+                root_run_id, getattr(leader_result, "checkpoint", None)
+            ),
             pending_job_ids=list(getattr(leader_result, "pending_job_ids", []) or []),
             token_budget=accounting,
             usage_complete=self.usage_complete(root_run_id),
@@ -163,8 +171,23 @@ class MultiAgentOrchestrator:
             rag_trace_truncated=getattr(leader_result, "rag_trace_truncated", False),
         )
 
+    def attach_root_budget(
+        self, root_run_id: str, checkpoint: Optional[Dict[str, object]],
+    ) -> Optional[Dict[str, object]]:
+        """Return ``checkpoint`` carrying the root ledger, so a resume keeps
+        the whole run's spend (Leader and Workers) instead of starting over."""
+
+        if checkpoint is None:
+            return None
+        accounting = self.token_budget_for_run(root_run_id)
+        if accounting is None:
+            return checkpoint
+        return {**checkpoint, ROOT_BUDGET_CHECKPOINT_KEY: accounting}
+
     @contextmanager
-    def leader_scope(self) -> Iterator[str]:
+    def leader_scope(
+        self, *, resume_from: Optional[Dict[str, object]] = None,
+    ) -> Iterator[str]:
         """Activate delegation tools for one Leader execution context."""
 
         if self._closed:
@@ -173,10 +196,15 @@ class MultiAgentOrchestrator:
             raise FatalToolError("Nested leader runs are not supported.")
 
         root_run_id = uuid.uuid4().hex[:12]
-        token_budget = (
-            TokenBudget(self.budget.max_total_tokens)
-            if self.budget.max_total_tokens is not None else None
-        )
+        restored = (resume_from or {}).get(ROOT_BUDGET_CHECKPOINT_KEY)
+        if isinstance(restored, dict):
+            # The ledger records the run's own limit; a later config change
+            # must not refund or re-grant allowance already committed to it.
+            token_budget: Optional[TokenBudget] = TokenBudget.from_snapshot(restored)
+        elif self.budget.max_total_tokens is not None:
+            token_budget = TokenBudget(self.budget.max_total_tokens)
+        else:
+            token_budget = None
         with self._condition:
             self._roots[root_run_id] = _RootState(
                 root_run_id=root_run_id, token_budget=token_budget
@@ -226,6 +254,11 @@ class MultiAgentOrchestrator:
         parent_control = get_execution_control()
         if parent_control is not None:
             parent_control.check()
+        steering = get_steering()
+        instruction_version = max((
+            item["sequence"] for item in steering.store.pending(steering.request_run_id, 0)
+            if item["status"] == SteeringStatus.SUBMITTED.value
+        ), default=0) if steering is not None else 0
         with self._condition:
             root = self._roots.get(root_run_id)
             if root is None or root.closed:
@@ -265,6 +298,7 @@ class MultiAgentOrchestrator:
                 selection_reason=selection.reason,
                 parent_control=parent_control,
                 capacity_acquired=capacity_acquired,
+                instruction_version=instruction_version,
             )
             self._tasks[task_id] = record
             root.task_ids.append(task_id)
@@ -297,6 +331,7 @@ class MultiAgentOrchestrator:
             "status": TaskStatus.PENDING.value,
             "execution_state": ExecutionState.QUEUED.value,
             "selection_reason": selection.reason,
+            "instruction_version": instruction_version,
         }
 
     def get_subagent_status(self, task_id: str) -> Dict[str, object]:
@@ -314,6 +349,7 @@ class MultiAgentOrchestrator:
         timeout_seconds: float = 60.0,
     ) -> List[Dict[str, object]]:
         control = get_execution_control()
+        steering = get_steering()
         if control is not None:
             control.check()
         root_run_id = self._active_root_id()
@@ -341,6 +377,13 @@ class MultiAgentOrchestrator:
                         elapsed_ms=round((time.monotonic() - wait_started) * 1000, 2),
                     )
                     return [self._result_payload(item) for item in records]
+                if steering is not None and any(
+                    item["status"] == SteeringStatus.QUEUED.value
+                    for item in steering.store.pending(steering.request_run_id, 0)
+                ):
+                    # Waiting may yield progress; the Worker keeps its original
+                    # instruction and execution state until the Leader decides.
+                    return [self._wait_progress(item) for item in records]
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     pending = [
@@ -359,8 +402,18 @@ class MultiAgentOrchestrator:
                     raise RecoverableToolError(
                         f"Timed out waiting for subagents: {', '.join(pending)}."
                     )
-                self._condition.wait(timeout=min(remaining, 0.05, control.remaining())
-                                     if control is not None else remaining)
+                interval = min(remaining, 0.05) if steering is not None else remaining
+                self._condition.wait(timeout=min(interval, 0.05, control.remaining())
+                                     if control is not None else interval)
+
+    def _wait_progress(self, record: _TaskRecord) -> Dict[str, object]:
+        if record.status in TERMINAL_TASK_STATUSES:
+            data = self._result_payload(record)
+        else:
+            data = self._snapshot(record).to_dict()
+            data.update(success=None, error_type=None, stop_reason=None)
+        data["wait_reason"] = "steering"
+        return data
 
     def cancel_subagent(self, task_id: str) -> Dict[str, object]:
         root_run_id = self._active_root_id()
@@ -523,7 +576,7 @@ class MultiAgentOrchestrator:
             root_run_id=record.root_run_id,
             task_id=record.task_id,
             agent_name=record.agent_name,
-        ), use_budget_context(self._roots[record.root_run_id].budget_context), use_execution_control(record.control):
+        ), use_budget_context(self._roots[record.root_run_id].budget_context), use_execution_control(record.control), use_steering(None):
             self._execute_task_in_context(record)
 
     def _execute_task_in_context(self, record: _TaskRecord) -> None:
@@ -567,6 +620,7 @@ class MultiAgentOrchestrator:
                 tokens=outcome.tokens,
                 rag_results=list(getattr(outcome, "rag_results", [])),
                 rag_trace_truncated=getattr(outcome, "rag_trace_truncated", False),
+                instruction_version=record.instruction_version,
             )
             result = apply_result_contract(result, record.contract)
         except (DeadlineExceeded, ExecutionCancelled) as exc:
@@ -765,6 +819,7 @@ class MultiAgentOrchestrator:
             cancel_requested_at=record.cancel_requested_at,
             stopped_at=record.stopped_at,
             selection_reason=record.selection_reason,
+            instruction_version=record.instruction_version,
         )
 
     @staticmethod
@@ -774,6 +829,7 @@ class MultiAgentOrchestrator:
                 record.result, execution_state=record.execution_state,
                 cancel_requested_at=record.cancel_requested_at, stopped_at=record.stopped_at,
                 selection_reason=record.selection_reason,
+                instruction_version=record.instruction_version,
             )
         reason = record.status.value
         return SubagentResult(
@@ -787,6 +843,7 @@ class MultiAgentOrchestrator:
             cancel_requested_at=record.cancel_requested_at,
             stopped_at=record.stopped_at,
             selection_reason=record.selection_reason,
+            instruction_version=record.instruction_version,
         )
 
     def _result_payload(

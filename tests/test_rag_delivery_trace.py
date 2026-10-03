@@ -132,6 +132,22 @@ def test_source_windows_only_expose_allowlisted_locations_and_never_raw_regions(
     assert set(trace["delivery"]["source_windows"][0]["source_spans"][0]) == {"start", "end", "chunk_id"}
 
 
+def test_delivered_window_parsing_metadata_is_bounded_and_independent():
+    context = _context()
+    raw = context.source_windows[0]
+    raw.update(asset_id="a" * 1000, extraction_methods=["m" * 1000] * 30,
+               page_start=True, page_end=10 ** 30)
+    trace = _capture(_bundle(), context)
+    window = trace["delivery"]["source_windows"][0]
+    assert len(window["asset_id"]) == 128
+    assert len(window["extraction_methods"]) == 16
+    assert all(len(method) == 128 for method in window["extraction_methods"])
+    assert window["page_start"] is None and window["page_end"] is None
+    assert window["metadata_truncated"] and trace["delivery"]["truncated"]
+    window["extraction_methods"].clear()
+    assert len(raw["extraction_methods"]) == 30
+
+
 def test_delivery_bounds_preserve_real_counts_and_mark_omitted_diagnostics():
     context = EvidenceContext(
         "unused", EvidenceStatus.SUFFICIENT,

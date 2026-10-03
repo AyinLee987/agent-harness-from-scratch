@@ -28,20 +28,24 @@ same repository root, or configure one absolute path for both. Accounts and
 unexpired sessions survive server restarts. Account creation also works while
 the server is running. No real account is created by the automated tests.
 
-The startup snapshot in `config/agent.yaml` is:
+The checked-in `config/agent.yaml` currently enables self-registration:
 
 ```yaml
 auth:
   enabled: true
-  allow_registration: false
+  allow_registration: true
   session_seconds: 43200
   max_parallel_hashes: 2
   cookie_secure: false
 ```
 
-Restart the backend after configuration edits, refresh its root page, and sign
-in. `cookie_secure: false` supports local HTTP; HTTPS automatically gets Secure
-cookies. For HTTPS behind a reverse proxy, explicitly enable `cookie_secure` and
+Users can create an account on the sign-in page while this setting is true.
+Administrator-only provisioning is available by setting
+`auth.allow_registration: false` and restarting the backend. If the YAML key or
+file is absent, the code fallback is also `false`. Refresh the root page after
+configuration edits. `cookie_secure: false` supports local HTTP; HTTPS
+automatically gets Secure cookies. For HTTPS behind a reverse proxy, explicitly
+enable `cookie_secure` and
 configure trusted proxy handling so the application sees the original scheme
 and host. The UI/API must share an origin. Do not expose password login over
 plain HTTP on a public network. `enabled: false` explicitly restores the legacy
@@ -55,7 +59,7 @@ single-user behavior and is unsuitable for a shared deployment.
 | `POST /api/auth/login` | JSON username/password; sets session cookie; returns public user ID/name |
 | `POST /api/auth/logout` | Revokes the current session and clears its cookie |
 | `GET /api/auth/me` | Returns the authenticated public user or 401 |
-| `POST /api/auth/register` | Returns 403 with the shipped administrator-only configuration |
+| `POST /api/auth/register` | Creates an account when self-registration is enabled; returns 403 when disabled |
 
 Mutation requests require `X-Requested-With: AgentPlayground`, including login,
 logout, GET-based `/api/stream`, and conversation-title generation. Login accepts

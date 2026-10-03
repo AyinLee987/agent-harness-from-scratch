@@ -55,6 +55,9 @@ SUSPENDED = "suspended"
 ERROR = "error"
 #: The run is over. ``answer``, ``stop_reason``, ``steps``, ``tokens``.
 RUN_COMPLETED = "run_completed"
+STEER_APPLIED = "steer_applied"
+STEER_SUBMITTED = "steer_submitted"
+ANSWER_SUPERSEDED = "answer_superseded"
 
 
 @dataclass(frozen=True)
@@ -121,6 +124,16 @@ class CallTool:
     arguments: Any
 
 
+@dataclass(frozen=True)
+class ReadSteering:
+    """Read durable supplements at a boundary with no model/tool in flight."""
+
+
+@dataclass(frozen=True)
+class CommitAnswer:
+    """Serialize final answer acceptance against supplement admission."""
+
+
 #: Anything a node may yield expecting a value back. A yielded
 #: :class:`RunEvent` is fire-and-forget and is *not* an effect.
-Effect = (ManageContext, CallModel, CallTool)
+Effect = (ManageContext, CallModel, CallTool, ReadSteering, CommitAnswer)

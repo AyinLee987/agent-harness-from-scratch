@@ -22,6 +22,7 @@ from agent.execution_control import get_execution_control
 from agent.jobs.models import Job, JobStatus
 from agent.memory.session import InMemorySessionStore
 from agent.state.checkpoints import RunCheckpoint, RunStatus, SQLiteCheckpointStore
+from agent.token_budget import TokenBudget
 from app import server
 from app.auth import COOKIE
 from app.config import AuthConfig
@@ -85,11 +86,15 @@ def recovery_service(monkeypatch, tmp_path):
             store.close()
 
 
+_LEDGER = TokenBudget(5000).snapshot()
+
+
 def _seed(service, run_id="run", *, user="alice", status=RunStatus.SUSPENDED,
           claimed=False, task="Original task", created_at=10, pending_job_ids=None):
     user_id = service.users[user].user_id if user else None
     checkpoint = RunCheckpoint(
-        run_id, task, {"private_checkpoint": "must not leave the store"},
+        run_id, task, {"private_checkpoint": "must not leave the store",
+                      server.ROOT_BUDGET_CHECKPOINT_KEY: _LEDGER},
         conversation_id="same-conversation", user_id=user_id, status=status,
         created_at=created_at, pending_job_ids=pending_job_ids or [], max_steps=7,
     )
@@ -117,11 +122,14 @@ def _fake_runtime(monkeypatch, work, *, cleanup_pending=False):
         run_leader=work, leader_scope=lambda: nullcontext("root"),
         usage_complete=lambda *args: True, result_payloads_for_run=lambda *args, **kwargs: [],
         token_budget_for_run=lambda *args: None,
+        attach_root_budget=lambda root_run_id, checkpoint: (
+            None if checkpoint is None else {**checkpoint, server.ROOT_BUDGET_CHECKPOINT_KEY: _LEDGER}),
     )
     leader = SimpleNamespace(tools=ToolRegistry([]), max_steps=7)
     monkeypatch.setattr(server, "_build_leader_runtime", lambda *args, **kwargs: (runtime, leader))
     monkeypatch.setattr(server, "_plan_run", lambda task: server.RunPlan(server.Route.REACT, task, task, False))
-    monkeypatch.setattr(server, "_worker_result_snapshot", lambda runtime, result: (result, []))
+    monkeypatch.setattr(server, "_worker_result_snapshot", lambda runtime, result: (
+        replace(result, checkpoint=runtime.attach_root_budget(result.root_run_id, result.checkpoint)), []))
     monkeypatch.setattr(server, "close_worker_runtime", lambda *args, **kwargs: cleanup_pending)
     monkeypatch.setattr(server, "_build_fast_llm", MockLLM)
 
@@ -352,7 +360,7 @@ def test_actual_suspension_survives_refresh_until_manual_resume(recovery_service
             assert len(calls) == 1
             resumed = await client.post(f"/api/runs/{run_id}/resume")
             assert resumed.status_code == 200 and resumed.json()["success"]
-            assert calls[1]["resume_from"] == {"cursor": 2}
+            assert calls[1]["resume_from"] == {"cursor": 2, server.ROOT_BUDGET_CHECKPOINT_KEY: _LEDGER}
             assert (await client.get("/api/runs")).json()["runs"] == []
     asyncio.run(scenario())
 
@@ -603,7 +611,7 @@ def test_stream_cannot_publish_resumable_checkpoint_until_runtime_cleanup_finish
                 await asyncio.wait_for(request, 5)
                 row = (await client.get(f"/api/runs/{run_id}")).json()
                 assert row["status"] == "suspended" and row["resume_available"]
-                assert server.CHECKPOINT_STORE.load(run_id).checkpoint == {"cursor": 2}
+                assert server.CHECKPOINT_STORE.load(run_id).checkpoint["cursor"] == 2
                 body = b"".join(message.get("body", b"") for message in connection.sent)
                 assert b"event: suspended" in body and b"event: done" in body
                 assert closes == ["close"]

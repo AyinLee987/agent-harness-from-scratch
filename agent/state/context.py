@@ -42,6 +42,8 @@ class Step:
     #: One entry per tool call in this step, in the order the model issued
     #: them: {"id", "name", "arguments", "observation", "ok"}.
     tool_calls: List[Dict[str, Any]] = field(default_factory=list)
+    instruction_version: int = 0
+    proposed_tool_calls: List[Dict[str, Any]] = field(default_factory=list)
 
     def record_tool_call(
         self,
@@ -81,6 +83,8 @@ class Step:
             "observation": self.observation,
             "error": self.error,
             "tool_calls": list(self.tool_calls),
+            "instruction_version": self.instruction_version,
+            "proposed_tool_calls": list(self.proposed_tool_calls),
         }
 
     @classmethod
@@ -113,6 +117,8 @@ class Step:
             observation=observation,
             error=data.get("error"),
             tool_calls=recorded,
+            instruction_version=int(data.get("instruction_version", 0)),
+            proposed_tool_calls=list(data.get("proposed_tool_calls") or []),
         )
 
 
@@ -140,6 +146,26 @@ class ExecutionContext:
     tokens_used: int = 0
     # Runtime-only handle; checkpoints persist consumed counts, not locks.
     token_budget: Any = field(default=None, repr=False)
+    original_task: str = ""
+    steer_cursor: int = 0
+    instruction_version: int = 0
+    steering: Any = field(default=None, repr=False)
+    resume_attempt: bool = field(default=False, repr=False)
+
+    def effective_requirements(self) -> str:
+        """Keep task selection independent of history and runtime user prompts."""
+        original = self.original_task
+        if not original:
+            original = next((str(message.get("content") or "") for message in self.messages
+                             if message.get("role") == "user" and not message.get("_steer_sequence")), "")
+        supplements = sorted(
+            (message for message in self.messages if message.get("_steer_sequence")),
+            key=lambda message: message["_steer_sequence"],
+        )
+        return "\n\n".join([original] + [
+            f"Supplement {message['_steer_sequence']}: {message.get('content') or ''}"
+            for message in supplements
+        ])
 
     # -- message helpers --------------------------------------------------
     def add_message(self, role: str, content: Any, **extra: Any) -> Dict[str, Any]:
@@ -216,6 +242,9 @@ class ExecutionContext:
             "max_steps": self.max_steps,
             "max_tokens": self.max_tokens,
             "tokens_used": self.tokens_used,
+            "original_task": self.original_task,
+            "steer_cursor": self.steer_cursor,
+            "instruction_version": self.instruction_version,
         }
 
     @classmethod
@@ -233,6 +262,9 @@ class ExecutionContext:
             max_steps=int(data.get("max_steps", 10)),
             max_tokens=int(data.get("max_tokens", 100_000)),
             tokens_used=int(data.get("tokens_used", 0)),
+            original_task=str(data.get("original_task") or ""),
+            steer_cursor=int(data.get("steer_cursor", 0)),
+            instruction_version=int(data.get("instruction_version", 0)),
         )
         ctx.steps = [Step.from_dict(item) for item in (data.get("steps") or [])]
         return ctx

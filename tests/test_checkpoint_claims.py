@@ -21,6 +21,11 @@ from agent.state.checkpoints import (
 from agent.trigger.gateway import QueueTimeout
 from agent.multi_agent.models import MultiAgentRunResult
 from agent.trigger.react_loop import SUSPENDED_STOP_REASON
+from agent.multi_agent.orchestrator import ROOT_BUDGET_CHECKPOINT_KEY
+from agent.token_budget import TokenBudget
+
+LEDGER = TokenBudget(5000).snapshot()
+CHECKPOINT = {"cursor": 1, ROOT_BUDGET_CHECKPOINT_KEY: LEDGER}
 
 
 @pytest.fixture(params=["memory", "sqlite"])
@@ -31,7 +36,7 @@ def stores(request, tmp_path):
         db_path = str(tmp_path / "checkpoints.db")
         first = SQLiteCheckpointStore(db_path)
         second = SQLiteCheckpointStore(db_path)
-    first.save(RunCheckpoint("run", "task", {"cursor": 1}, pending_job_ids=["job"]))
+    first.save(RunCheckpoint("run", "task", dict(CHECKPOINT), pending_job_ids=["job"]))
     try:
         yield first, second
     finally:
@@ -92,10 +97,10 @@ def test_unconditional_writes_cannot_replace_or_delete_claimed_work(stores):
     with pytest.raises(RuntimeError, match="claimed"):
         first.save(stale)
     assert not first.delete("run")
-    assert second.load("run").checkpoint == {"cursor": 1}
+    assert second.load("run").checkpoint == CHECKPOINT
     assert second.release_claim("run", "owner", claimed.revision)
     first.save(stale)
-    assert second.load("run").checkpoint == {"cursor": 999}
+    assert second.load("run").checkpoint["cursor"] == 999
 
 
 def test_suspending_again_updates_snapshot_and_releases_atomically(stores):
@@ -109,11 +114,11 @@ def test_suspending_again_updates_snapshot_and_releases_atomically(stores):
     assert second.release_claim("run", "owner", claimed.revision, checkpoint=claimed)
     snapshot = first.load("run")
     assert snapshot.claim_owner is None
-    assert snapshot.checkpoint == {"cursor": 2}
+    assert snapshot.checkpoint["cursor"] == 2
     assert snapshot.pending_job_ids == ["next-job"]
     assert snapshot.created_at == original_created_at
     claimed.checkpoint["cursor"] = 3
-    assert first.list_suspended()[0].checkpoint == {"cursor": 2}
+    assert first.list_suspended()[0].checkpoint["cursor"] == 2
 
 
 def test_releasing_to_another_run_id_does_not_change_claim(stores):
@@ -199,6 +204,10 @@ class _BlockingOrchestrator:
         assert root_run_id == self.result.root_run_id
         return []
 
+    def attach_root_budget(self, root_run_id, checkpoint):
+        assert root_run_id == self.result.root_run_id
+        return None if checkpoint is None else {**checkpoint, ROOT_BUDGET_CHECKPOINT_KEY: LEDGER}
+
     def result_payloads_for_run(self, root_run_id, *, include_trajectory=False):
         assert root_run_id == self.result.root_run_id
         return []
@@ -215,7 +224,9 @@ class _BlockingOrchestrator:
 def _install_runtime(monkeypatch, store, orchestrator):
     monkeypatch.setattr(server, "CHECKPOINT_STORE", store)
     monkeypatch.setattr(server, "_admission", nullcontext)
-    monkeypatch.setattr(server, "_build_leader_runtime", lambda: (orchestrator, object()))
+    # Accept whatever build options resume_run derives from the checkpoint;
+    # a signature mismatch would fail before any claim assertion runs.
+    monkeypatch.setattr(server, "_build_leader_runtime", lambda **_options: (orchestrator, object()))
 
 
 def test_parallel_resume_executes_the_tail_only_once(stores, monkeypatch):
@@ -274,7 +285,7 @@ def test_resume_setup_failure_keeps_checkpoint_retryable(stores, monkeypatch, ph
     orchestrator.finish.set()
     _install_runtime(monkeypatch, store, orchestrator)
 
-    def fail():
+    def fail(**_options):
         if phase == "admission":
             raise QueueTimeout("queue full")
         raise ValueError("runtime configuration failed")
@@ -286,7 +297,7 @@ def test_resume_setup_failure_keeps_checkpoint_retryable(stores, monkeypatch, ph
             asyncio.run(server.resume_run("run"))
 
     assert observer.load("run").claim_owner is None
-    assert observer.load("run").checkpoint == {"cursor": 1}
+    assert observer.load("run").checkpoint == CHECKPOINT
     assert asyncio.run(server.resume_run("run")).answer == "done"
 
 
@@ -314,7 +325,7 @@ def test_resume_can_suspend_again_then_complete(stores, monkeypatch):
     response = asyncio.run(server.resume_run("run"))
     assert response.run_id == "run"
     assert response.stop_reason == SUSPENDED_STOP_REASON
-    assert observer.load("run").checkpoint == {"cursor": 2}
+    assert observer.load("run").checkpoint["cursor"] == 2
     assert observer.load("run").claim_owner is None
 
     orchestrator.result = _result()
@@ -322,3 +333,103 @@ def test_resume_can_suspend_again_then_complete(stores, monkeypatch):
     with pytest.raises(HTTPException) as excinfo:
         asyncio.run(server.resume_run("run"))
     assert excinfo.value.status_code == 404
+
+
+def test_resume_continues_leader_citation_numbering(stores, monkeypatch):
+    from agent.rag import CitationCounter
+
+    store, observer = stores
+    checkpoint = observer.load("run")
+    checkpoint.checkpoint[server.CITATION_CHECKPOINT_KEY] = 3
+    store.save(checkpoint)
+    orchestrator = _BlockingOrchestrator(result=_result(suspended=True))
+    orchestrator.finish.set()
+    builds = []
+
+    class _Leader:
+        def __init__(self, start):
+            self.citation_counter = CitationCounter(start)
+
+    def build(**options):
+        builds.append(options)
+        return orchestrator, _Leader(options["citation_start"])
+
+    def run_leader(leader, task, resume_from):
+        # Evidence [E1]..[E2] is already in the transcript; a new retrieval
+        # must continue at [E3] instead of reusing [E1].
+        assert leader.citation_counter.take(2) == 3
+        return orchestrator.result
+
+    monkeypatch.setattr(server, "CHECKPOINT_STORE", store)
+    monkeypatch.setattr(server, "_admission", nullcontext)
+    monkeypatch.setattr(server, "_build_leader_runtime", build)
+    monkeypatch.setattr(orchestrator, "run_leader", run_leader)
+
+    asyncio.run(server.resume_run("run"))
+    assert builds[0]["citation_start"] == 3
+    assert observer.load("run").checkpoint[server.CITATION_CHECKPOINT_KEY] == 5
+
+
+def test_built_leader_exposes_its_citation_counter():
+    orchestrator, leader = server._build_leader_runtime(citation_start=4)
+    try:
+        assert leader.citation_counter.next_index == 4
+    finally:
+        orchestrator.close()
+
+
+def test_checkpoint_budget_is_refreshed_after_worker_cleanup():
+    from types import SimpleNamespace
+    from agent import AgentRegistry, MultiAgentOrchestrator, ReActAgent, RunBudget, ToolRegistry
+    from agent.llm import MockLLM, Usage
+    from agent.multi_agent.orchestrator import ROOT_BUDGET_CHECKPOINT_KEY
+    from agent.token_budget import TokenBudget, reserve_model_call
+
+    in_flight = []
+
+    class Leader(ReActAgent):
+        def run(self, task, **kwargs):
+            # Stands in for a Worker request still open when the Leader suspends.
+            in_flight.append(reserve_model_call(MockLLM(), [], estimated_input_tokens=400,
+                                                output_reserve_tokens=100))
+            return SimpleNamespace(success=False, answer="", steps=1, tokens=0, trajectory=[],
+                                   stop_reason=SUSPENDED_STOP_REASON, checkpoint={"cursor": 1})
+
+    with MultiAgentOrchestrator(AgentRegistry(), RunBudget(max_total_tokens=5000)) as orchestrator:
+        result = orchestrator.run_leader(Leader(llm=MockLLM(), tools=ToolRegistry()), "task")
+        assert result.checkpoint[ROOT_BUDGET_CHECKPOINT_KEY]["reserved_tokens"] == 500
+        in_flight[0].settle(Usage(600, 300))  # Cleanup learns the real usage.
+        result, _ = server._worker_result_snapshot(orchestrator, result)
+
+    ledger = result.checkpoint[ROOT_BUDGET_CHECKPOINT_KEY]
+    assert (ledger["spent_tokens"], ledger["remaining_tokens"], ledger["reserved_tokens"]) == (900, 4100, 0)
+    restored = TokenBudget.from_snapshot(ledger)
+    assert restored.snapshot()["usage_complete"] and restored.remaining_tokens == 4100
+
+
+@pytest.mark.parametrize("steps", [
+    [],  # Tool-internal model calls (RAG decomposition, reranking) left no trace.
+    [{"index": 0, "tool_calls": [{"name": "spawn_subagent"}]}],
+])
+def test_checkpoint_without_root_ledger_becomes_interrupted(stores, monkeypatch, steps):
+    store, observer = stores
+    legacy = observer.load("run")
+    legacy.checkpoint = {"cursor": 1, "steps": steps, "tokens_used": 200}
+    store.save(legacy)
+    orchestrator = _BlockingOrchestrator()
+    orchestrator.finish.set()
+    _install_runtime(monkeypatch, store, orchestrator)
+
+    listed = server._unfinished_payload(observer.load("run"))
+    assert listed["status"] == "interrupted" and listed["restart_available"]
+    assert not listed["resume_available"]
+    assert listed["message"] == server.LEGACY_CHECKPOINT_MESSAGE
+
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(server.resume_run("run"))
+    assert excinfo.value.status_code == 409
+    assert orchestrator.calls == 0
+    stored = observer.load("run")
+    assert stored.claim_owner is None and stored.status == "interrupted"
+    assert stored.checkpoint == legacy.checkpoint
+    assert store.delete("run")  # The Dismiss action the UI now offers.

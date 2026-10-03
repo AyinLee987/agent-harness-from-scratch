@@ -292,6 +292,11 @@ class CitationCounter:
     def __init__(self, start: int = 1) -> None:
         self._next = start
 
+    @property
+    def next_index(self) -> int:
+        """The index the next citation will get; persist it across a resume."""
+        return self._next
+
     def take(self, count: int) -> int:
         """Reserve ``count`` consecutive indices; return the first one."""
         first = self._next
@@ -419,6 +424,23 @@ def _parsed_source_context(item: Evidence, parsing: Optional[Dict[str, Any]] = N
     return lines
 
 
+def _source_window_metadata(window: _SourceWindow) -> Dict[str, Any]:
+    """Expose provenance for the complete window, including adjacent text."""
+    chunk = window.items[0].chunk
+    original = chunk.metadata.get("parsing")
+    parsing = window.parsing if window.parsing is not None else original
+    if not isinstance(parsing, dict):
+        return {}
+    original = original if isinstance(original, dict) else {}
+    methods = parsing.get("extraction_methods", [])
+    return {
+        "asset_id": parsing.get("asset_id", original.get("asset_id")),
+        "extraction_methods": list(methods) if isinstance(methods, list) else methods,
+        "page_start": parsing.get("page_start", None if window.expandable else chunk.page_start),
+        "page_end": parsing.get("page_end", None if window.expandable else chunk.page_end),
+    }
+
+
 def format_evidence_context(
     bundle: EvidenceBundle, citation_counter: Optional[CitationCounter] = None,
     *, max_tokens: int = 8192, count_tokens: Callable[[str], int] = conservative_tokens,
@@ -493,7 +515,8 @@ def assemble_evidence_context(
          "parent_chunk_id": window.items[0].chunk.parent_chunk_id,
          "chunk_ids": [item.chunk.id for item in window.items],
          "start": window.start, "end": window.end, "text": window.text,
-         "source_spans": window.spans, "citation_index": start + index}
+         "source_spans": window.spans, "citation_index": start + index,
+         **_source_window_metadata(window)}
         for index, window in enumerate(selected)
     ]
     return EvidenceContext(result, status_for(bool(omitted_ids)), ids, omitted_ids, windows)
