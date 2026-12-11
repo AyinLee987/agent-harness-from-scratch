@@ -1,11 +1,36 @@
+# CI: every push to main and every pull request.
+#   lint -> ruff, only the rules that catch real bugs (syntax errors, undefined names)
+#   test -> the offline test suite (MockLLM, no API key) on Python 3.10-3.12 and on Windows,
+#           then the example scripts as a smoke test
+# Nothing here calls a real model or needs a secret.
 name: CI
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
   pull_request:
 
+# A newer push to the same branch (or PR) cancels the older run.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.0.0
+        with:
+          python-version: "3.12"
+      - run: pip install ruff
+      # E9/F63/F7/F82: syntax errors, invalid comparisons, misplaced statements, undefined names.
+      # Style rules are left out on purpose: this job should only fail on bugs.
+      - run: ruff check --select E9,F63,F7,F82 --output-format github .
+
   test:
     runs-on: ${{ matrix.os }}
     strategy:
@@ -27,6 +52,9 @@ jobs:
         uses: actions/setup-python@v7.0.0
         with:
           python-version: ${{ matrix.python-version }}
+          cache: pip
+          # The install step reads several requirements files, so all of them go into the cache key.
+          cache-dependency-path: requirements*.txt
 
       - name: Install dependencies
         run: |
