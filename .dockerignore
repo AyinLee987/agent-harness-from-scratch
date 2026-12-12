@@ -1,0 +1,18 @@
+# Allowlist: ignore everything, then re-include only what the image needs.
+*
+!app
+!agent
+!config
+!web
+!skills
+!examples
+!requirements*.txt
+
+# Never ship these, even inside allowed dirs
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+**/*.db
+**/*.sqlite
+**/*.sqlite3
+**/.env
